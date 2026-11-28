@@ -17,7 +17,7 @@ from host.contracts import ModuleError
 from modules.official.provider_audio_llm import mimo_requests
 
 ROOT = Path(__file__).resolve().parents[3]
-WORKERS = 6
+WORKERS = 4
 BATCH_SIZE = 5
 MAX_TOKENS = 16384
 TEMPERATURE = 0.0
@@ -597,23 +597,113 @@ class RedactLog(logging.Filter):
         return True
 
 
+AUDIO_REVIEW_RESPONSE_SCHEMA: dict[str, Any] = {
+    "type": "ARRAY",
+    "items": {
+        "type": "OBJECT",
+        "properties": {
+            "id": {"type": "STRING"},
+            "error_type": {"type": "STRING"},
+            "original": {"type": "STRING"},
+            "translation": {"type": "STRING"},
+            "suggested_original": {"type": "STRING"},
+            "suggested_translation": {"type": "STRING"},
+            "asr_suspect": {"type": "BOOLEAN"},
+            "needs_audio_review": {"type": "BOOLEAN"},
+            "reason": {"type": "STRING"},
+            "confidence": {"type": "NUMBER"},
+        },
+        "required": ["id", "confidence"],
+    },
+}
+
+
+def _split_audio_system_prefix(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Hoist repeated stage instruction prologue into systemInstruction for prefix caching."""
+    marker = "\nGlossary JSON:"
+    out: list[dict[str, Any]] = []
+    hoisted: list[str] = []
+    for msg in messages:
+        if not isinstance(msg, dict) or msg.get("role") != "user":
+            out.append(msg)
+            continue
+        content = msg.get("content")
+        if isinstance(content, str) and content.startswith("You are stage ") and marker in content:
+            prefix, rest = content.split(marker, 1)
+            hoisted.append(prefix)
+            out.append({"role": "user", "content": "Glossary JSON:" + rest})
+            continue
+        if isinstance(content, list):
+            new_parts = []
+            changed = False
+            for part in content:
+                if (
+                    not changed
+                    and isinstance(part, dict)
+                    and part.get("type") == "text"
+                    and isinstance(part.get("text"), str)
+                    and part["text"].startswith("You are stage ")
+                    and marker in part["text"]
+                ):
+                    prefix, rest = part["text"].split(marker, 1)
+                    hoisted.append(prefix)
+                    new_parts.append({**part, "text": "Glossary JSON:" + rest})
+                    changed = True
+                else:
+                    new_parts.append(part)
+            out.append({"role": "user", "content": new_parts} if changed else msg)
+            continue
+        out.append(msg)
+    if not hoisted:
+        return messages
+    return [{"role": "system", "content": "\n".join(hoisted)}, *out]
+
+
 class _GeminiNativeAudioCompletions:
-    def __init__(self, *, base_url: str, api_key: str, timeout: float, reasoning_effort: str = "") -> None:
+    def __init__(
+        self,
+        *,
+        base_url: str,
+        api_key: str,
+        timeout: float,
+        reasoning_effort: str = "",
+        slots: list[dict[str, Any]] | None = None,
+    ) -> None:
+        from modules.official.provider_text_llm.telemetry import GeminiSlotPool
+
         self.base_url = base_url
         self.api_key = api_key
         self.timeout = timeout
         self.reasoning_effort = reasoning_effort
+        self.slot_pool = GeminiSlotPool(slots) if slots and len(slots) > 1 else None
 
     def create(self, **kwargs: Any) -> Any:
-        from modules.official.provider_text_llm import gemini_native
+        from modules.official.provider_text_llm import gemini_native, llm_client
+        from modules.official.provider_text_llm.exceptions import LLMConnectionError
 
         model = str(kwargs.get("model") or "")
-        messages = list(kwargs.get("messages") or [])
+        messages = _split_audio_system_prefix(list(kwargs.get("messages") or []))
         temperature = float(kwargs.get("temperature", 0.0))
         max_tokens = kwargs.get("max_tokens")
         extra_body = dict(kwargs.get("extra_body") or {}) if kwargs.get("extra_body") else {}
         if self.reasoning_effort and "reasoning_effort" not in extra_body:
             extra_body["reasoning_effort"] = self.reasoning_effort
+        active_base, active_key = self.slot_pool.acquire_slot() if self.slot_pool is not None else (self.base_url, self.api_key)
+        norm_root = gemini_native.native_api_root(active_base)
+        endpoint_key = (norm_root, model)
+        with llm_client._SCHEMA_UNSUPPORTED_LOCK:
+            schema_blocked = endpoint_key in llm_client._SCHEMA_UNSUPPORTED_ENDPOINTS
+        use_schema = None if schema_blocked else AUDIO_REVIEW_RESPONSE_SCHEMA
+        system_text = "\n".join(
+            str(m.get("content") or "")
+            for m in messages
+            if isinstance(m, dict) and m.get("role") in {"system", "developer"}
+        )
+        cached_name = (
+            gemini_native.ensure_cached_content(base_url=norm_root, api_key=active_key, model=model, system_text=system_text)
+            if system_text
+            else None
+        )
         payload = gemini_native.build_payload(
             messages,
             temperature=temperature,
@@ -621,26 +711,60 @@ class _GeminiNativeAudioCompletions:
             disable_thinking=False,
             extra_body=extra_body or None,
             max_tokens=int(max_tokens) if max_tokens is not None else None,
+            response_schema=use_schema,
+            cached_content=cached_name,
         )
-        return gemini_native.generate_content(
-            base_url=self.base_url,
-            api_key=self.api_key,
-            model=model,
-            payload=payload,
-            timeout=self.timeout,
-        )
+        try:
+            return gemini_native.generate_content(
+                base_url=active_base,
+                api_key=active_key,
+                model=model,
+                payload=payload,
+                timeout=self.timeout,
+            )
+        except LLMConnectionError as exc:
+            if use_schema is None or not gemini_native._schema_error_text(exc):
+                raise
+            with llm_client._SCHEMA_UNSUPPORTED_LOCK:
+                llm_client._SCHEMA_UNSUPPORTED_ENDPOINTS.add(endpoint_key)
+            fallback_payload = gemini_native.build_payload(
+                messages,
+                temperature=temperature,
+                require_json=True,
+                disable_thinking=False,
+                extra_body=extra_body or None,
+                max_tokens=int(max_tokens) if max_tokens is not None else None,
+                response_schema=None,
+                cached_content=cached_name,
+            )
+            return gemini_native.generate_content(
+                base_url=active_base,
+                api_key=active_key,
+                model=model,
+                payload=fallback_payload,
+                timeout=self.timeout,
+            )
 
 
 class GeminiNativeAudioClient:
     """OpenAI chat.completions compatible wrapper backed by Gemini native generateContent."""
 
-    def __init__(self, *, base_url: str, api_key: str, timeout: float = 300.0, reasoning_effort: str = "") -> None:
+    def __init__(
+        self,
+        *,
+        base_url: str,
+        api_key: str,
+        timeout: float = 300.0,
+        reasoning_effort: str = "",
+        slots: list[dict[str, Any]] | None = None,
+    ) -> None:
         self.chat = SimpleNamespace(
             completions=_GeminiNativeAudioCompletions(
                 base_url=base_url,
                 api_key=api_key,
                 timeout=timeout,
                 reasoning_effort=reasoning_effort,
+                slots=slots,
             )
         )
 
@@ -650,6 +774,12 @@ def _declared_env(api: Any, name: str, default: str = "") -> str:
     if name in declared:
         return str(api.environment(name, default) or "").strip()
     return default
+
+
+def resolve_audio_workers(api: Any, slots: list[dict[str, Any]] | None = None) -> int:
+    from modules.official.provider_text_llm.telemetry import resolve_llm_workers
+
+    return resolve_llm_workers(api, list(slots or []), stage_key="audio_review_concurrency", default=WORKERS)
 
 
 def resolve_audio_backend(api: Any) -> dict[str, Any]:
@@ -677,6 +807,7 @@ def resolve_audio_backend(api: Any) -> dict[str, Any]:
         default="high" if sent.endswith("-xhigh") else "",
     )
     slot = slots[0] if slots else None
+    workers = resolve_audio_workers(api, slots)
     return {
         "provider": "gemini",
         "granted": granted,
@@ -687,6 +818,8 @@ def resolve_audio_backend(api: Any) -> dict[str, Any]:
         "model_sent": sent,
         "model_ok": is_accepted_gemini_model(sent),
         "reasoning_effort": effort,
+        "workers": workers,
+        "slots": slots,
         "endpoint_source": "gemini-native-audio",
         "secrets": [s["key"] for s in slots],
     }

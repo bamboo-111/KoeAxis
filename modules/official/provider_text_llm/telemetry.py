@@ -713,17 +713,83 @@ class RedactLog(logging.Filter):
         return True
 
 
-def read_gemini_slots(api: Any) -> tuple[list[dict[str, str]], str]:
-    slots: list[dict[str, str]] = []
+def _positive_int(raw: Any, default: int) -> int:
+    try:
+        val = int(str(raw).strip())
+        return val if val > 0 else default
+    except (TypeError, ValueError):
+        return default
+
+
+def read_gemini_slots(api: Any) -> tuple[list[dict[str, Any]], str]:
+    from modules.official.common.config_helpers import config_entry
+
+    declared = set((getattr(api, "declaration", None) or {}).get("environment") or [])
+    llm_routes = config_entry(api, "llm_routes", None)
+    routes = llm_routes if isinstance(llm_routes, dict) else {}
+
+    def _env_or_route(name: str) -> str:
+        if name in declared:
+            return str(api.environment(name, "") or "").strip()
+        if name in routes:
+            return str(routes.get(name) or "").strip()
+        return ""
+
+    slots: list[dict[str, Any]] = []
     suffixes = [""] + [f"_{index}" for index in range(1, 10)]
     for suffix in suffixes:
         key = str(api.environment(f"GEMINI_API_KEY{suffix}", "") or "").strip()
         base_name = "GEMINI_BASE_URL" if suffix == "" else f"GEMINI_BASE_URL{suffix}"
         base = gemini_root(str(api.environment(base_name, "") or ""))
+        conc_name = "GEMINI_CONCURRENCY" if suffix == "" else f"GEMINI_CONCURRENCY{suffix}"
+        conc = min(16, _positive_int(_env_or_route(conc_name), WORKERS))
         if key and base:
-            slots.append({"name": f"gemini{suffix}", "key": key, "base": base})
+            slots.append({"name": f"gemini{suffix}", "key": key, "base": base, "concurrency": conc})
     before = str(api.environment("GEMINI_MODEL", "") or "").strip()
     return slots, before
+
+
+def resolve_llm_workers(
+    api: Any,
+    slots: list[dict[str, Any]],
+    *,
+    stage_key: str = "llm_concurrency",
+    default: int = WORKERS,
+) -> int:
+    from modules.official.common.config_helpers import config_entry
+
+    for key in (stage_key, "llm_concurrency"):
+        raw = config_entry(api, key, None)
+        if raw not in (None, ""):
+            return max(1, min(16, _positive_int(raw, default)))
+    total = sum(max(1, _positive_int(slot.get("concurrency"), default)) for slot in slots)
+    return max(1, min(16, total or default))
+
+
+class GeminiSlotPool:
+    """Thread-safe weighted round-robin pool over configured Gemini API slots."""
+
+    def __init__(self, slots: list[dict[str, Any]]) -> None:
+        if not slots:
+            raise ValueError("at least one Gemini slot is required")
+        ring: list[tuple[str, str]] = []
+        for slot in slots:
+            base = str(slot.get("base") or "")
+            key = str(slot.get("key") or "")
+            weight = max(1, min(16, _positive_int(slot.get("concurrency"), 1)))
+            if base and key:
+                ring.extend([(base, key)] * weight)
+        if not ring:
+            raise ValueError("no valid Gemini slot credentials")
+        self._ring = ring
+        self._index = 0
+        self._lock = threading.Lock()
+
+    def acquire_slot(self) -> tuple[str, str]:
+        with self._lock:
+            pair = self._ring[self._index]
+            self._index = (self._index + 1) % len(self._ring)
+            return pair
 
 
 def resolve_stage_reasoning_effort(api: Any, stage_key: str, stage_env: str, default: str = "") -> str:

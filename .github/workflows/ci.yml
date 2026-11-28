@@ -1,0 +1,81 @@
+name: Offline Release & Unit Gate
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  offline-gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install lightweight test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install httpx orjson numpy soundfile pydantic
+
+      - name: Hygiene & LF check
+        run: |
+          PYTHONUTF8=1 python -B - <<'PY'
+          import pathlib, re, subprocess
+          bad_pyc = [p for p in pathlib.Path(".").rglob("*.pyc") if ".git" not in p.parts]
+          assert not bad_pyc, f"Found .pyc files: {bad_pyc}"
+          pat = re.compile(r"154\.37\.214\.95|113\.20\.8\.48|moyori\.top|13977\.BAMBOO|gho_[A-Za-z0-9]+|AIza[A-Za-z0-9_-]{20,}")
+          hits = []
+          for p in sorted(pathlib.Path(".").rglob("*")):
+              if not p.is_file() or ".git" in p.parts:
+                  continue
+              if p.suffix in (".py", ".sh", ".md", ".json", ".yml", ".yaml", ".txt", ".example", ".csv", ""):
+                  if pat.search(p.read_text(encoding="utf-8", errors="replace")):
+                      hits.append(p.as_posix())
+          assert not hits, f"Sensitive pattern found: {hits}"
+          eol_lines = subprocess.check_output(["git", "ls-files", "--eol"], text=True).splitlines()
+          non_lf = [
+              ln for ln in eol_lines
+              if "w/lf" not in ln
+              and "json-repair-0.58.3" not in ln
+              and "human.ass" not in ln
+              and "ledger/module-specs/modules/" not in ln
+          ]
+          assert not non_lf, f"Non-LF tracked text files: {non_lf[:10]}"
+          print(f"HYGIENE_OK tracked={len(eol_lines)}")
+          PY
+
+      - name: Host B00 minimal smoke
+        run: |
+          PYTHONUTF8=1 python -B -m host --plan experiments/specifications/b00-minimal.json --output runs/experiments/ci-b00
+          rm -rf runs
+
+      - name: Zero-exception release & catalog audit
+        run: |
+          PYTHONUTF8=1 python -B tools/server/build_release.py --check
+
+      - name: Portable offline unit & integration suite
+        run: |
+          PYTHONUTF8=1 PYTHONPATH="module-registry/real_chain_runner/resources/json-repair-0.58.3/site-packages:." python -B -m unittest -v \
+            tests.test_host_014 \
+            tests.test_host_020 \
+            tests.test_management_admission \
+            tests.test_phase4_ops \
+            tests.test_phase5_hot_update \
+            tests.test_webui \
+            tests.test_run_job \
+            tests.test_purge_audio \
+            tests.test_progress_snapshot \
+            tests.test_mem_sampler \
+            tests.test_module_views \
+            tests.test_real_chain_root_contract \
+            tests.test_real_chain_performance \
+            tests.test_ass_source \
+            tests.test_opt_next3.GeminiNativeUpgradeTests \
+            tests.test_opt_next3.WebUIReviewAndEnrollmentTests
+          rm -rf runs

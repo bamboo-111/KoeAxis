@@ -73,13 +73,27 @@ class Handler(BaseHTTPRequestHandler):
             if parts[1:] == ["options"] and method == "GET":
                 return self.send(200, app.options())
             if parts[1:] == ["upload"] and method == "PUT":
+                vw_raw = query.get("video_w", [""])[0]
+                vh_raw = query.get("video_h", [""])[0]
+                video_size = None
+                if vw_raw and vh_raw:
+                    try:
+                        video_size = (int(vw_raw), int(vh_raw))
+                    except ValueError:
+                        raise jc.OptionError("bad_video_size") from None
                 result = app.upload(
                     query.get("kind", [""])[0],
                     query.get("name", [""])[0],
                     int(self.headers.get("Content-Length", "0")),
                     self.rfile,
+                    video_size=video_size,
                 )
                 return self.send(200, result)
+            if parts[1:] == ["enrollments", "build"] and method == "POST":
+                body = json.loads(
+                    self.rfile.read(min(int(self.headers.get("Content-Length", "0")), 1 << 20))
+                )
+                return self.send(200, app.build_enrollment(body))
             if parts[1:] == ["jobs"]:
                 if method == "GET":
                     jobs = sorted(app.all_jobs(), key=lambda j: j["created"], reverse=True)
@@ -98,6 +112,16 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send(200, app.view(job))
                 if method == "GET" and action == "progress":
                     return self.send(200, app.progress(job))
+                if method == "GET" and action == "review":
+                    return self.send(200, app.job_review(parts[2]))
+                if method == "GET" and action == "clip":
+                    wav = app.job_clip(parts[2], int(query.get("start_ms", ["-1"])[0]), int(query.get("end_ms", ["-1"])[0]))
+                    return self.send(200, wav, "audio/wav")
+                if method == "POST" and action == "cues":
+                    body = json.loads(
+                        self.rfile.read(min(int(self.headers.get("Content-Length", "0")), 2 << 20))
+                    )
+                    return self.send(200, app.update_job_cues(parts[2], body.get("edits")))
                 if method == "GET" and action == "result":
                     key = query.get("file", ["srt"])[0]
                     rel = RESULT_FILES.get(key)
@@ -117,6 +141,8 @@ class Handler(BaseHTTPRequestHandler):
                 if method == "DELETE" and action == "":
                     app.delete(parts[2])
                     return self.send(200, {"deleted": True})
+            return self.send(404, {"error": "not_found"})
+        except FileNotFoundError:
             return self.send(404, {"error": "not_found"})
         except (ValueError, KeyError, TypeError) as exc:
             code = str(exc) if isinstance(exc, jc.OptionError) else "bad_request"

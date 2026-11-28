@@ -20,6 +20,7 @@ from modules.official.common.speaker_assign import SpeakerTrack, cache_key, load
 from modules.official.provider_text_llm.telemetry import (
     BOUND_FILES,
     CircuitOpen,
+    GeminiSlotPool,
     RELAY_GEMINI_MODEL,
     ROOT,
     STAGE_BOUND_OPERATION,
@@ -42,6 +43,7 @@ from modules.official.provider_text_llm.telemetry import (
     is_accepted_gemini_model,
     load_llm_spec,
     online_granted,
+    resolve_llm_workers,
     resolve_stage_reasoning_effort,
     read_gemini_slots,
     scrub,
@@ -458,6 +460,7 @@ def _execute_split(
     *,
     model_sent: str = RELAY_GEMINI_MODEL,
     reasoning_effort: str = "",
+    workers: int = WORKERS,
 ) -> dict[str, Any]:
     started = time.perf_counter()
     secrets = [slot["key"] for slot in slots]
@@ -497,12 +500,13 @@ def _execute_split(
         if speaker is not None:
             _install_speaker_cache(work, speaker)
         slot = slots[0]
+        slot_pool = GeminiSlotPool(slots) if len(slots) > 1 else None
         run_split_stage(
             work_paths=WorkPaths.from_workdir(work),
             llm_model=model_sent,
             base_url=slot["base"],
             api_key=slot["key"],
-            thread_num=WORKERS,
+            thread_num=workers,
             max_word_count_cjk=18,
             max_word_count_english=18,
             prompt_limit_ratio=0.8,
@@ -514,6 +518,7 @@ def _execute_split(
             speaker_enroll=None if speaker is None else speaker["enroll"],
             max_merge_chars=28,
             max_merge_gap_ms=600,
+            slot_pool=slot_pool,
         )
         manifest = work / "split_segments.json"
         counts = {"items": _count_manifest(manifest), "requests": capture.completed}
@@ -672,4 +677,5 @@ class Implementation:
         except ModuleError as exc:
             return {"report": _bound_failure(output, repeat, "invalid_config", str(exc))}, []
 
-        return {"report": _execute_split(output, repeat, slots, before, source, label, speaker=speaker, model_sent=sent, reasoning_effort=effort)}, []
+        workers = resolve_llm_workers(api, slots, stage_key="split_concurrency")
+        return {"report": _execute_split(output, repeat, slots, before, source, label, speaker=speaker, model_sent=sent, reasoning_effort=effort, workers=workers)}, []

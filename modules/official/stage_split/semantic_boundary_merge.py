@@ -10,11 +10,23 @@ from typing import Any
 import json_repair
 
 from modules.official.provider_text_llm.exceptions import LLMAuthError
+from modules.official.provider_text_llm.gemini_native import SmoothPacer
 from modules.official.provider_text_llm.llm_client import call_llm
 from modules.official.stage_split.splitter_boundaries import STRONG_SENTENCE_END
 from modules.official.stage_split.splitter_readability import is_dialogue_standalone_response
 
 MERGE_BATCH_RETRIES = 2
+
+SPLIT_MERGE_RESPONSE_SCHEMA: dict[str, Any] = {
+    "type": "OBJECT",
+    "properties": {
+        "groups": {
+            "type": "ARRAY",
+            "items": {"type": "ARRAY", "items": {"type": "INTEGER"}},
+        }
+    },
+    "required": ["groups"],
+}
 
 LOGGER = logging.getLogger(__name__)
 
@@ -45,11 +57,13 @@ def merge_adjacent_boundaries(
     batch_size: int = 50,
     speaker_min_margin: float = 0.1,
     max_gap_ms: int = 1000,
+    slot_pool: Any = None,
 ) -> list[Any]:
     if not segments:
         return []
     batches = [segments[index : index + batch_size] for index in range(0, len(segments), batch_size)]
     grouped: dict[int, list[list[int]]] = {}
+    pacer = SmoothPacer(0.15) if len(batches) > 1 else None
     with ThreadPoolExecutor(max_workers=max(1, workers)) as executor:
         futures = {
             executor.submit(
@@ -63,6 +77,8 @@ def merge_adjacent_boundaries(
                 llm_extra_body=llm_extra_body,
                 timeout=timeout,
                 speaker_min_margin=speaker_min_margin,
+                slot_pool=slot_pool,
+                pacer=pacer,
             ): index
             for index, batch in enumerate(batches)
         }
@@ -123,6 +139,8 @@ def _request_groups(
     llm_extra_body: dict[str, Any] | None,
     timeout: float,
     speaker_min_margin: float = 0.1,
+    slot_pool: Any = None,
+    pacer: SmoothPacer | None = None,
 ) -> list[list[int]]:
     payload = [
         {
@@ -141,6 +159,9 @@ def _request_groups(
     if with_speakers:
         prompt += SPEAKER_NOTE
     prompt += json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+    if pacer is not None:
+        pacer.wait_turn()
+    active_base, active_key = slot_pool.acquire_slot() if slot_pool is not None else (base_url, api_key)
     response = call_llm(
         [
             {"role": "system", "content": SYSTEM_PROMPT},
@@ -148,12 +169,13 @@ def _request_groups(
         ],
         model=model,
         temperature=0.0,
-        base_url=base_url,
-        api_key=api_key,
+        base_url=active_base,
+        api_key=active_key,
         disable_thinking=disable_thinking,
         require_json=True,
         llm_extra_body=llm_extra_body,
         timeout=timeout,
+        response_schema=SPLIT_MERGE_RESPONSE_SCHEMA,
     )
     content = response.choices[0].message.content or ""
     try:

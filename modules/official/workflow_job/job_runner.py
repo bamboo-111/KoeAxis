@@ -55,6 +55,7 @@ def run_job(
     launcher = launcher or _launch
     sleeper = sleeper or time.sleep
     previous_cache = None
+    previous_run = None
     for index in range(retries + 1):
         target = output if index == 0 else f"{output}-a{index + 1}"
         path = Path(root) / target
@@ -63,6 +64,8 @@ def run_job(
         argv = [str(python), str(launch_path), "--config", str(config), "--output", target, "--execute"]
         if previous_cache is not None:
             argv += ["--seed-cloud-cache", str(previous_cache)]
+        if previous_run is not None:
+            argv += ["--resume-from", str(previous_run)]
         try:
             result = launcher(argv)
         except Exception:
@@ -81,6 +84,7 @@ def run_job(
             return {"status": "failed", "reason": "retry_limit", "attempts": index + 1}
         cache = path / "work" / "cloud-asr-cache"
         previous_cache = cache if cache.is_dir() and not cache.is_symlink() else None
+        previous_run = path if (path / "fixed-chain-state.json").is_file() and not path.is_symlink() else None
         sleeper(next_delay(index, delay))
     raise AssertionError("unreachable")
 

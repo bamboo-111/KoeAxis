@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import logging
 import re
+import threading
 import time
 from typing import Any
 from urllib.parse import urlparse, urlunparse
@@ -13,12 +14,15 @@ from modules.official.common.performance import (
     usage_tokens,
 )
 from modules.official.provider_text_llm.exceptions import (
+    LLMConnectionError,
     LLMError,
     LLMResponseError,
 )
 from modules.official.provider_text_llm.gemini_native import (
     GeminiChatCompletion,
+    _schema_error_text,
     build_payload as build_gemini_payload,
+    ensure_cached_content,
     generate_content as gemini_generate_content,
     native_api_root,
 )
@@ -26,6 +30,8 @@ from modules.official.provider_text_llm.gemini_native import (
 logger = logging.getLogger("koeaxis.llm_client")
 
 DEFAULT_TIMEOUT = 120.0
+_SCHEMA_UNSUPPORTED_LOCK = threading.Lock()
+_SCHEMA_UNSUPPORTED_ENDPOINTS: set[tuple[str, str]] = set()
 
 
 def _normalize_gemini_base_url(base_url: str) -> str:
@@ -77,6 +83,7 @@ def call_llm(
     require_json: bool = False,
     llm_extra_body: dict[str, Any] | None = None,
     timeout: float = DEFAULT_TIMEOUT,
+    response_schema: dict[str, Any] | None = None,
     **kwargs: Any,
 ) -> GeminiChatCompletion:
     """Call Gemini native generateContent with standardized telemetry and cleanup."""
@@ -92,6 +99,7 @@ def call_llm(
         llm_extra_body=llm_extra_body,
         timeout=timeout,
         max_tokens=kwargs.get("max_tokens"),
+        response_schema=response_schema,
     )
 
 
@@ -107,7 +115,22 @@ def _call_gemini_native(
     llm_extra_body: dict[str, Any] | None,
     timeout: float,
     max_tokens: int | None,
+    response_schema: dict[str, Any] | None = None,
 ) -> GeminiChatCompletion:
+    endpoint_key = (base_url, model)
+    with _SCHEMA_UNSUPPORTED_LOCK:
+        schema_blocked = endpoint_key in _SCHEMA_UNSUPPORTED_ENDPOINTS
+    effective_schema = None if schema_blocked else response_schema
+    system_text = "\n".join(
+        str(m.get("content") or "")
+        for m in messages
+        if m.get("role") in {"system", "developer"} and isinstance(m.get("content"), str)
+    )
+    cached_name = (
+        ensure_cached_content(base_url=base_url, api_key=api_key, model=model, system_text=system_text)
+        if system_text
+        else None
+    )
     payload = build_gemini_payload(
         messages,
         temperature=temperature,
@@ -115,16 +138,53 @@ def _call_gemini_native(
         disable_thinking=disable_thinking,
         extra_body=llm_extra_body,
         max_tokens=max_tokens,
+        response_schema=effective_schema,
+        cached_content=cached_name,
     )
     request_started = time.perf_counter()
+    attempts = 1
     try:
         response = gemini_generate_content(
             base_url=base_url, api_key=api_key, model=model, payload=payload, timeout=timeout,
         )
+    except LLMConnectionError as e:
+        if effective_schema is not None and _schema_error_text(e):
+            with _SCHEMA_UNSUPPORTED_LOCK:
+                _SCHEMA_UNSUPPORTED_ENDPOINTS.add(endpoint_key)
+            logger.info("Endpoint rejected responseSchema for %s; falling back to JSON mime type", model)
+            fallback_payload = build_gemini_payload(
+                messages,
+                temperature=temperature,
+                require_json=require_json,
+                disable_thinking=disable_thinking,
+                extra_body=llm_extra_body,
+                max_tokens=max_tokens,
+                response_schema=None,
+                cached_content=cached_name,
+            )
+            attempts = 2
+            try:
+                response = gemini_generate_content(
+                    base_url=base_url, api_key=api_key, model=model, payload=fallback_payload, timeout=timeout,
+                )
+            except Exception as fallback_exc:
+                _record_llm_request(
+                    base_url=base_url, model=model, duration_s=time.perf_counter() - request_started,
+                    success=False, attempts=attempts, timeout=_is_timeout_error(fallback_exc), usage=None,
+                    disable_thinking=disable_thinking, extra_body_sent=bool(llm_extra_body), error=fallback_exc,
+                )
+                raise
+        else:
+            _record_llm_request(
+                base_url=base_url, model=model, duration_s=time.perf_counter() - request_started,
+                success=False, attempts=attempts, timeout=_is_timeout_error(e), usage=None,
+                disable_thinking=disable_thinking, extra_body_sent=bool(llm_extra_body), error=e,
+            )
+            raise
     except Exception as e:
         _record_llm_request(
             base_url=base_url, model=model, duration_s=time.perf_counter() - request_started,
-            success=False, attempts=1, timeout=_is_timeout_error(e), usage=None,
+            success=False, attempts=attempts, timeout=_is_timeout_error(e), usage=None,
             disable_thinking=disable_thinking, extra_body_sent=bool(llm_extra_body), error=e,
         )
         raise
@@ -133,13 +193,13 @@ def _call_gemini_native(
         error = LLMResponseError(detail="Gemini response has no text content")
         _record_llm_request(
             base_url=base_url, model=model, duration_s=time.perf_counter() - request_started,
-            success=False, attempts=1, timeout=False, usage=response.usage,
+            success=False, attempts=attempts, timeout=False, usage=response.usage,
             disable_thinking=disable_thinking, extra_body_sent=bool(llm_extra_body), error=error,
         )
         raise error
     _record_llm_request(
         base_url=base_url, model=model, duration_s=time.perf_counter() - request_started,
-        success=True, attempts=1, timeout=False, usage=response.usage,
+        success=True, attempts=attempts, timeout=False, usage=response.usage,
         disable_thinking=disable_thinking, extra_body_sent=bool(llm_extra_body), error=None,
     )
     return response

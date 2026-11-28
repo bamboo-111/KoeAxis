@@ -16,6 +16,7 @@ from modules.official.common.models import WorkPaths
 from modules.official.provider_text_llm.telemetry import (
     BOUND_FILES,
     CircuitOpen,
+    GeminiSlotPool,
     RELAY_GEMINI_MODEL,
     STAGE_BOUND_OPERATION,
     STAGE_OPERATION,
@@ -38,6 +39,7 @@ from modules.official.provider_text_llm.telemetry import (
     load_translate_reuse,
     online_granted,
     read_gemini_slots,
+    resolve_llm_workers,
     resolve_stage_reasoning_effort,
     scrub,
     update_progress,
@@ -207,10 +209,10 @@ def _translation_covers_split(split_file: Path, translated_file: Path) -> bool:
     return True
 
 
-def _stage_business_complete(manifest: Path | None, capture: TextLlmCapture) -> bool:
+def _stage_business_complete(manifest: Path | None, capture: TextLlmCapture, *, resumed_chunks: int = 0) -> bool:
     if capture.circuit_open or manifest is None or not manifest.is_file():
         return False
-    if capture.completed <= 0 and capture.reused_count <= 0:
+    if capture.completed <= 0 and capture.reused_count <= 0 and resumed_chunks <= 0:
         return False
     return _translation_covers_split(manifest.parent / "split_segments.json", manifest)
 
@@ -226,9 +228,16 @@ def _prepare(
 ) -> tuple[Path, dict[str, str]]:
     directory = _output_dir(output)
     dest = _inside(directory / "stages" / f"translate-{repeat}", directory)
+    ckpt_name = "translate_batches_checkpoint.json"
+    marker_name = ".resume_seed"
+    preserved_ckpt = None
     if dest.exists():
+        if (dest / marker_name).is_file() and (dest / ckpt_name).is_file():
+            preserved_ckpt = (dest / ckpt_name).read_bytes()
         shutil.rmtree(dest)
     copied = _copy_inputs(dest, names, source_dir)
+    if preserved_ckpt is not None:
+        (dest / ckpt_name).write_bytes(preserved_ckpt)
     origin = {
         "new_not_baseline": True,
         "stage": "translate",
@@ -315,6 +324,7 @@ def _execute_translate(
     custom_prompt: str = "",
     glossary_prompt: str = "",
     context: str = "",
+    workers: int = WORKERS,
 ) -> dict[str, Any]:
     started = time.perf_counter()
     secrets = [slot["key"] for slot in slots]
@@ -358,13 +368,14 @@ def _execute_translate(
         context_lines = GEMINI4_TRANSLATE_CONTEXT_LINES
         capture.set_total((total + batch_num - 1) // batch_num)
         slot = slots[0]
-        run_translate_stage(
+        slot_pool = GeminiSlotPool(slots) if len(slots) > 1 else None
+        resumed_chunks = run_translate_stage(
             work_paths=WorkPaths.from_workdir(work),
             target_language="简体中文",
             llm_model=model_sent,
             base_url=slot["base"],
             api_key=slot["key"],
-            thread_num=WORKERS,
+            thread_num=workers,
             batch_num=batch_num,
             custom_prompt=custom_prompt,
             glossary_prompt=glossary_prompt,
@@ -374,15 +385,16 @@ def _execute_translate(
             prompt_version=prompt_version,
             context_lines=context_lines,
             program_context=context,
+            slot_pool=slot_pool,
         )
         manifest = work / "translated_segments.json"
-        counts = {"items": _count_manifest(manifest), "requests": capture.completed}
+        counts = {"items": _count_manifest(manifest), "requests": capture.completed, "resumed_chunks": resumed_chunks}
         status = "passed"
         if capture.circuit_open or (capture.completed and capture.failures == capture.completed):
             status = "failed"
         elif capture.failures:
             status = "partial"
-        elif counts["items"] <= 0 or (capture.completed <= 0 and capture.reused_count <= 0):
+        elif counts["items"] <= 0 or (capture.completed <= 0 and capture.reused_count <= 0 and resumed_chunks <= 0):
             status = "failed"
         failure = capture.failure_class if status != "passed" else "none"
         if status == "passed":
@@ -408,8 +420,9 @@ def _execute_translate(
             "elapsed_s": round(time.perf_counter() - started, 3),
             "artifact": str(manifest.relative_to(_output_dir(output))).replace("\\", "/") if manifest.is_file() else "",
             "repeat": repeat,
-            "business_complete": _stage_business_complete(manifest, capture),
+            "business_complete": _stage_business_complete(manifest, capture, resumed_chunks=resumed_chunks),
             "reused_responses": capture.reused_count,
+            "resumed_chunks": resumed_chunks,
         })
         return _finish(report)
     except CircuitOpen as exc:
@@ -525,6 +538,7 @@ class Implementation:
         except (ModuleError, OSError, ValueError, json.JSONDecodeError) as exc:
             return {"report": _bound_failure(output, repeat, "invalid_upstream", str(exc))}, []
 
+        workers = resolve_llm_workers(api, slots, stage_key="translate_concurrency")
         return {
             "report": _execute_translate(
                 output,
@@ -540,5 +554,6 @@ class Implementation:
                 custom_prompt=custom_prompt,
                 glossary_prompt=glossary_prompt,
                 context=context,
+                workers=workers,
             )
         }, []

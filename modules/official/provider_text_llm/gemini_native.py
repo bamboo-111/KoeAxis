@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import json
+import os
+import threading
 import time
 from dataclasses import dataclass, field
 from typing import Any
@@ -83,6 +85,95 @@ _NATIVE_TOP_LEVEL_FIELDS = {
 DISABLED_THINKING_LEVEL = "low"
 THINKING_LEVELS = ("low", "medium", "high", "xhigh")
 AUDIO_MIME_SUBTYPES = {"mp3": "mpeg", "m4a": "mp4"}
+
+_EXPLICIT_CACHE_LOCK = threading.Lock()
+_EXPLICIT_CACHE_NAMES: dict[tuple[str, str, str], tuple[str, float]] = {}
+
+
+class SmoothPacer:
+    """Thread-safe minimum-interval request pacer to smooth concurrent bursts."""
+
+    def __init__(self, min_interval_s: float = 0.15) -> None:
+        self.min_interval_s = max(0.0, float(min_interval_s))
+        self._lock = threading.Lock()
+        self._next_ready = 0.0
+
+    def wait_turn(self) -> None:
+        if self.min_interval_s <= 0:
+            return
+        with self._lock:
+            now = time.monotonic()
+            delay = self._next_ready - now
+            if delay > 0:
+                self._next_ready = self._next_ready + self.min_interval_s
+            else:
+                self._next_ready = now + self.min_interval_s
+                delay = 0.0
+        if delay > 0:
+            time.sleep(delay)
+
+
+def _schema_error_text(exc: Exception) -> bool:
+    text = str(exc).lower()
+    if "400" not in text and "invalid" not in text:
+        return False
+    return any(
+        token in text
+        for token in (
+            "responseschema",
+            "response_schema",
+            "invalid json payload",
+            "unknown name",
+            "schema",
+        )
+    )
+
+
+def ensure_cached_content(
+    *,
+    base_url: str,
+    api_key: str,
+    model: str,
+    system_text: str,
+    ttl_s: int = 900,
+    timeout: float = 15.0,
+    transport: httpx.BaseTransport | None = None,
+) -> str | None:
+    """Opt-in explicit Context Caching via Gemini `/cachedContents` (falls back silently)."""
+    if os.environ.get("KOEAXIS_GEMINI_EXPLICIT_CACHE") != "1":
+        return None
+    if not system_text or len(system_text) < 8000:
+        return None
+    import hashlib
+
+    root = native_api_root(base_url)
+    digest = hashlib.sha256(system_text.encode("utf-8")).hexdigest()
+    key = (root, model, digest)
+    now = time.monotonic()
+    with _EXPLICIT_CACHE_LOCK:
+        cached = _EXPLICIT_CACHE_NAMES.get(key)
+        if cached and cached[1] > now + 30.0:
+            return cached[0]
+    url = f"{root}/cachedContents"
+    headers = {"x-goog-api-key": api_key, "Content-Type": "application/json"}
+    body = {
+        "model": f"models/{model}",
+        "systemInstruction": {"parts": [{"text": system_text}]},
+        "ttl": f"{int(max(60, ttl_s))}s",
+    }
+    try:
+        with httpx.Client(timeout=timeout, transport=transport) as client:
+            resp = client.post(url, headers=headers, json=body)
+        if resp.status_code >= 400:
+            return None
+        name = str((resp.json() or {}).get("name") or "").strip()
+        if not name:
+            return None
+        with _EXPLICIT_CACHE_LOCK:
+            _EXPLICIT_CACHE_NAMES[key] = (name, now + ttl_s)
+        return name
+    except Exception:
+        return None
 
 
 def is_gemini_native_url(base_url: str | None) -> bool:
@@ -171,6 +262,8 @@ def build_payload(
     disable_thinking: bool,
     extra_body: dict[str, Any] | None,
     max_tokens: int | None,
+    response_schema: dict[str, Any] | None = None,
+    cached_content: str | None = None,
 ) -> dict[str, Any]:
     system_parts: list[dict[str, str]] = []
     contents: list[dict[str, Any]] = []
@@ -191,6 +284,8 @@ def build_payload(
     generation_config: dict[str, Any] = {"temperature": temperature}
     if require_json:
         generation_config["responseMimeType"] = "application/json"
+        if response_schema:
+            generation_config["responseSchema"] = response_schema
     if max_tokens is not None:
         generation_config["maxOutputTokens"] = int(max_tokens)
 
@@ -203,7 +298,9 @@ def build_payload(
         generation_config["thinkingConfig"] = {"thinkingLevel": effort}
 
     payload: dict[str, Any] = {"contents": contents, "generationConfig": generation_config}
-    if system_parts:
+    if cached_content:
+        payload["cachedContent"] = cached_content
+    elif system_parts:
         payload["systemInstruction"] = {"parts": system_parts}
     passthrough = {key: value for key, value in extra.items() if key in _NATIVE_TOP_LEVEL_FIELDS}
     return _deep_merge(payload, passthrough)

@@ -78,6 +78,17 @@ def source_metadata(media: str | Path, device: str) -> dict:
             "rotation": rotation,
         }
         break
+    if video is None:
+        sidecar = Path(media).resolve().with_name("video-meta.json")
+        if sidecar.is_file():
+            try:
+                meta = json.loads(sidecar.read_text(encoding="utf-8"))
+                w = meta.get("width") if isinstance(meta, dict) else None
+                h = meta.get("height") if isinstance(meta, dict) else None
+                if type(w) is int and type(h) is int and 0 < w <= 65536 and 0 < h <= 65536:
+                    video = {"width": w, "height": h, "coded_width": w, "coded_height": h, "sample_aspect_ratio": "1:1", "rotation": 0.0}
+            except (OSError, ValueError):
+                pass
     return {
         "schema": 1,
         "media_path": str(Path(media).resolve()),

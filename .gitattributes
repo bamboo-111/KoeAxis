@@ -9,6 +9,7 @@ module-registry/real_chain_runner/resources/json-repair-0.58.3/** -text -whitesp
 tools/** text eol=lf
 tests/*.py text eol=lf
 deploy/** text eol=lf
+.github/** text eol=lf
 
 # Reference data and active host specifications
 experiments/specifications/*.json text eol=lf

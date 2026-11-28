@@ -31,7 +31,7 @@
 
 ## 3. 当前代码基线（核对事实）
 
-- **Git 基线**：`main` 当前已先后提交 `d3b2a01` 服务器收口、`6e092c0` 阶段 0、`ea19d1e` 阶段 1、`669c29a` 阶段 2、`67b14c4` 阶段 3 第一域、`c079110` 第二域、`3811da0` 第三域 A、`51f69af` 第三域 B、`b0e8576` 阶段 4A、`a36a6ac` 阶段 5、`ef4bd6f` 阶段 4B、`7ee9e33` 默认模型切换、`4930d9b` 优化 1+2、`521fcec` 优化 3+4；本轮完成旧仓移除与全仓代码/测试/实验目录清理收口。
+- **Git 基线**：`main` 当前已先后提交 `d3b2a01` 服务器收口、`6e092c0` 阶段 0、`ea19d1e` 阶段 1、`669c29a` 阶段 2、`67b14c4` 阶段 3 第一域、`c079110` 第二域、`3811da0` 第三域 A、`51f69af` 第三域 B、`b0e8576` 阶段 4A、`a36a6ac` 阶段 5、`ef4bd6f` 阶段 4B、`7ee9e33` 默认模型切换、`4930d9b` 优化 1+2、`521fcec` 优化 3+4、`dc62cc9` 纯 Gemini-native 收敛与旧仓移除、`9ecd2db` 示例端点脱敏与可移植视图守卫；本轮合入 Gemini 原生 `responseSchema`/平滑发包/多槽位池/前缀缓存对齐、阶段与批次双层断点续跑、WebUI 浏览器预抽音轨/成片终审重导出/独立子进程声纹注册，以及 `.github/workflows/ci.yml` 离线 CI 门禁。
 - **自包含运行环境（已完全脱离并删除旧仓库 legacy `qwen3-asr` repository）**：
   - Python 3.12 虚拟环境 `.venv312/`、说话人权重 `.model-cache/speaker/`、MFA 运行环境 `tools/{mfa-env,mfa-root,micromamba}/`、样本与参考媒体 `samples/` 均已迁移至 repository root（已加入 `.gitignore`），原 legacy `qwen3-asr` repository 已完整删除；
   - `experiments/references/configs/episode54.cloud.local.json` 与 `experiments/references/togeradi-memory/{asr-context-togeradi.txt,program-memory-togeradi.json}` 已随本仓自包含配置就位，所有正式模块均可在无旧仓环境下独立运行。
@@ -43,9 +43,9 @@
 - **架构清理与纯 Gemini-native 收敛摘要**：
   - **纯 Gemini-native 收敛**：[`modules/official/`](../modules/official)（`provider_text_llm`、`provider_audio_llm`、`stage_split`、`stage_translate`、`stage_audio_review`、`config_runtime`、`workflow_pipeline`、`workflow_job`）及 [`deploy/server/`](../deploy/server)、[`tools/server/push_secrets.sh`](../tools/server/push_secrets.sh) 已移除 `MiMo` 音频审核回退、`MIMO_*`/`REAL_MIMO_ONLINE`/`KOEAXIS_AUDIO_REVIEW_PROVIDER`、`openai` Python SDK 调用及 `gemini-3.8-flash*` 历史分支，仅保留必要的下游兼容产物路径；
   - **退役与清理**：已将 7 个退役过渡包 `modules/temporary/real_*`、`module-registry/real_cloud_asr`、`experiments/specifications/{real-llm-stages,real-mimo}.json`、`tools/{real,inventory_legacy.py}` 及 26 份过时/锁定历史提交的测试备份至本地未跟踪目录 `backups/legacy-archive-20261128/` 后从仓库移除；同步清理 `module-registry/real_chain_runner/resources/json-repair-0.58.3/` 下 16 个已跟踪 `.pyc` 文件并更新 `RECORD` / `resource-pack-312*.json` 校验哈希；
-  - `modules/temporary/` 现仅保留 `b00`；`experiments/` 仅保留 `references/` 与 `specifications/{b00-minimal,management-v020}.json`；`runs/experiments/` 仅保留 `B00-MIN-001..005`、`SIMPLIFY-PROBE-001`、`PROMPT-EVAL-v2-host`、`CHAIN-CLOUD-ASR-001`、`EVAL-HYDROGEN-XHIGH-001`、`EVAL-HYDROGEN-EFFORT-001`、`EVAL-OPT12-*`、`EVAL-OPT34-001`；`tests/` 保留 **21 个**现行回归测试模块（全部已迁移至 `modules.official.*`）。
-- **生产运行链**：12 阶段固定链经官方 [`workflow_job/launch.py`](../modules/official/workflow_job/launch.py) 绑定 `catalog-real-chain-runner-312.json`（`24 official + 0 temporary`）；云端 ASR 为主模式（`filetrans` block），`stage.split`、`stage.translate` 与 `stage.audio_review` 均使用纯 Gemini-native（默认模型 `gemini-4-hydrogen-xhigh`，推理强度默认 `split=medium`、`translate=medium`、`audio_review=high`），并已合入优化 1–4（漏斗过滤 + 数值改写守卫 + 合并收紧 + 并行说话人预处理与按 `speaker` 切窗、`audio_review` 邻近句合并）。
-- **部署状态**：[`tools/server/`](../tools/server) 与 [`deploy/server/`](../deploy/server) 模板已收敛至 Gemini-native，待后续独立步骤再安排 `vps1` 部署与 Linux 资源清单实测。
+  - `modules/temporary/` 现仅保留 `b00`；`experiments/` 仅保留 `references/` 与 `specifications/{b00-minimal,management-v020}.json`；`runs/experiments/` 仅保留 `B00-MIN-001..005`、`SIMPLIFY-PROBE-001`、`PROMPT-EVAL-v2-host`、`CHAIN-CLOUD-ASR-001`、`EVAL-HYDROGEN-XHIGH-001`、`EVAL-HYDROGEN-EFFORT-001`、`EVAL-OPT12-*`、`EVAL-OPT34-001`；`tests/` 保留 **22 个**现行回归测试模块（**158 项**测试，全部已迁移至 `modules.official.*`）。
+- **生产运行链**：12 阶段固定链经官方 [`workflow_job/launch.py`](../modules/official/workflow_job/launch.py) 绑定 `catalog-real-chain-runner-312.json`（`24 official + 0 temporary`）；云端 ASR 为主模式（`filetrans` block），`stage.split`、`stage.translate` 与 `stage.audio_review` 均使用纯 Gemini-native（默认模型 `gemini-4-hydrogen-xhigh`，推理强度默认 `split=medium`、`translate=medium`、`audio_review=high`），支持原生 `responseSchema`（含 HTTP 400 自动回退记忆）、`SmoothPacer(0.15s)` 平滑调度、多槽位加权并发池与 `audio_review` `systemInstruction` 前缀缓存对齐，并已合入基于 `input_signature` + 产物 SHA-256 的阶段级/批次级断点续跑与 `retry`/`--resume-from` 恢复。
+- **部署状态**：`vps1` 已部署并验收纯 Gemini-native 官方发布版（`koeaxis-webui.service` 运行 WebUI 与 HTTPS 反代，内置浏览器 16kHz WAV 预抽、成片审校微调重导出与独立子进程声纹注册）。
 - **质量门槛**：冻结质量门（SHA-256 `84196d3672a51596224c95eaf6989a8b7fff539f405d1949c452d31137eed0d3`）保持不放水，云端重试语义（`post_retry_limit=0`、`concurrency=1`）保持不变。
 
 ## 4. 红线与未决项

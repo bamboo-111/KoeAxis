@@ -30,7 +30,9 @@ def run_translate_stage(
     prompt_version: str = "v1",
     context_lines: int = 0,
     program_context: str = "",
-) -> None:
+    slot_pool: Any = None,
+    resume_batches: bool = True,
+) -> int:
     if not work_paths.split_manifest.exists():
         raise RuntimeError("split_segments.json is missing. Run split first.")
 
@@ -58,6 +60,8 @@ def run_translate_stage(
         prompt_version=prompt_version,
         context_lines=context_lines,
         program_context=program_context,
+        slot_pool=slot_pool,
+        checkpoint_path=(work_paths.workdir / "translate_batches_checkpoint.json") if resume_batches else None,
         progress_callback=lambda done, total, current: write_progress(
             work_paths,
             stage="translate",
@@ -83,6 +87,7 @@ def run_translate_stage(
     mark_alignment_repaired_suspects(translated_payload, read_json(work_paths.aligned_manifest, default=[]))
     write_json_atomic(work_paths.translated_manifest, translated_payload)
     work_paths.translated_srt.write_text(result.to_srt(), encoding="utf-8", newline="\n")
+    return translator.resumed_chunks
 
 
 def attach_manifest_speakers(payload: Any, segments: list[Any]) -> bool:

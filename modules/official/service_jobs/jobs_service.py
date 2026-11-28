@@ -15,6 +15,7 @@ from pathlib import Path
 
 from modules.official.observe import progress_snapshot as ps
 from modules.official.service_jobs import jobconfig as jc
+from modules.official.service_jobs import review_editor as re_mod
 
 MEDIA_EXT = {".wav", ".flac", ".mp3", ".m4a", ".aac", ".ogg", ".opus", ".mp4", ".mkv", ".webm"}
 LIMITS = {"media": 600 * 1024 * 1024, "enrollment": 1024 * 1024, "glossary": 2 * 1024 * 1024}
@@ -159,7 +160,7 @@ class App:
             "media_ext": sorted(MEDIA_EXT),
         }
 
-    def upload(self, kind, name, length, stream):
+    def upload(self, kind, name, length, stream, *, video_size=None):
         if kind not in LIMITS:
             raise jc.OptionError("unknown_kind")
         if not 0 < length <= LIMITS[kind]:
@@ -197,6 +198,14 @@ class App:
             elif kind == "glossary":
                 jc.validate_glossary(tmp)
             os.replace(tmp, dest)
+            if kind == "media" and video_size is not None:
+                vw, vh = video_size
+                if type(vw) is int and type(vh) is int and 0 < vw <= 65536 and 0 < vh <= 65536:
+                    (dest_dir / "video-meta.json").write_text(
+                        json.dumps({"width": vw, "height": vh, "original_name": str(name)[:120]}, ensure_ascii=False) + "\n",
+                        encoding="utf-8",
+                        newline="\n",
+                    )
         except (ValueError, OSError):
             tmp.unlink(missing_ok=True)
             if kind == "media":
@@ -290,7 +299,6 @@ class App:
                 raise jc.OptionError("not_retryable")
             if not (self.uploads / job["media_upload"]).is_dir():
                 raise jc.OptionError("audio_expired")
-            shutil.rmtree(self.root / job["run_dir"], ignore_errors=True)
             job.update(state="queued", error=None, finished=None, started=None, cancel_requested=False)
             self.save(job)
             self.wake.set()
@@ -308,6 +316,7 @@ class App:
 
     def remove_job(self, job):
         shutil.rmtree(self.root / job["run_dir"], ignore_errors=True)
+        shutil.rmtree(self.root / (job["run_dir"] + ".prev"), ignore_errors=True)
         shutil.rmtree(self.uploads / job["media_upload"], ignore_errors=True)
         for suffix in (".json", ".config.json", ".log"):
             (self.jobs_dir / (job["id"] + suffix)).unlink(missing_ok=True)
@@ -347,7 +356,14 @@ class App:
 
     def run(self, job):
         out = self.root / job["run_dir"]
-        shutil.rmtree(out, ignore_errors=True)
+        prev = self.root / (job["run_dir"] + ".prev")
+        shutil.rmtree(prev, ignore_errors=True)
+        resume_args = []
+        if (out / "fixed-chain-state.json").is_file() and not out.is_symlink():
+            os.replace(out, prev)
+            resume_args = ["--resume-from", str(prev)]
+        else:
+            shutil.rmtree(out, ignore_errors=True)
         config_path = self.jobs_dir / (job["id"] + ".config.json")
         with self.lock:
             if (self.load(job["id"]) or {}).get("state") != "queued":
@@ -367,6 +383,7 @@ class App:
                 job["run_dir"],
                 "--execute",
                 *self.seed_args(),
+                *resume_args,
                 *self.extra_args,
             ]
             env = dict(os.environ, **job["env"])
@@ -387,6 +404,8 @@ class App:
         state = "completed" if code == 0 and (out / RESULT_FILES["srt"]).is_file() else "failed"
         if job.get("cancel_requested"):
             state = "cancelled"
+        if state == "completed":
+            shutil.rmtree(prev, ignore_errors=True)
         job.update(
             state=state,
             finished=time.time(),
@@ -417,6 +436,7 @@ class App:
                     for p in run.rglob("*"):
                         if p.is_file() and not p.is_symlink() and p.suffix.lower() in AUDIO_EXT:
                             p.unlink(missing_ok=True)
+                shutil.rmtree(self.root / (job["run_dir"] + ".prev"), ignore_errors=True)
                 shutil.rmtree(self.uploads / job["media_upload"], ignore_errors=True)
 
     def view(self, job):
@@ -436,13 +456,21 @@ class App:
         }
         view["audio_available"] = (self.uploads / job["media_upload"]).is_dir()
         if job["state"] == "queued":
-            queue = sorted((j for j in self.all_jobs() if j["state"] == "queued"), key=lambda j: j["created"])
-            view["queue_position"] = [j["id"] for j in queue].index(job["id"]) + 1
-        if job["state"] == "completed":
+            with self.lock:
+                queue = sorted((j for j in self.all_jobs() if j["state"] == "queued"), key=lambda j: j["created"])
+                queued_ids = [j["id"] for j in queue]
+                if job["id"] in queued_ids:
+                    view["queue_position"] = queued_ids.index(job["id"]) + 1
+                else:
+                    fresh = self.load(job["id"])
+                    if isinstance(fresh, dict):
+                        view["state"] = fresh.get("state", view["state"])
+                        view["started"] = fresh.get("started", view["started"])
+        if view["state"] == "completed":
             q = self.root / job["run_dir"] / "work" / "final_quality.json"
             try:
                 data = json.loads(q.read_text(encoding="utf-8"))
-                view["quality"] = {k: data[k] for k in ("status", "overall", "verdict") if k in data} or None
+                view["quality"] = {k: data[k] for k in ("status", "overall", "verdict", "manual_edits") if k in data} or None
             except (OSError, ValueError):
                 view["quality"] = None
         return view
@@ -509,3 +537,129 @@ class App:
             cur and cur["name"] == "transcribe" and job["state"] == "running" and cur["elapsed_s"] > 20
         )
         return snap
+
+    def job_review(self, job_id):
+        job = self.load(job_id)
+        if job is None:
+            return None
+        if job["state"] != "completed":
+            raise jc.OptionError("job_not_completed")
+        run_dir = self.root / job["run_dir"]
+        cfg_path = self.jobs_dir / (job["id"] + ".config.json")
+        upload_dir = self.uploads / job["media_upload"]
+        return re_mod.build_review_payload(run_dir, cfg_path, upload_dir)
+
+    def job_clip(self, job_id, start_ms, end_ms):
+        job = self.load(job_id)
+        if job is None:
+            return None
+        if job["state"] != "completed":
+            raise jc.OptionError("job_not_completed")
+        run_dir = self.root / job["run_dir"]
+        upload_dir = self.uploads / job["media_upload"]
+        try:
+            return re_mod.extract_audio_clip_wav(run_dir, upload_dir, int(start_ms), int(end_ms))
+        except ValueError as exc:
+            raise jc.OptionError(str(exc)) from None
+
+    def update_job_cues(self, job_id, edits):
+        with self.lock:
+            job = self.load(job_id)
+            if job is None:
+                return None
+            if job["state"] != "completed":
+                raise jc.OptionError("job_not_completed")
+            run_dir = self.root / job["run_dir"]
+            cfg_path = self.jobs_dir / (job["id"] + ".config.json")
+            try:
+                return re_mod.apply_cue_edits_and_reexport(run_dir, cfg_path, edits)
+            except ValueError as exc:
+                raise jc.OptionError(str(exc)) from None
+
+    def build_enrollment(self, body, *, runner=None):
+        if not isinstance(body, dict):
+            raise jc.OptionError("bad_request")
+        safe = jc.safe_name(str(body.get("name") or ""))
+        if not safe.lower().endswith(".json"):
+            raise jc.OptionError("bad_extension")
+        dest = self.lib / "enrollment" / safe
+        if dest.exists():
+            raise jc.OptionError("name_exists")
+        rows = body.get("members")
+        if not isinstance(rows, list) or not 1 <= len(rows) <= 12:
+            raise jc.OptionError("enrollment_without_members")
+        members_clips = {}
+        used_uploads = []
+        for row in rows:
+            if not isinstance(row, dict):
+                raise jc.OptionError("enrollment_bad_member")
+            speaker = str(row.get("speaker") or "").strip()
+            if not speaker or len(speaker) > 40 or "\x00" in speaker:
+                raise jc.OptionError("enrollment_bad_member")
+            upload_ids = row.get("upload_ids")
+            if not isinstance(upload_ids, list) or not 1 <= len(upload_ids) <= 5:
+                raise jc.OptionError("enrollment_bad_member")
+            clips = []
+            for uid in upload_ids:
+                if not isinstance(uid, str) or not JOB_ID.fullmatch(uid):
+                    raise jc.OptionError("bad_media_upload")
+                udir = self.uploads / uid
+                media = next((p for p in sorted(udir.glob("media.*")) if p.is_file()), None) if udir.is_dir() else None
+                if media is None:
+                    raise jc.OptionError("media_upload_not_found")
+                clips.append(str(media))
+                used_uploads.append(udir)
+            members_clips[speaker] = clips
+
+        tpl = self.template()["config"]
+        tpl_enroll = str(tpl.get("enrollment") or "")
+        weights = str(tpl.get("weights") or "")
+        device = str(tpl.get("device") or "cpu")
+        if not tpl_enroll or not Path(tpl_enroll).is_file():
+            raise jc.OptionError("template_enrollment_missing")
+        if not weights or not Path(weights).is_file():
+            raise jc.OptionError("speaker_weights_missing")
+
+        tmp_dir = self.web / ("enroll-build-" + secrets.token_hex(4))
+        tmp_dir.mkdir(parents=True, exist_ok=True)
+        stage_out = tmp_dir / safe
+        spec_path = tmp_dir / "spec.json"
+        try:
+            spec = {
+                "template": tpl_enroll,
+                "weights": weights,
+                "output": str(stage_out),
+                "members": members_clips,
+            }
+            spec_path.write_text(json.dumps(spec, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
+            if runner is not None:
+                proc = runner(spec_path, stage_out, device)
+            else:
+                proc = subprocess.run(
+                    [
+                        self.python,
+                        "-B",
+                        "-m",
+                        "modules.official.stage_speaker.enrollment_builder",
+                        "--spec",
+                        str(spec_path),
+                        "--device",
+                        device,
+                    ],
+                    cwd=self.root,
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    timeout=300,
+                    check=False,
+                )
+            if proc.returncode != 0 or not stage_out.is_file():
+                raise jc.OptionError("enrollment_build_failed")
+            info = jc.validate_enrollment(jc.load_json(stage_out), self.default_enrollment())
+            os.replace(stage_out, dest)
+        finally:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+        for udir in used_uploads:
+            shutil.rmtree(udir, ignore_errors=True)
+        return {"name": dest.name, "label": dest.name, **info}

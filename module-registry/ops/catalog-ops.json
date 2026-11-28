@@ -103,7 +103,7 @@
         },
         {
           "path": "modules/official/service_jobs/index.html",
-          "sha256": "e2b0dc686afed79a593d57cf90bb1006e9e64d744c5fbc0eebf5ae2dca916479"
+          "sha256": "b9393dcecf59d6450420fbbccaf7eb6a4f1c3b34a5fb8e1f2f7b04dcb94c4d9e"
         },
         {
           "path": "modules/official/service_jobs/jobconfig.py",
@@ -111,7 +111,7 @@
         },
         {
           "path": "modules/official/service_jobs/jobs_service.py",
-          "sha256": "bde40629cf3161c600c052ef4a1d0661d720b5f29a5b0dbc2b14dd3393b5e41b"
+          "sha256": "776b7dec186a5ca1c3d052ba8b27f9d468f7aa4e12aa94d5c03fdac2ec92e220"
         },
         {
           "path": "modules/official/service_jobs/koeaxis-progress.js",
@@ -122,15 +122,19 @@
           "sha256": "e297bb1fa62eb20d4f7d419eb06bcdd58dabac8d0df1bd092efdd5ecb69a07df"
         },
         {
+          "path": "modules/official/service_jobs/review_editor.py",
+          "sha256": "52cb4441d6738dc125b5aed6f824d907896202c30808a089a3c653f720f6d44a"
+        },
+        {
           "path": "modules/official/service_jobs/web_server.py",
-          "sha256": "976e13840b117c83618f98f03d60a85a280498b423816020dc5497fca04bdeac"
+          "sha256": "8e3cbded4779ec944a14d6fbab879440d87a42a1fd12fa8fed03a7385486c9ac"
         }
       ],
       "settings": {
         "role": "entry_web_api",
         "interface_version": "0.2.0-ops"
       },
-      "content_digest": "317ad80e1980d508f09f3cc4f810b9597f6a4dfa20d2a78212fa5eb0f0f9cfba"
+      "content_digest": "73a9196fdbf32515dac05825005297e23706f4198153e18b384f9d874998a7fe"
     },
     {
       "module_id": "service.jobs",
@@ -193,7 +197,7 @@
         },
         {
           "path": "modules/official/service_jobs/index.html",
-          "sha256": "e2b0dc686afed79a593d57cf90bb1006e9e64d744c5fbc0eebf5ae2dca916479"
+          "sha256": "b9393dcecf59d6450420fbbccaf7eb6a4f1c3b34a5fb8e1f2f7b04dcb94c4d9e"
         },
         {
           "path": "modules/official/service_jobs/jobconfig.py",
@@ -201,7 +205,7 @@
         },
         {
           "path": "modules/official/service_jobs/jobs_service.py",
-          "sha256": "bde40629cf3161c600c052ef4a1d0661d720b5f29a5b0dbc2b14dd3393b5e41b"
+          "sha256": "776b7dec186a5ca1c3d052ba8b27f9d468f7aa4e12aa94d5c03fdac2ec92e220"
         },
         {
           "path": "modules/official/service_jobs/koeaxis-progress.js",
@@ -212,15 +216,19 @@
           "sha256": "e297bb1fa62eb20d4f7d419eb06bcdd58dabac8d0df1bd092efdd5ecb69a07df"
         },
         {
+          "path": "modules/official/service_jobs/review_editor.py",
+          "sha256": "52cb4441d6738dc125b5aed6f824d907896202c30808a089a3c653f720f6d44a"
+        },
+        {
           "path": "modules/official/service_jobs/web_server.py",
-          "sha256": "976e13840b117c83618f98f03d60a85a280498b423816020dc5497fca04bdeac"
+          "sha256": "8e3cbded4779ec944a14d6fbab879440d87a42a1fd12fa8fed03a7385486c9ac"
         }
       ],
       "settings": {
         "role": "service_jobs",
         "interface_version": "0.2.0-ops"
       },
-      "content_digest": "98d575b91f179c2d3758475e1b38268237cd1ed890bf0f946877c04abd623270"
+      "content_digest": "4d69d4ce7424c24fca49c3cb9105563244d3e391d14f6f9d2f324661d9868d8e"
     },
     {
       "module_id": "observe",
@@ -379,11 +387,11 @@
         },
         {
           "path": "modules/official/workflow_job/job_runner.py",
-          "sha256": "c71c09dbf1045c7869e55acb46a0083d0b99f2405e07513a2476783d07ac7f32"
+          "sha256": "cb1c3b43508211580f1de02bc46e4ec8e91bc23b458160a137c76bb15bf1c9b6"
         },
         {
           "path": "modules/official/workflow_job/launch.py",
-          "sha256": "dfe2949fe60d428a2c6397f3c329506435f7105eefb62b5de30a8d4ff2469b2f"
+          "sha256": "b7b34de3378701e3c46262b17c10e78f83c453defad9e9340a833f62cf41d66c"
         },
         {
           "path": "modules/official/workflow_job/operations.py",
@@ -398,7 +406,7 @@
         "role": "control_retry",
         "interface_version": "0.2.0-ops"
       },
-      "content_digest": "2d766c0e8820d88a40de20a31cff0fc05d877d231a9ce93d40531caccf01b547"
+      "content_digest": "a9e3ac427ec5b3a2801f46ff3617512514c5eb409e06d6d437624f2796d1941a"
     },
     {
       "module_id": "workflow.job",
@@ -445,11 +453,11 @@
         },
         {
           "path": "modules/official/workflow_job/job_runner.py",
-          "sha256": "c71c09dbf1045c7869e55acb46a0083d0b99f2405e07513a2476783d07ac7f32"
+          "sha256": "cb1c3b43508211580f1de02bc46e4ec8e91bc23b458160a137c76bb15bf1c9b6"
         },
         {
           "path": "modules/official/workflow_job/launch.py",
-          "sha256": "dfe2949fe60d428a2c6397f3c329506435f7105eefb62b5de30a8d4ff2469b2f"
+          "sha256": "b7b34de3378701e3c46262b17c10e78f83c453defad9e9340a833f62cf41d66c"
         },
         {
           "path": "modules/official/workflow_job/operations.py",
@@ -464,7 +472,7 @@
         "role": "workflow_job",
         "interface_version": "0.2.0-ops"
       },
-      "content_digest": "73ef1a552d6a99b5c42c73401f51ff97d87a0c3a8b6b678e7fbb9adfdca485fb"
+      "content_digest": "7f7726350e65d8854638ab56c9b83d018953fafe22d60e50494b256cac6075c2"
     },
     {
       "module_id": "distribution",

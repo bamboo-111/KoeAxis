@@ -49,6 +49,7 @@ def run_split_stage(
     speaker_device: str = "auto",
     max_merge_chars: int | None = None,
     max_merge_gap_ms: int = 1000,
+    slot_pool: Any = None,
 ) -> None:
     del prompt_limit_ratio, speaker_weights, speaker_device
     if split_mode != "rule":
@@ -103,6 +104,7 @@ def run_split_stage(
                 timeout=timeout,
                 speaker_min_margin=speaker_min_margin,
                 max_gap_ms=max_merge_gap_ms,
+                slot_pool=slot_pool,
             )
         processed = tidy_repeat_chains(
             processed,

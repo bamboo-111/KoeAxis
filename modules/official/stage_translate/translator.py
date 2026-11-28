@@ -1,18 +1,22 @@
 """Official LLM subtitle translator (zero qwen_asr/optimizer imports)."""
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import re
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import json_repair
 
 from modules.official.common.asr_data import ASRData, ASRDataSeg
+from modules.official.common.storage import write_json_atomic
 from modules.official.provider_text_llm.exceptions import LLMConnectionError, LLMRateLimitError
+from modules.official.provider_text_llm.gemini_native import SmoothPacer
 from modules.official.provider_text_llm.llm_client import DEFAULT_TIMEOUT, call_llm
 from modules.official.provider_text_llm.llm_config import LLMConfig
 from modules.official.resources_llm.program_context import program_context_block
@@ -99,12 +103,16 @@ class SubtitleTranslator:
         prompt_version: str = "v1",
         context_lines: int = 0,
         program_context: str = "",
+        slot_pool: Any = None,
+        checkpoint_path: Optional[Path] = None,
     ) -> None:
         self.thread_num = thread_num
         self.batch_num = batch_num
         self.model = model
         self.base_url = base_url
         self.api_key = api_key
+        self.slot_pool = slot_pool
+        self.checkpoint_path = Path(checkpoint_path) if checkpoint_path else None
         self.llm_config = LLMConfig(
             model=model,
             base_url=base_url,
@@ -127,11 +135,14 @@ class SubtitleTranslator:
         self._chunk_context: Dict[int, Tuple[List[str], List[str]]] = {}
 
         self.is_running = True
-        self.prewarm_cache = True
+        self.prewarm_cache = False
+        self.resumed_chunks = 0
         self.executor: Optional[ThreadPoolExecutor] = None
 
         self._cooldown_until: float = 0.0
         self._cooldown_lock = threading.Lock()
+        self._checkpoint_lock = threading.Lock()
+        self._checkpoint_state: Dict[str, Any] = {}
 
         self._init_thread_pool()
 
@@ -164,7 +175,7 @@ class SubtitleTranslator:
         if success_count == 0:
             raise RuntimeError(f"翻译失败：全部 {len(chunks)} 个批次均失败")
 
-        logger.info("翻译完成：%d/%d 批次成功", success_count, len(chunks))
+        logger.info("翻译完成：%d/%d 批次成功（断点恢复 %d 批）", success_count, len(chunks), self.resumed_chunks)
         return asr_data
 
     def _split_chunks(self, segments: List[ASRDataSeg]) -> List[List[ASRDataSeg]]:
@@ -195,6 +206,92 @@ class SubtitleTranslator:
             start = end
         return context
 
+    def _batch_context_sig(self) -> str:
+        payload = {
+            "model": self.model,
+            "prompt_version": self.prompt_version,
+            "target_language": self.target_language,
+            "system_prompt": self._system_prompt(),
+            "context_lines": self.context_lines,
+            "llm_extra_body": self.llm_extra_body or {},
+        }
+        return hashlib.sha256(json.dumps(payload, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()
+
+    def _chunk_key(self, idx: int, chunk: List[ASRDataSeg]) -> str:
+        before, after = self._chunk_context.get(id(chunk), ([], []))
+        payload = {
+            "idx": idx,
+            "items": [
+                {
+                    "text": seg.text,
+                    "speaker": str(getattr(seg, "speaker", "") or ""),
+                    "start": int(seg.start_time),
+                    "end": int(seg.end_time),
+                }
+                for seg in chunk
+            ],
+            "before": before,
+            "after": after,
+        }
+        return f"{idx}:" + hashlib.sha256(json.dumps(payload, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()[:16]
+
+    def _load_batch_checkpoint(self, sig: str) -> Dict[str, Dict[str, Any]]:
+        self._checkpoint_state = {"schema": 1, "signature": sig, "chunks": {}}
+        if self.checkpoint_path is None or not self.checkpoint_path.is_file():
+            return {}
+        try:
+            loaded = json.loads(self.checkpoint_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return {}
+        if isinstance(loaded, dict) and loaded.get("schema") == 1 and loaded.get("signature") == sig:
+            chunks = loaded.get("chunks")
+            if isinstance(chunks, dict):
+                self._checkpoint_state = {"schema": 1, "signature": sig, "chunks": dict(chunks)}
+                return dict(chunks)
+        return {}
+
+    def _save_chunk_checkpoint(self, chunk_key: str, result_dict: Dict[str, Any]) -> None:
+        if self.checkpoint_path is None:
+            return
+        with self._checkpoint_lock:
+            self._checkpoint_state.setdefault("chunks", {})[chunk_key] = result_dict
+            write_json_atomic(self.checkpoint_path, self._checkpoint_state)
+
+    @staticmethod
+    def _apply_chunk_result(chunk: List[ASRDataSeg], result_dict: Dict[str, Any]) -> None:
+        for i, seg in enumerate(chunk, 1):
+            translated, suspect_meta = _normalize_translation_payload(result_dict.get(str(i)))
+            if translated is not None:
+                seg.translated_text = translated
+            suspect_meta = _augment_translation_suspects(seg, translated or "", suspect_meta)
+            for key, value in suspect_meta.items():
+                setattr(seg, key, value)
+
+    def _build_chunk_response_schema(self, subtitle_dict: Dict[str, str]) -> Optional[Dict[str, Any]]:
+        if not subtitle_dict:
+            return None
+        keys = list(subtitle_dict.keys())
+        if self.prompt_version == "v1":
+            item_schema: Dict[str, Any] = {"type": "STRING"}
+        else:
+            item_schema = {
+                "type": "OBJECT",
+                "properties": {
+                    "translation": {"type": "STRING"},
+                    "confidence": {"type": "NUMBER"},
+                    "asr_suspect": {"type": "BOOLEAN"},
+                    "needs_audio_review": {"type": "BOOLEAN"},
+                    "suspect_types": {"type": "ARRAY", "items": {"type": "STRING"}},
+                    "reason": {"type": "STRING"},
+                },
+                "required": ["translation", "confidence"],
+            }
+        return {
+            "type": "OBJECT",
+            "properties": {key: item_schema for key in keys},
+            "required": keys,
+        }
+
     def _parallel_translate(
         self,
         chunks: List[List[ASRDataSeg]],
@@ -203,21 +300,39 @@ class SubtitleTranslator:
         if not self.executor:
             raise ValueError("线程池未初始化")
 
-        future_to_chunk = {}
-        if self.prewarm_cache and len(chunks) > 1 and self.is_running:
-            self._prewarm_prompt_cache()
-            if self.is_running:
-                time.sleep(PREWARM_DELAY)
-        for idx, chunk in enumerate(chunks):
-            if not self.is_running:
-                break
-            future = self.executor.submit(self._translate_chunk, chunk)
-            future_to_chunk[future] = chunk
-            if idx < len(chunks) - 1:
-                time.sleep(SUBMIT_INTERVAL)
-
+        sig = self._batch_context_sig()
+        saved_chunks = self._load_batch_checkpoint(sig)
+        self.resumed_chunks = 0
         success_count = 0
         processed_segments = 0
+
+        pending: List[Tuple[str, List[ASRDataSeg]]] = []
+        for idx, chunk in enumerate(chunks):
+            ckey = self._chunk_key(idx, chunk)
+            saved = saved_chunks.get(ckey)
+            if isinstance(saved, dict) and self._is_structurally_complete({str(i): seg.text for i, seg in enumerate(chunk, 1)}, saved):
+                self._apply_chunk_result(chunk, saved)
+                self.resumed_chunks += 1
+                success_count += 1
+                processed_segments += len(chunk)
+                current = f"{chunk[0].start_time}-{chunk[-1].end_time}"
+                self._emit_progress(processed_segments, total_segments, f"resumed {current}")
+            else:
+                pending.append((ckey, chunk))
+
+        if not pending:
+            return success_count
+
+        pacer = SmoothPacer(0.15) if len(pending) > 1 else None
+        future_to_chunk = {}
+        if self.prewarm_cache and len(pending) > 1 and self.is_running:
+            self._prewarm_prompt_cache()
+        for ckey, chunk in pending:
+            if not self.is_running:
+                break
+            future = self.executor.submit(self._translate_chunk, chunk, ckey, pacer)
+            future_to_chunk[future] = chunk
+
         for future in as_completed(future_to_chunk):
             chunk = future_to_chunk[future]
             current = f"{chunk[0].start_time}-{chunk[-1].end_time}"
@@ -277,7 +392,12 @@ class SubtitleTranslator:
         except Exception as exc:  # pylint: disable=broad-exception-caught
             logger.warning("翻译进度回调失败: %s", exc)
 
-    def _translate_chunk(self, chunk: List[ASRDataSeg]) -> None:
+    def _translate_chunk(
+        self,
+        chunk: List[ASRDataSeg],
+        chunk_key: Optional[str] = None,
+        pacer: Optional[SmoothPacer] = None,
+    ) -> None:
         subtitle_dict: Dict[str, str] = {str(i): seg.text for i, seg in enumerate(chunk, 1)}
 
         time_start = chunk[0].start_time / 1000
@@ -294,6 +414,8 @@ class SubtitleTranslator:
         extra: Dict[str, Any] = {}
         if before or after:
             extra["context"] = (before, after)
+        if pacer is not None:
+            pacer.wait_turn()
         if speakers:
             result_dict = self._agent_loop(system_prompt, subtitle_dict, speakers=speakers, **extra)
         else:
@@ -302,13 +424,9 @@ class SubtitleTranslator:
         if result_dict is None:
             raise RuntimeError("翻译失败：agent loop 未返回有效结果")
 
-        for i, seg in enumerate(chunk, 1):
-            translated, suspect_meta = _normalize_translation_payload(result_dict.get(str(i)))
-            if translated is not None:
-                seg.translated_text = translated
-            suspect_meta = _augment_translation_suspects(seg, translated or "", suspect_meta)
-            for key, value in suspect_meta.items():
-                setattr(seg, key, value)
+        self._apply_chunk_result(chunk, result_dict)
+        if chunk_key is not None and self._is_structurally_complete(subtitle_dict, result_dict):
+            self._save_chunk_checkpoint(chunk_key, result_dict)
 
     def _agent_loop(
         self,
@@ -348,16 +466,23 @@ class SubtitleTranslator:
                 break
 
             try:
+                active_base, active_key = (
+                    self.slot_pool.acquire_slot()
+                    if self.slot_pool is not None
+                    else (self.llm_config.base_url, self.llm_config.api_key)
+                )
+                response_schema = self._build_chunk_response_schema(subtitle_dict)
                 response = call_llm(
                     messages=messages,
                     model=self.llm_config.model,
                     temperature=0.3,
-                    base_url=self.llm_config.base_url,
-                    api_key=self.llm_config.api_key,
+                    base_url=active_base,
+                    api_key=active_key,
                     disable_thinking=self.llm_config.disable_thinking,
                     require_json=True,
                     llm_extra_body=self.llm_config.llm_extra_body,
                     timeout=self.llm_config.timeout,
+                    response_schema=response_schema,
                 )
             except LLMRateLimitError as exc:
                 logger.warning(

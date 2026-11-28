@@ -57,7 +57,11 @@ def _sha_file(path):
 
 
 def _input_signature(config, stats=None, config_view=None):
-    clean = {key: value for key, value in config.items() if key not in ("retry", "parallel_speaker")}
+    clean = {
+        key: value
+        for key, value in config.items()
+        if key not in ("retry", "parallel_speaker", "resume_stages", "_resume_from")
+    }
     resources = clean["align_resources"]
     paths = {
         name: clean[name]
@@ -320,6 +324,232 @@ def _should_prefetch_speaker(config, config_view, api):
     return bool(os.environ.get("QIANWEN_API_KEY", "").strip())
 
 
+_STAGE_ORDER = (
+    "stage.prepare",
+    "stage.transcribe",
+    "stage.correct",
+    "stage.align",
+    "stage.speaker",
+    "stage.split",
+    "stage.translate",
+    "stage.audio_review",
+    "stage.proofread_realign",
+    "quality",
+    "stage.normalize",
+    "stage.export",
+)
+
+
+def _rewrite_work_paths(value, old_work, new_work):
+    old_native = str(old_work)
+    old_posix = old_work.as_posix()
+    new_native = str(new_work)
+    new_posix = new_work.as_posix()
+    if isinstance(value, str):
+        for prefix, target in ((old_native, new_native), (old_posix, new_posix)):
+            if value == prefix or value.startswith(prefix + "/") or value.startswith(prefix + "\\"):
+                return target + value[len(prefix) :]
+        return value
+    if isinstance(value, list):
+        return [_rewrite_work_paths(item, old_work, new_work) for item in value]
+    if isinstance(value, dict):
+        return {k: _rewrite_work_paths(v, old_work, new_work) for k, v in value.items()}
+    return value
+
+
+def _copy_json_rewritten(src, dst, old_work, new_work):
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    data = json.loads(Path(src).read_text(encoding="utf-8"))
+    rewritten = _rewrite_work_paths(data, old_work, new_work)
+    _save_state(dst, rewritten)
+
+
+def _copy_tree_rewritten(src_dir, dst_dir, old_work, new_work):
+    if not Path(src_dir).is_dir():
+        return
+    for item in Path(src_dir).rglob("*"):
+        rel = item.relative_to(src_dir)
+        target = dst_dir / rel
+        if item.is_dir():
+            target.mkdir(parents=True, exist_ok=True)
+            continue
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if item.suffix.lower() == ".json":
+            try:
+                _copy_json_rewritten(item, target, old_work, new_work)
+                continue
+            except (OSError, ValueError, UnicodeError):
+                pass
+        shutil.copy2(item, target)
+
+
+def _resolve_resume_plan(host_output, state, signature, config):
+    empty = {"stages": set(), "prev_out": None, "prev_work": None, "mode": "none"}
+    if not config.get("resume_stages", True):
+        return empty
+    prev_root = None
+    prev_attempt = None
+    mode = "none"
+    if config.get("retry", False):
+        prev_attempt = state["attempts"][-2] if len(state.get("attempts", [])) >= 2 else None
+        prev_root = host_output
+        mode = "same_host"
+    elif config.get("_resume_from"):
+        candidate = Path(str(config["_resume_from"])).resolve()
+        ckpt = candidate / "fixed-chain-state.json"
+        if ckpt.is_file():
+            try:
+                prev_state = json.loads(ckpt.read_text(encoding="utf-8"))
+                if isinstance(prev_state, dict) and prev_state.get("signature") == signature:
+                    _verify_attempts(candidate, prev_state)
+                    attempts = [a for a in prev_state.get("attempts", []) if isinstance(a, dict) and a.get("stages")]
+                    if attempts:
+                        prev_attempt = attempts[-1]
+                        prev_root = candidate
+                        mode = "cross_process"
+            except (ModuleError, OSError, ValueError):
+                return empty
+    if not prev_attempt or prev_root is None:
+        return empty
+    prev_out = (prev_root / str(prev_attempt.get("directory") or ".")).resolve()
+    prev_work = prev_out / "work"
+    if not prev_work.is_dir():
+        return empty
+    done_names = {
+        str(entry.get("name"))
+        for entry in prev_attempt.get("stages", [])
+        if isinstance(entry, dict) and entry.get("name")
+    }
+    resumable = set()
+    for name in _STAGE_ORDER:
+        if name in done_names:
+            resumable.add(name)
+        else:
+            break
+    if "stage.prepare" in resumable and "stage.speaker" in done_names:
+        resumable.add("stage.speaker")
+    return {"stages": resumable, "prev_out": prev_out, "prev_work": prev_work, "mode": mode}
+
+
+def _restore_resumed_stage(stage_name, prev_out, prev_work, output, work):
+    if stage_name == "stage.prepare":
+        if not (prev_work / "audio.wav").is_file() or not (prev_work / "segments.json").is_file():
+            return False
+        work.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(prev_work / "audio.wav", work / "audio.wav")
+        _copy_json_rewritten(prev_work / "segments.json", work / "segments.json", prev_work, work)
+        for name in ("media-source.json", "project.json"):
+            if (prev_work / name).is_file():
+                _copy_json_rewritten(prev_work / name, work / name, prev_work, work)
+        _copy_tree_rewritten(prev_work / "segments", work / "segments", prev_work, work)
+        return True
+    if stage_name == "stage.transcribe":
+        if not (prev_work / "transcript_segments.raw.json").is_file():
+            return False
+        _copy_json_rewritten(
+            prev_work / "transcript_segments.raw.json",
+            work / "transcript_segments.raw.json",
+            prev_work,
+            work,
+        )
+        _copy_tree_rewritten(prev_work / "cloud-asr-cache", work / "cloud-asr-cache", prev_work, work)
+        return True
+    if stage_name == "stage.correct":
+        names = ("raw-backup.json", "transcript_segments.json", "corrected_segments.json")
+        if not all((prev_out / "correct" / n).is_file() for n in names):
+            return False
+        for n in names:
+            _copy_json_rewritten(prev_out / "correct" / n, output / "correct" / n, prev_work, work)
+        _copy_json_rewritten(
+            output / "correct/transcript_segments.json",
+            work / "transcript_segments.corrected.json",
+            prev_work,
+            work,
+        )
+        return True
+    if stage_name == "stage.align":
+        if not (prev_work / "alignment/aligned_segments.json").is_file():
+            return False
+        _copy_tree_rewritten(prev_work / "alignment", work / "alignment", prev_work, work)
+        _copy_json_rewritten(
+            work / "alignment/aligned_segments.json",
+            work / "aligned_segments.json",
+            prev_work,
+            work,
+        )
+        return True
+    if stage_name == "stage.speaker":
+        if not (prev_work / "speaker_scores.npz").is_file():
+            return False
+        shutil.copy2(prev_work / "speaker_scores.npz", work / "speaker_scores.npz")
+        return True
+    if stage_name == "stage.split":
+        if not (prev_work / "split_segments.json").is_file():
+            return False
+        _copy_json_rewritten(prev_work / "split_segments.json", work / "split_segments.json", prev_work, work)
+        _copy_tree_rewritten(prev_out / "stages/split-a", output / "stages/split-a", prev_work, work)
+        if not (work / "transcript_segments.json").is_file() and (work / "transcript_segments.corrected.json").is_file():
+            os.replace(work / "transcript_segments.corrected.json", work / "transcript_segments.json")
+        return True
+    if stage_name == "stage.translate":
+        if not (prev_work / "translated_segments.json").is_file():
+            return False
+        _copy_json_rewritten(
+            prev_work / "translated_segments.json",
+            work / "translated_segments.json",
+            prev_work,
+            work,
+        )
+        _copy_tree_rewritten(prev_out / "stages/translate-a", output / "stages/translate-a", prev_work, work)
+        return True
+    if stage_name == "stage.audio_review":
+        names = (
+            "mimo_proofread_segments.json",
+            "mimo_proofread_report.json",
+            "mimo_stage1_text_suspect_report.json",
+            "mimo_stage2_nearby_audio_report.json",
+        )
+        src_dir = prev_work / "experiments/mimo-proofread"
+        if not all((src_dir / n).is_file() for n in names):
+            return False
+        _copy_tree_rewritten(src_dir, work / "experiments/mimo-proofread", prev_work, work)
+        _copy_tree_rewritten(
+            prev_out / "stages/audio-openai/experiments/mimo-proofread",
+            output / "stages/audio-openai/experiments/mimo-proofread",
+            prev_work,
+            work,
+        )
+        return True
+    return False
+
+
+def _seed_partial_stage_checkpoints(resume_plan, output, work):
+    prev_out = resume_plan.get("prev_out")
+    prev_work = resume_plan.get("prev_work")
+    resumed = resume_plan.get("stages") or set()
+    if prev_out is None or prev_work is None:
+        return
+    if "stage.transcribe" not in resumed and (prev_work / "cloud-asr-cache").is_dir():
+        dest_asr = work / "cloud-asr-cache"
+        dest_asr.mkdir(parents=True, exist_ok=True)
+        for item in (prev_work / "cloud-asr-cache").glob("*.json"):
+            if item.is_file() and not (dest_asr / item.name).exists():
+                shutil.copy2(item, dest_asr / item.name)
+    if "stage.split" in resumed and "stage.translate" not in resumed:
+        ckpt = prev_out / "stages/translate-a/translate_batches_checkpoint.json"
+        if ckpt.is_file():
+            dest_tr = output / "stages/translate-a"
+            dest_tr.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(ckpt, dest_tr / "translate_batches_checkpoint.json")
+            (dest_tr / ".resume_seed").write_text("1\n", encoding="utf-8", newline="\n")
+    if "stage.translate" in resumed and "stage.audio_review" not in resumed:
+        src_ar = prev_out / "stages/audio-openai/experiments/mimo-proofread"
+        if src_ar.is_dir():
+            dest_ar = output / "stages/audio-openai/experiments/mimo-proofread"
+            _copy_tree_rewritten(src_ar, dest_ar, prev_work, work)
+            (dest_ar / ".resume_seed").write_text("1\n", encoding="utf-8", newline="\n")
+
+
 def _run_attempt(
     arguments,
     api,
@@ -337,6 +567,24 @@ def _run_attempt(
     work = output / "work"
     reports = []
     mark = _RootState(host_output, output, checkpoint, state, attempt).mark
+    resume_plan = _resolve_resume_plan(host_output, state, state.get("signature"), config)
+    resumed_stages = set(resume_plan["stages"])
+    prev_out = resume_plan["prev_out"]
+    prev_work = resume_plan["prev_work"]
+    if prev_out is not None and prev_work is not None:
+        _seed_partial_stage_checkpoints(resume_plan, output, work)
+
+    def _try_resume(stage_name):
+        if stage_name not in resumed_stages or prev_out is None or prev_work is None:
+            return False
+        if _restore_resumed_stage(stage_name, prev_out, prev_work, output, work):
+            try:
+                perf.stage(stage_name, 0.0)
+            except Exception:
+                pass
+            return True
+        resumed_stages.discard(stage_name)
+        return False
 
     def call(module, operation, args, artifacts=None):
         target = ref(module, operation, interface_version)
@@ -368,13 +616,17 @@ def _run_attempt(
             raise ModuleError("StageIncomplete", stage)
 
     media_config = dict(config, work=str(work))
-    prepare = call("stage.prepare", "run_bound", {"config": media_config})
-    completed(prepare, "prepare")
-    if _reported_path(prepare, output) != work / "segments.json" or Path(prepare.get("audio", "")).resolve() != work / "audio.wav":
-        raise ModuleError("InvalidArtifact", "prepare paths")
-    _copy(work / "segments.json", work / "segments.json", output)
-    _copy(work / "audio.wav", work / "audio.wav", output)
-    mark("stage.prepare", [work / "segments.json", work / "audio.wav"])
+    if _try_resume("stage.prepare"):
+        reports.append({"stage": "stage.prepare", "report": {"status": "completed", "resumed": True, "artifact": str(work / "segments.json"), "audio": str(work / "audio.wav")}})
+        mark("stage.prepare", [work / "segments.json", work / "audio.wav"])
+    else:
+        prepare = call("stage.prepare", "run_bound", {"config": media_config})
+        completed(prepare, "prepare")
+        if _reported_path(prepare, output) != work / "segments.json" or Path(prepare.get("audio", "")).resolve() != work / "audio.wav":
+            raise ModuleError("InvalidArtifact", "prepare paths")
+        _copy(work / "segments.json", work / "segments.json", output)
+        _copy(work / "audio.wav", work / "audio.wav", output)
+        mark("stage.prepare", [work / "segments.json", work / "audio.wav"])
 
     speaker_handle = None
     prefetched_speaker_report = None
@@ -392,7 +644,7 @@ def _run_attempt(
         _record_unexpected_failure(response, "stage.speaker", checkpoint, state, attempt)
         return returned(response)
 
-    if _should_prefetch_speaker(config, config_view, api):
+    if "stage.speaker" not in resumed_stages and _should_prefetch_speaker(config, config_view, api):
         sp_t0 = time.perf_counter()
         prefetch_res = _invoke_speaker_op("start_bound", {"config": media_config})
         sp_start_wall = time.perf_counter() - sp_t0
@@ -402,45 +654,60 @@ def _run_attempt(
         speaker_handle = prefetch_info["handle"]
 
     try:
-        transcribe = call("stage.transcribe", "run_bound", {"config": media_config})
-        completed(transcribe, "transcribe")
-        raw = _reported_path(transcribe, output)
-        if raw != work / "transcript_segments.raw.json":
-            raise ModuleError("InvalidArtifact", "raw transcript path")
-        _copy(raw, raw, output)
-        mark("stage.transcribe", [raw])
+        if _try_resume("stage.transcribe"):
+            raw = work / "transcript_segments.raw.json"
+            reports.append({"stage": "stage.transcribe", "report": {"status": "completed", "resumed": True, "artifact": str(raw)}})
+            mark("stage.transcribe", [raw])
+        else:
+            transcribe = call("stage.transcribe", "run_bound", {"config": media_config})
+            completed(transcribe, "transcribe")
+            raw = _reported_path(transcribe, output)
+            if raw != work / "transcript_segments.raw.json":
+                raise ModuleError("InvalidArtifact", "raw transcript path")
+            _copy(raw, raw, output)
+            mark("stage.transcribe", [raw])
 
-        prefix = output.relative_to(host_output).as_posix()
-        refs = [
-            _write_ref((prefix + "/" if prefix != "." else "") + "correct/" + name, interface_version=interface_version)
-            for name in ("raw-backup.json", "transcript_segments.json", "corrected_segments.json")
-        ]
-        correct = call(
-            "stage.correct",
-            "run_bound",
-            {
-                "mode": "rules",
-                "raw_source": str(raw),
-                "raw_backup": refs[0],
-                "transcript_manifest": refs[1],
-                "report_manifest": refs[2],
-            },
-            refs,
-        )
-        if (
-            correct.get("failed") != 0
-            or correct.get("load_transcripts") is not True
-            or correct.get("input_preserved") is not True
-            or not isinstance(correct.get("corrected_count"), int)
-            or correct["corrected_count"] <= 0
-        ):
-            raise ModuleError("StageIncomplete", "correct")
-        transcript = output / "correct/transcript_segments.json"
-        _copy(transcript, work / "transcript_segments.corrected.json", output)
-        mark(
-            "stage.correct",
-            [output / "correct" / name for name in ("raw-backup.json", "transcript_segments.json", "corrected_segments.json")],
-        )
+        if _try_resume("stage.correct"):
+            transcript = output / "correct/transcript_segments.json"
+            corrected_rows = json.loads(transcript.read_text(encoding="utf-8"))
+            correct = {"status": "completed", "resumed": True, "failed": 0, "load_transcripts": True, "input_preserved": True, "corrected_count": len(corrected_rows)}
+            reports.append({"stage": "stage.correct", "report": correct})
+            mark(
+                "stage.correct",
+                [output / "correct" / name for name in ("raw-backup.json", "transcript_segments.json", "corrected_segments.json")],
+            )
+        else:
+            prefix = output.relative_to(host_output).as_posix()
+            refs = [
+                _write_ref((prefix + "/" if prefix != "." else "") + "correct/" + name, interface_version=interface_version)
+                for name in ("raw-backup.json", "transcript_segments.json", "corrected_segments.json")
+            ]
+            correct = call(
+                "stage.correct",
+                "run_bound",
+                {
+                    "mode": "rules",
+                    "raw_source": str(raw),
+                    "raw_backup": refs[0],
+                    "transcript_manifest": refs[1],
+                    "report_manifest": refs[2],
+                },
+                refs,
+            )
+            if (
+                correct.get("failed") != 0
+                or correct.get("load_transcripts") is not True
+                or correct.get("input_preserved") is not True
+                or not isinstance(correct.get("corrected_count"), int)
+                or correct["corrected_count"] <= 0
+            ):
+                raise ModuleError("StageIncomplete", "correct")
+            transcript = output / "correct/transcript_segments.json"
+            _copy(transcript, work / "transcript_segments.corrected.json", output)
+            mark(
+                "stage.correct",
+                [output / "correct" / name for name in ("raw-backup.json", "transcript_segments.json", "corrected_segments.json")],
+            )
 
         # Collect isolated speaker worker before `stage.align` loads so the two heavy CPU/GPU models never coexist.
         if speaker_handle is not None:
@@ -463,116 +730,161 @@ def _run_attempt(
             except Exception:
                 pass
 
-    align_resources = dict(config["align_resources"])
-    for option in ("short_window_asr", "on_content_mismatch"):
-        if option in config:
-            align_resources[option] = config[option]
-    align = call(
-        "stage.align",
-        "run_bound",
-        {
-            "mode": "real",
-            "transcript_source": str(transcript),
-            "raw_source": str(raw),
-            "work_dir": str(work / "alignment"),
-            "source_audio": str(work / "audio.wav"),
-            "resources": align_resources,
-        },
-    )
-    if align.get("failed") != 0 or align.get("count") != correct["corrected_count"]:
-        raise ModuleError("StageIncomplete", "align")
-    aligned = Path(align.get("aligned_path", "")).resolve()
-    if aligned != work / "alignment/aligned_segments.json":
-        raise ModuleError("InvalidArtifact", "alignment path")
-    _copy(aligned, work / "aligned_segments.json", output)
-    mark("stage.align", [aligned])
-
-    if prefetched_speaker_report is not None:
-        blocking_wall = sp_start_wall + sp_collect_wall
-        worker_timing = prefetched_speaker_report.get("worker_timing")
-        worker_wall = worker_timing.get("worker_wall_seconds") if isinstance(worker_timing, dict) else None
-        overlapped_wall = round(max(0.0, float(worker_wall) - sp_collect_wall), 6) if isinstance(worker_wall, (int, float)) else None
-        prefetched_speaker_report["parallel_prefetch"] = {
-            "enabled": True,
-            "start_wall_seconds": round(sp_start_wall, 6),
-            "collect_wait_seconds": round(sp_collect_wall, 6),
-            "blocking_wall_seconds": round(blocking_wall, 6),
-            "worker_wall_seconds": worker_wall,
-            "overlapped_wall_seconds": overlapped_wall,
-            "released_before_align": True,
-        }
-        try:
-            perf.timed_stage("stage.speaker", sp_collect_u0, sp_collect_u1, blocking_wall)
-        except Exception:
-            pass
-        reports.append({"stage": "stage.speaker", "report": prefetched_speaker_report})
-        speaker = prefetched_speaker_report
+    if _try_resume("stage.align"):
+        aligned = work / "alignment/aligned_segments.json"
+        reports.append({"stage": "stage.align", "report": {"status": "completed", "resumed": True, "failed": 0, "aligned_path": str(aligned)}})
+        mark("stage.align", [aligned])
     else:
-        speaker = call("stage.speaker", "run_bound", {"config": media_config})
-    completed(speaker, "speaker")
-    if _reported_path(speaker, output) != work / "speaker_scores.npz":
-        raise ModuleError("InvalidArtifact", "speaker score path")
-    _copy(work / "speaker_scores.npz", work / "speaker_scores.npz", output)
-    mark("stage.speaker", [work / "speaker_scores.npz"])
-
-    os.replace(work / "transcript_segments.corrected.json", work / "transcript_segments.json")
-    split = call(
-        "stage.split",
-        "run_bound",
-        {
-            "mode": "online",
-            "repeat": "a",
-            "output": output_name,
-            "upstream": str(work),
-            "speaker_resources": {
-                "enroll": str(Path(config["enrollment"]).resolve()),
-                "npz": str(work / "speaker_scores.npz"),
-                "audio": str(work / "audio.wav"),
+        align_resources = dict(config["align_resources"])
+        for option in ("short_window_asr", "on_content_mismatch"):
+            if option in config:
+                align_resources[option] = config[option]
+        align = call(
+            "stage.align",
+            "run_bound",
+            {
+                "mode": "real",
+                "transcript_source": str(transcript),
+                "raw_source": str(raw),
+                "work_dir": str(work / "alignment"),
+                "source_audio": str(work / "audio.wav"),
+                "resources": align_resources,
             },
-        },
-    )
-    if split.get("business_complete") is not True:
-        raise ModuleError("StageIncomplete", "split", partial={"report": split})
-    _copy(_reported_path(split, output), work / "split_segments.json", output)
-    mark("stage.split", [_reported_path(split, output), work / "split_segments.json"])
+        )
+        if align.get("failed") != 0 or align.get("count") != correct["corrected_count"]:
+            raise ModuleError("StageIncomplete", "align")
+        aligned = Path(align.get("aligned_path", "")).resolve()
+        if aligned != work / "alignment/aligned_segments.json":
+            raise ModuleError("InvalidArtifact", "alignment path")
+        _copy(aligned, work / "aligned_segments.json", output)
+        mark("stage.align", [aligned])
 
-    translate = call(
-        "stage.translate",
-        "run_bound",
-        {"mode": "online", "repeat": "a", "output": output_name, "upstream": str(work)},
-    )
-    if translate.get("business_complete") is not True:
-        raise ModuleError("StageIncomplete", "translate")
-    _copy(_reported_path(translate, output), work / "translated_segments.json", output)
-    mark("stage.translate", [_reported_path(translate, output), work / "translated_segments.json"])
+    if _try_resume("stage.speaker"):
+        reports.append({"stage": "stage.speaker", "report": {"status": "completed", "resumed": True, "artifact": str(work / "speaker_scores.npz")}})
+        mark("stage.speaker", [work / "speaker_scores.npz"])
+    else:
+        if prefetched_speaker_report is not None:
+            blocking_wall = sp_start_wall + sp_collect_wall
+            worker_timing = prefetched_speaker_report.get("worker_timing")
+            worker_wall = worker_timing.get("worker_wall_seconds") if isinstance(worker_timing, dict) else None
+            overlapped_wall = round(max(0.0, float(worker_wall) - sp_collect_wall), 6) if isinstance(worker_wall, (int, float)) else None
+            prefetched_speaker_report["parallel_prefetch"] = {
+                "enabled": True,
+                "start_wall_seconds": round(sp_start_wall, 6),
+                "collect_wait_seconds": round(sp_collect_wall, 6),
+                "blocking_wall_seconds": round(blocking_wall, 6),
+                "worker_wall_seconds": worker_wall,
+                "overlapped_wall_seconds": overlapped_wall,
+                "released_before_align": True,
+            }
+            try:
+                perf.timed_stage("stage.speaker", sp_collect_u0, sp_collect_u1, blocking_wall)
+            except Exception:
+                pass
+            reports.append({"stage": "stage.speaker", "report": prefetched_speaker_report})
+            speaker = prefetched_speaker_report
+        else:
+            speaker = call("stage.speaker", "run_bound", {"config": media_config})
+        completed(speaker, "speaker")
+        if _reported_path(speaker, output) != work / "speaker_scores.npz":
+            raise ModuleError("InvalidArtifact", "speaker score path")
+        _copy(work / "speaker_scores.npz", work / "speaker_scores.npz", output)
+        mark("stage.speaker", [work / "speaker_scores.npz"])
 
-    mimo = call(
-        "stage.audio_review",
-        "run_bound",
-        {"mode": "online", "phase": "full", "output": output_name, "upstream": str(work)},
-    )
-    if mimo.get("phase") != "full" or mimo.get("business_ok") is not True:
-        raise ModuleError("StageIncomplete", "audio_review")
-    _copy(_reported_path(mimo, output), work / "experiments/mimo-proofread/mimo_proofread_segments.json", output)
-    mimo_dir = _reported_path(mimo, output).parent
-    for name in (
-        "mimo_proofread_report.json",
-        "mimo_stage1_text_suspect_report.json",
-        "mimo_stage2_nearby_audio_report.json",
-    ):
-        _copy(mimo_dir / name, work / "experiments/mimo-proofread" / name, output)
-    mark(
-        "stage.audio_review",
-        [
-            mimo_dir / name
-            for name in (
-                "mimo_proofread_segments.json",
-                "mimo_proofread_report.json",
-                "mimo_stage1_text_suspect_report.json",
-                "mimo_stage2_nearby_audio_report.json",
-            )
-        ],
-    )
+    if _try_resume("stage.split"):
+        split_art = output / "stages/split-a/split_segments.json"
+        split_paths = [split_art, work / "split_segments.json"] if split_art.is_file() else [work / "split_segments.json"]
+        reports.append({"stage": "stage.split", "report": {"status": "partial", "business_complete": True, "resumed": True, "artifact": str(work / "split_segments.json")}})
+        mark("stage.split", split_paths)
+    else:
+        if (work / "transcript_segments.corrected.json").is_file():
+            os.replace(work / "transcript_segments.corrected.json", work / "transcript_segments.json")
+        split = call(
+            "stage.split",
+            "run_bound",
+            {
+                "mode": "online",
+                "repeat": "a",
+                "output": output_name,
+                "upstream": str(work),
+                "speaker_resources": {
+                    "enroll": str(Path(config["enrollment"]).resolve()),
+                    "npz": str(work / "speaker_scores.npz"),
+                    "audio": str(work / "audio.wav"),
+                },
+            },
+        )
+        if split.get("business_complete") is not True:
+            raise ModuleError("StageIncomplete", "split", partial={"report": split})
+        _copy(_reported_path(split, output), work / "split_segments.json", output)
+        mark("stage.split", [_reported_path(split, output), work / "split_segments.json"])
+
+    if _try_resume("stage.translate"):
+        tr_art = output / "stages/translate-a/translated_segments.json"
+        tr_paths = [tr_art, work / "translated_segments.json"] if tr_art.is_file() else [work / "translated_segments.json"]
+        reports.append({"stage": "stage.translate", "report": {"status": "partial", "business_complete": True, "resumed": True, "artifact": str(work / "translated_segments.json")}})
+        mark("stage.translate", tr_paths)
+    else:
+        translate = call(
+            "stage.translate",
+            "run_bound",
+            {"mode": "online", "repeat": "a", "output": output_name, "upstream": str(work)},
+        )
+        if translate.get("business_complete") is not True:
+            raise ModuleError("StageIncomplete", "translate")
+        _copy(_reported_path(translate, output), work / "translated_segments.json", output)
+        mark("stage.translate", [_reported_path(translate, output), work / "translated_segments.json"])
+
+    if _try_resume("stage.audio_review"):
+        ar_work_dir = work / "experiments/mimo-proofread"
+        ar_stage_dir = output / "stages/audio-openai/experiments/mimo-proofread"
+        mimo_dir = ar_stage_dir if all((ar_stage_dir / name).is_file() for name in (
+            "mimo_proofread_segments.json",
+            "mimo_proofread_report.json",
+            "mimo_stage1_text_suspect_report.json",
+            "mimo_stage2_nearby_audio_report.json",
+        )) else ar_work_dir
+        reports.append({"stage": "stage.audio_review", "report": {"status": "partial", "phase": "full", "business_ok": True, "resumed": True, "artifact": str(ar_work_dir / "mimo_proofread_segments.json")}})
+        mark(
+            "stage.audio_review",
+            [
+                mimo_dir / name
+                for name in (
+                    "mimo_proofread_segments.json",
+                    "mimo_proofread_report.json",
+                    "mimo_stage1_text_suspect_report.json",
+                    "mimo_stage2_nearby_audio_report.json",
+                )
+            ],
+        )
+    else:
+        mimo = call(
+            "stage.audio_review",
+            "run_bound",
+            {"mode": "online", "phase": "full", "output": output_name, "upstream": str(work)},
+        )
+        if mimo.get("phase") != "full" or mimo.get("business_ok") is not True:
+            raise ModuleError("StageIncomplete", "audio_review")
+        _copy(_reported_path(mimo, output), work / "experiments/mimo-proofread/mimo_proofread_segments.json", output)
+        mimo_dir = _reported_path(mimo, output).parent
+        for name in (
+            "mimo_proofread_report.json",
+            "mimo_stage1_text_suspect_report.json",
+            "mimo_stage2_nearby_audio_report.json",
+        ):
+            _copy(mimo_dir / name, work / "experiments/mimo-proofread" / name, output)
+        mark(
+            "stage.audio_review",
+            [
+                mimo_dir / name
+                for name in (
+                    "mimo_proofread_segments.json",
+                    "mimo_proofread_report.json",
+                    "mimo_stage1_text_suspect_report.json",
+                    "mimo_stage2_nearby_audio_report.json",
+                )
+            ],
+        )
 
     _prepare_finish_work(work)
     for module in ("stage.proofread_realign", "quality", "stage.normalize", "stage.export"):
@@ -661,6 +973,11 @@ def run_root(arguments, api, interface_version=VERSION):
         parallel_speaker = config.get("parallel_speaker", True)
         if not (type(parallel_speaker) is bool or parallel_speaker == "force"):
             raise ModuleError("InvalidConfig", "invalid parallel_speaker")
+        if type(config.get("resume_stages", True)) is not bool:
+            raise ModuleError("InvalidConfig", "resume_stages must be boolean")
+        resume_from = config.get("_resume_from")
+        if resume_from is not None and (not isinstance(resume_from, str) or not Path(resume_from).is_dir()):
+            raise ModuleError("InvalidConfig", "invalid _resume_from directory")
         effective_config_view = getattr(api, "config_view", None)
         if (not isinstance(effective_config_view, dict) or not effective_config_view.get("entries")) and has_declared_call(
             api, "config.manager/resolve_view"

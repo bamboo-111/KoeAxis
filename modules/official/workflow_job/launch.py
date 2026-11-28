@@ -505,6 +505,20 @@ def copy_cache_seed(seed, output):
     }
 
 
+def read_resume_dir(directory, output=None):
+    source = Path(os.path.abspath(directory))
+    safe_ancestors(source)
+    if not source.is_dir():
+        raise LaunchOptionError("resume_not_a_directory")
+    if output is not None:
+        target = Path(os.path.abspath(output))
+        if target.is_relative_to(source) or source.is_relative_to(target):
+            raise LaunchOptionError("resume_and_output_overlap")
+    if not (source / "fixed-chain-state.json").is_file():
+        raise LaunchOptionError("resume_missing_chain_state")
+    return source
+
+
 def write_launch_options(output, metadata):
     with (output / "launch-options.json").open("x", encoding="utf-8", newline="\n") as handle:
         handle.write(json.dumps(metadata, allow_nan=False) + "\n")
@@ -526,6 +540,11 @@ def main(argv=None, *, _cpu=None):
         metavar="DIR",
         help="read-only validated flat cloud ASR cache; copy exclusively into the new Host",
     )
+    parser.add_argument(
+        "--resume-from",
+        metavar="DIR",
+        help="read-only validated previous run directory for stage and batch resume",
+    )
     argv = list(sys.argv[1:] if argv is None else argv)
     args = parser.parse_args(argv)
     launch_started = time.perf_counter()
@@ -533,6 +552,7 @@ def main(argv=None, *, _cpu=None):
     launch_output = None
     options = {}
     seed = None
+    resume_source = None
     try:
         data = load_config(args.config)
         if args.output:
@@ -559,6 +579,24 @@ def main(argv=None, *, _cpu=None):
                 "--device",
                 "cpu",
             ]
+        if args.resume_from is not None:
+            resume_source = read_resume_dir(
+                args.resume_from, ROOT / args.output if args.output else None
+            )
+            options["resume_from"] = {
+                "source": str(resume_source),
+                "status": "validated",
+            }
+            if args.seed_cloud_cache is None and (resume_source / "work" / "cloud-asr-cache").is_dir():
+                seed = read_cache_seed(
+                    resume_source / "work" / "cloud-asr-cache",
+                    ROOT / args.output if args.output else None,
+                )
+                options["cloud_cache_seed"] = {
+                    "status": "validated_not_copied",
+                    "files": len(seed[1]),
+                    "measurement": "seeded warm cache from resume_from; ASR cache accounting unchanged",
+                }
         if args.seed_cloud_cache is not None:
             seed = read_cache_seed(
                 args.seed_cloud_cache, ROOT / args.output if args.output else None
@@ -573,6 +611,8 @@ def main(argv=None, *, _cpu=None):
                 raise ValueError("required API key environment variable GEMINI_API_KEY is missing")
             if os.environ.get(REQUIRED_ENV[1]) != "1":
                 raise ValueError("documented online opt-in environment variable REAL_LLM_STAGES_ONLINE must equal 1")
+            if resume_source is not None:
+                data["config"]["_resume_from"] = str(resume_source)
         registration, count = setup_resources()
         if not args.execute:
             summary = {

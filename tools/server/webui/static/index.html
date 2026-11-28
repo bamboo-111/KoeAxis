@@ -5,18 +5,19 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>KoeAxis 字幕流水线</title>
 <style>
-  :root { color-scheme: light dark; --bd: #8884; --muted: #888; --ok: #2a8f4e; --bad: #c0392b; --acc: #2d6cdf; }
-  body { font: 15px/1.5 system-ui, "Microsoft YaHei", sans-serif; max-width: 860px; margin: 0 auto; padding: 16px; }
+  :root { color-scheme: light dark; --bd: #8884; --muted: #888; --ok: #2a8f4e; --bad: #c0392b; --acc: #2d6cdf; --warn: #d9822b; }
+  body { font: 15px/1.5 system-ui, "Microsoft YaHei", sans-serif; max-width: 960px; margin: 0 auto; padding: 16px; }
   h1 { font-size: 20px; } h2 { font-size: 16px; margin: 0 0 8px; }
   section { border: 1px solid var(--bd); border-radius: 8px; padding: 12px 14px; margin: 14px 0; }
   label { display: block; margin: 8px 0 2px; font-weight: 600; }
+  label.inline { display: inline-flex; gap: 6px; align-items: center; font-weight: 400; margin: 6px 0 0; cursor: pointer; }
   select, input[type=text], input[type=password], textarea { width: 100%; box-sizing: border-box; padding: 6px; font: inherit; }
   textarea { min-height: 64px; }
-  button { font: inherit; padding: 6px 14px; cursor: pointer; }
+  button { font: inherit; padding: 5px 12px; cursor: pointer; }
   button.primary { background: var(--acc); color: #fff; border: 0; border-radius: 6px; }
   button:disabled { opacity: .5; cursor: default; }
   .muted { color: var(--muted); font-size: 13px; }
-  .drop { border: 2px dashed var(--bd); border-radius: 8px; padding: 22px; text-align: center; }
+  .drop { border: 2px dashed var(--bd); border-radius: 8px; padding: 20px; text-align: center; }
   .drop.over { border-color: var(--acc); }
   .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
   .tag { padding: 1px 8px; border-radius: 10px; border: 1px solid var(--bd); font-size: 12px; }
@@ -25,6 +26,20 @@
   .job { border-top: 1px solid var(--bd); padding: 10px 0; }
   #err { color: var(--bad); min-height: 1.4em; }
   details > summary { cursor: pointer; }
+  .subpanel { margin-top: 10px; padding: 10px 12px; border: 1px solid var(--bd); border-radius: 6px; background: #8881; }
+  .enroll-row { display: flex; gap: 8px; align-items: center; margin-top: 6px; flex-wrap: wrap; }
+  .enroll-row input[type=text] { width: 160px; }
+  .cue-list { max-height: 520px; overflow-y: auto; margin-top: 8px; border-top: 1px solid var(--bd); }
+  .cue-item { border-bottom: 1px solid var(--bd); padding: 8px 4px; }
+  .cue-item.dirty { background: #2d6cdf14; }
+  .cue-meta { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 4px; font-size: 12px; }
+  .badge-ai { color: #2d6cdf; border-color: #2d6cdf66; }
+  .badge-flag { color: var(--warn); border-color: #d9822b66; }
+  .badge-edit { color: var(--ok); border-color: #2a8f4e66; }
+  .cue-inputs { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+  @media (max-width: 680px) { .cue-inputs { grid-template-columns: 1fr; } }
+  .cue-inputs input { font-size: 14px; padding: 4px 6px; }
+  .diff-before { font-size: 12px; color: var(--muted); text-decoration: line-through; margin-top: 2px; }
 </style>
 </head>
 <body>
@@ -39,7 +54,8 @@
 <div id="app" hidden>
 <section>
   <h2>1. 上传音频</h2>
-  <div class="drop" id="drop">拖入音频文件，或 <input type="file" id="file" accept="audio/*,video/*"><div class="muted" id="fileInfo"></div></div>
+  <div class="drop" id="drop">拖入音视频文件，或 <input type="file" id="file" accept="audio/*,video/*"><div class="muted" id="fileInfo"></div></div>
+  <label class="inline"><input type="checkbox" id="extractAudio" checked> 视频或大于 30MB 文件在浏览器端提取 16kHz 单声道 WAV 再上传（省流提速，自动保留原视频画布分辨率）</label>
   <div class="muted" id="upState"></div>
 </section>
 
@@ -52,10 +68,21 @@
   <label for="pv">提示词版本</label><select id="pv"></select>
   <label for="ctx">节目上下文</label><select id="ctx"></select>
   <label for="cp">追加提示词（可选，<span id="cpMax"></span> 字以内）</label><textarea id="cp"></textarea>
-  <details><summary class="muted">上传新的声纹 / 翻译对照表到选项库</summary>
-    <div class="row" style="margin-top:6px">声纹 json：<input type="file" id="libEnr" accept=".json"><button id="libEnrBtn">上传</button></div>
-    <div class="row" style="margin-top:6px">对照表 csv（UTF-8，列 group,source,target,note）：<input type="file" id="libGlo" accept=".csv"><button id="libGloBtn">上传</button></div>
+  <details><summary class="muted">上传或生成新的声纹 / 翻译对照表</summary>
+    <div class="row" style="margin-top:6px">上传现有声纹 json：<input type="file" id="libEnr" accept=".json"><button id="libEnrBtn">上传</button></div>
+    <div class="row" style="margin-top:6px">上传对照表 csv（UTF-8，列 group,source,target,note）：<input type="file" id="libGlo" accept=".csv"><button id="libGloBtn">上传</button></div>
     <div class="muted">声纹须与当前部署的模型、权重文件一致，上传时会校验。</div>
+    <div class="subpanel">
+      <b>从干声片段自动生成声纹 JSON</b>
+      <div class="muted">每位说话人上传 1～3 段 15～30 秒清晰人声（音频或视频片段），服务端将自动提取与当前权重完全一致的声纹向量并入库。</div>
+      <div class="row" style="margin-top:6px">
+        <input type="text" id="newEnrName" placeholder="声纹文件名，例如 guest-ep55.json" style="width:260px">
+        <button id="addSpkBtn">+ 添加说话人</button>
+        <button class="primary" id="buildEnrBtn">提取声纹并入库</button>
+        <span class="muted" id="buildEnrState"></span>
+      </div>
+      <div id="spkRows"></div>
+    </div>
   </details>
 </section>
 
@@ -77,6 +104,7 @@ const $ = (id) => document.getElementById(id);
 let TOKEN = localStorage.getItem("koeaxis_token") || "", OPTS = null, UPLOAD = null;
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const STATE = { queued: "排队中", running: "运行中", completed: "已完成", failed: "失败", cancelled: "已取消" };
+const VIDEO_EXT = new Set([".mp4", ".mkv", ".webm", ".mov", ".m4v"]);
 
 async function api(path, opt = {}) {
   const r = await fetch("/api" + path, { ...opt, headers: { ...(opt.headers || {}), Authorization: "Bearer " + TOKEN }, cache: "no-store" });
@@ -94,9 +122,10 @@ $("tokOk").onclick = () => { TOKEN = $("tok").value.trim(); localStorage.setItem
 function fill(sel, items, fmt) {
   sel.innerHTML = items.map((o) => `<option value="${esc(o.name)}"${o.default ? " selected" : ""}>${esc(fmt(o))}${o.default ? "（当前配置）" : ""}</option>`).join("");
 }
-async function loadOptions() {
+async function loadOptions(selectEnr) {
   OPTS = await json("/options");
   fill($("enr"), OPTS.enrollments, (o) => o.label);
+  if (selectEnr && OPTS.enrollments.some((x) => x.name === selectEnr)) $("enr").value = selectEnr;
   fill($("glo"), OPTS.glossaries, (o) => o.label);
   fill($("pv"), OPTS.prompt_versions, (o) => o.label);
   fill($("ctx"), OPTS.contexts, (o) => o.label);
@@ -109,21 +138,120 @@ function showEnr() {
 }
 $("enr").onchange = showEnr;
 
-async function putFile(kind, file, name) {
-  const r = await api(`/upload?kind=${kind}&name=${encodeURIComponent(name || file.name)}`, { method: "PUT", body: file });
-  const d = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(d.error || ("HTTP " + r.status));
-  return d;
+function encodeMonoWav(floatSamples, sampleRate) {
+  const len = floatSamples.length;
+  const buf = new ArrayBuffer(44 + len * 2);
+  const view = new DataView(buf);
+  const wStr = (off, str) => { for (let i = 0; i < str.length; i++) view.setUint8(off + i, str.charCodeAt(i)); };
+  wStr(0, "RIFF"); view.setUint32(4, 36 + len * 2, true); wStr(8, "WAVE"); wStr(12, "fmt ");
+  view.setUint32(16, 16, true); view.setUint16(20, 1, true); view.setUint16(22, 1, true);
+  view.setUint32(24, sampleRate, true); view.setUint32(28, sampleRate * 2, true);
+  view.setUint16(32, 2, true); view.setUint16(34, 16, true);
+  wStr(36, "data"); view.setUint32(40, len * 2, true);
+  let off = 44;
+  for (let i = 0; i < len; i++) {
+    const s = Math.max(-1, Math.min(1, floatSamples[i]));
+    view.setInt16(off, s < 0 ? s * 0x8000 : s * 0x7FFF, true);
+    off += 2;
+  }
+  return new Blob([buf], { type: "audio/wav" });
 }
+
+function probeVideoDimensions(file) {
+  return new Promise((resolve) => {
+    const v = document.createElement("video");
+    v.preload = "metadata";
+    const url = URL.createObjectURL(file);
+    const done = (res) => { URL.revokeObjectURL(url); resolve(res); };
+    v.onloadedmetadata = () => done(v.videoWidth > 0 && v.videoHeight > 0 ? { w: v.videoWidth, h: v.videoHeight } : null);
+    v.onerror = () => done(null);
+    v.src = url;
+  });
+}
+
+async function extractMono16kWav(file) {
+  const AC = window.AudioContext || window.webkitAudioContext;
+  if (!AC || !window.OfflineAudioContext) throw new Error("浏览器不支持离线重采样");
+  const arr = await file.arrayBuffer();
+  const ctx = new AC();
+  let decoded;
+  try { decoded = await ctx.decodeAudioData(arr); }
+  finally { await ctx.close().catch(() => {}); }
+  const targetRate = 16000;
+  const frames = Math.max(1, Math.ceil(decoded.duration * targetRate));
+  const off = new OfflineAudioContext(1, frames, targetRate);
+  const src = off.createBufferSource();
+  src.buffer = decoded;
+  src.connect(off.destination);
+  src.start(0);
+  const rendered = await off.startRendering();
+  return encodeMonoWav(rendered.getChannelData(0), targetRate);
+}
+
+function putFile(kind, file, name, extraQuery = "", onProgress = null) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    const qs = `?kind=${encodeURIComponent(kind)}&name=${encodeURIComponent(name || file.name)}${extraQuery}`;
+    xhr.open("PUT", "/api/upload" + qs);
+    xhr.setRequestHeader("Authorization", "Bearer " + TOKEN);
+    if (onProgress) {
+      xhr.upload.onprogress = (e) => { if (e.lengthComputable) onProgress(e.loaded, e.total); };
+    }
+    xhr.onload = () => {
+      if (xhr.status === 401) { showLogin(); reject(new Error("未授权")); return; }
+      let d = {};
+      try { d = JSON.parse(xhr.responseText || "{}"); } catch (_) {}
+      if (xhr.status < 200 || xhr.status >= 300) { reject(new Error(d.error || ("HTTP " + xhr.status))); return; }
+      resolve(d);
+    };
+    xhr.onerror = () => reject(new Error("网络错误"));
+    xhr.send(file);
+  });
+}
+
 async function chooseMedia(file) {
   if (!file) return;
   UPLOAD = null; refreshRun();
-  $("fileInfo").textContent = `${file.name}  (${(file.size / 1048576).toFixed(1)} MB)`;
-  $("upState").textContent = "上传中...";
-  try { UPLOAD = await putFile("media", file); $("upState").textContent = "上传完成"; }
-  catch (e) { $("upState").textContent = "上传失败：" + e.message; }
+  const origMb = (file.size / 1048576).toFixed(1);
+  $("fileInfo").textContent = `${file.name}  (${origMb} MB)`;
+  const ext = (file.name.match(/\.[^.]+$/) || [""])[0].toLowerCase();
+  const isVideo = (file.type || "").startsWith("video/") || VIDEO_EXT.has(ext);
+  let videoMeta = null;
+  if (isVideo) {
+    $("upState").textContent = "读取视频画布尺寸...";
+    videoMeta = await probeVideoDimensions(file);
+  }
+  let payload = file;
+  let uploadName = file.name;
+  let notePrefix = "";
+  if ($("extractAudio").checked && (isVideo || file.size > 30 * 1048576)) {
+    try {
+      $("upState").textContent = "正在浏览器端提取 16kHz 单声道 WAV 音轨...";
+      const wavBlob = await extractMono16kWav(file);
+      if (wavBlob.size < file.size) {
+        payload = wavBlob;
+        uploadName = file.name.replace(/\.[^.]+$/, "") + ".wav";
+        notePrefix = `本地抽轨完成（${origMb} MB -> ${(wavBlob.size / 1048576).toFixed(1)} MB），`;
+      }
+    } catch (_) {
+      notePrefix = "浏览器不支持直接解码该封装格式，已回退原文件上传：";
+    }
+  }
+  const extraQs = videoMeta ? `&video_w=${videoMeta.w}&video_h=${videoMeta.h}` : "";
+  try {
+    const res = await putFile("media", payload, uploadName, extraQs, (loaded, total) => {
+      const pct = Math.min(100, Math.round((loaded / total) * 100));
+      $("upState").textContent = `${notePrefix}上传中 ${pct}% (${(loaded / 1048576).toFixed(1)} / ${(total / 1048576).toFixed(1)} MB)`;
+    });
+    UPLOAD = { ...res, name: file.name };
+    const dimTag = videoMeta ? `（已记录原画幅 ${videoMeta.w}x${videoMeta.h}）` : "";
+    $("upState").textContent = `${notePrefix}上传完成${dimTag}`;
+  } catch (e) {
+    $("upState").textContent = "上传失败：" + e.message;
+  }
   refreshRun();
 }
+
 $("file").onchange = (e) => chooseMedia(e.target.files[0]);
 const drop = $("drop");
 drop.ondragover = (e) => { e.preventDefault(); drop.classList.add("over"); };
@@ -136,6 +264,59 @@ for (const [kind, inp, btn] of [["enrollment", "libEnr", "libEnrBtn"], ["glossar
     catch (e) { $("err").textContent = "上传失败：" + e.message; }
   };
 }
+
+function addSpeakerRow(defaultName = "") {
+  const row = document.createElement("div");
+  row.className = "enroll-row";
+  row.innerHTML = `<input type="text" placeholder="说话人姓名" value="${esc(defaultName)}"><input type="file" accept="audio/*,video/*" multiple><button type="button">移除</button>`;
+  row.querySelector("button").onclick = () => row.remove();
+  $("spkRows").appendChild(row);
+}
+$("addSpkBtn").onclick = () => addSpeakerRow();
+addSpeakerRow();
+$("buildEnrBtn").onclick = async () => {
+  const rawName = $("newEnrName").value.trim();
+  if (!rawName) { $("buildEnrState").textContent = "请填写保存的 json 文件名"; return; }
+  const outName = rawName.toLowerCase().endsWith(".json") ? rawName : rawName + ".json";
+  const rows = [...$("spkRows").querySelectorAll(".enroll-row")];
+  const parsed = [];
+  for (const r of rows) {
+    const spk = r.querySelector("input[type=text]").value.trim();
+    const files = [...r.querySelector("input[type=file]").files];
+    if (!spk || !files.length) continue;
+    parsed.push({ speaker: spk, files });
+  }
+  if (!parsed.length) { $("buildEnrState").textContent = "请至少填写一位说话人并选择音频片段"; return; }
+  $("buildEnrBtn").disabled = true;
+  try {
+    const members = [];
+    for (const item of parsed) {
+      const ids = [];
+      for (const f of item.files) {
+        $("buildEnrState").textContent = `正在上传 ${item.speaker} 的片段 ${f.name}...`;
+        const up = await putFile("media", f);
+        ids.push(up.upload_id);
+      }
+      members.push({ speaker: item.speaker, upload_ids: ids });
+    }
+    $("buildEnrState").textContent = "正在服务端提取 ReDimNet 声纹...";
+    const created = await json("/enrollments/build", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name: outName, members }),
+    });
+    await loadOptions(created.name);
+    $("newEnrName").value = "";
+    $("spkRows").innerHTML = "";
+    addSpeakerRow();
+    $("buildEnrState").textContent = `已生成声纹 ${created.name}（成员：${created.members.join("、")}）`;
+  } catch (e) {
+    $("buildEnrState").textContent = "生成失败：" + e.message;
+  } finally {
+    $("buildEnrBtn").disabled = false;
+  }
+};
+
 function refreshRun() { $("run").disabled = !UPLOAD; }
 $("run").onclick = async () => {
   $("err").textContent = "";
@@ -146,6 +327,181 @@ $("run").onclick = async () => {
     UPLOAD = null; $("fileInfo").textContent = ""; $("upState").textContent = ""; refreshRun(); refreshJobs();
   } catch (e) { $("err").textContent = "提交失败：" + e.message; }
 };
+
+let SHARED_AUDIO = null, SHARED_AUDIO_URL = "";
+async function playClip(jobId, startMs, endMs, btn) {
+  try {
+    btn.disabled = true;
+    const r = await api(`/jobs/${jobId}/clip?start_ms=${startMs}&end_ms=${endMs}`);
+    if (!r.ok) throw new Error("无法切片试听");
+    const blob = await r.blob();
+    if (SHARED_AUDIO_URL) URL.revokeObjectURL(SHARED_AUDIO_URL);
+    SHARED_AUDIO_URL = URL.createObjectURL(blob);
+    if (!SHARED_AUDIO) SHARED_AUDIO = new Audio();
+    SHARED_AUDIO.src = SHARED_AUDIO_URL;
+    await SHARED_AUDIO.play();
+  } catch (e) {
+    alert(e.message);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+function fmtTime(ms) {
+  const s = Math.floor(ms / 1000), m = Math.floor(s / 60), r = s % 60;
+  return `${String(m).padStart(2, "0")}:${String(r).padStart(2, "0")}.${String(Math.floor((ms % 1000) / 100))}`;
+}
+
+async function openReviewPanel(jobId, container) {
+  if (!container.hidden) { container.hidden = true; return; }
+  container.hidden = false;
+  container.innerHTML = '<div class="muted">加载审校数据...</div>';
+  let data;
+  try { data = await json(`/jobs/${jobId}/review`); }
+  catch (e) { container.innerHTML = `<div class="failed">加载失败：${esc(e.message)}</div>`; return; }
+
+  const dirtyEdits = new Map();
+  let filterMode = (data.summary.ai_modified + data.summary.flagged > 0) ? "issues" : "all";
+  let keyword = "";
+
+  container.innerHTML = `
+    <div class="row" style="justify-content:space-between">
+      <div class="row">
+        <span class="tag">共 ${data.summary.total} 条</span>
+        <span class="tag badge-ai">AI音频修正 ${data.summary.ai_modified}</span>
+        <span class="tag badge-flag">待关注 ${data.summary.flagged}</span>
+        <span class="tag badge-edit">人工已改 <span class="u-cnt">${data.summary.user_edited}</span></span>
+      </div>
+      <div class="row">
+        <button type="button" data-f="issues">${filterMode === "issues" ? "● " : ""}只看AI改动与存疑</button>
+        <button type="button" data-f="all">${filterMode === "all" ? "● " : ""}全部字幕</button>
+        <input type="text" data-q placeholder="搜索日/中文本" style="width:160px">
+        <button type="button" class="primary" data-save disabled>保存并重导出 (0)</button>
+      </div>
+    </div>
+    <div class="cue-list"></div>`;
+
+  const listEl = container.querySelector(".cue-list");
+  const saveBtn = container.querySelector("[data-save]");
+  const updateSaveBtn = () => {
+    saveBtn.disabled = dirtyEdits.size === 0;
+    saveBtn.textContent = `保存并重导出 (${dirtyEdits.size})`;
+  };
+
+  function renderCues() {
+    listEl.innerHTML = "";
+    const kw = keyword.trim().toLowerCase();
+    const matched = data.cues.filter((c) => {
+      if (filterMode === "issues" && !c.ai_modified && !c.flagged && !c.user_edited && !dirtyEdits.has(c.id)) return false;
+      if (kw && !c.original_subtitle.toLowerCase().includes(kw) && !c.translated_subtitle.toLowerCase().includes(kw)) return false;
+      return true;
+    });
+    if (!matched.length) {
+      listEl.innerHTML = '<div class="muted" style="padding:12px">当前筛选下没有需要显示的字幕条目，可切换“全部字幕”查看。</div>';
+      return;
+    }
+    const spkOptions = ["", ...new Set([...(data.speakers || []), ...matched.map((c) => c.speaker).filter(Boolean)])];
+    for (const c of matched) {
+      const cur = dirtyEdits.get(c.id) || {
+        original_subtitle: c.original_subtitle,
+        translated_subtitle: c.translated_subtitle,
+        speaker: c.speaker,
+      };
+      const row = document.createElement("div");
+      row.className = "cue-item" + (dirtyEdits.has(c.id) ? " dirty" : "");
+      const badges = [
+        c.ai_modified ? `<span class="tag badge-ai">AI改: ${esc(c.ai_reason || "音频复核")}</span>` : "",
+        c.flagged ? `<span class="tag badge-flag">注意: ${esc(c.flag_reason)}</span>` : "",
+        c.user_edited ? `<span class="tag badge-edit">已手改</span>` : "",
+      ].filter(Boolean).join("");
+      const hasSug = (c.suggested_original || c.suggested_translation) && !c.ai_modified;
+      row.innerHTML = `
+        <div class="cue-meta">
+          <b>#${esc(c.id)}</b>
+          <span class="muted">${fmtTime(c.start_ms)} - ${fmtTime(c.end_ms)}</span>
+          <select style="width:auto;padding:2px 4px">${spkOptions.map((s) => `<option value="${esc(s)}"${s === cur.speaker ? " selected" : ""}>${esc(s || "未指定说话人")}</option>`).join("")}</select>
+          ${data.audio_available ? '<button type="button" data-play>▶ 试听</button>' : ""}
+          ${hasSug ? '<button type="button" data-adopt>采纳守卫/建议</button>' : ""}
+          ${badges}
+        </div>
+        <div class="cue-inputs">
+          <div>
+            <input type="text" data-field="original_subtitle" value="${esc(cur.original_subtitle)}" placeholder="日文原文">
+            ${c.before_original && c.before_original !== cur.original_subtitle ? `<div class="diff-before">改前原文：${esc(c.before_original)}</div>` : ""}
+          </div>
+          <div>
+            <input type="text" data-field="translated_subtitle" value="${esc(cur.translated_subtitle)}" placeholder="中文译文">
+            ${c.before_translation && c.before_translation !== cur.translated_subtitle ? `<div class="diff-before">改前译文：${esc(c.before_translation)}</div>` : ""}
+          </div>
+        </div>`;
+
+      const markDirty = () => {
+        const next = {
+          original_subtitle: row.querySelector('[data-field="original_subtitle"]').value,
+          translated_subtitle: row.querySelector('[data-field="translated_subtitle"]').value,
+          speaker: row.querySelector("select").value,
+        };
+        if (next.original_subtitle === c.original_subtitle && next.translated_subtitle === c.translated_subtitle && next.speaker === c.speaker) {
+          dirtyEdits.delete(c.id);
+          row.classList.remove("dirty");
+        } else {
+          dirtyEdits.set(c.id, next);
+          row.classList.add("dirty");
+        }
+        updateSaveBtn();
+      };
+      row.querySelectorAll("input, select").forEach((inp) => inp.oninput = markDirty);
+      const playBtn = row.querySelector("[data-play]");
+      if (playBtn) playBtn.onclick = () => playClip(jobId, c.start_ms, c.end_ms, playBtn);
+      const adoptBtn = row.querySelector("[data-adopt]");
+      if (adoptBtn) {
+        adoptBtn.onclick = () => {
+          if (c.suggested_original) row.querySelector('[data-field="original_subtitle"]').value = c.suggested_original;
+          if (c.suggested_translation) row.querySelector('[data-field="translated_subtitle"]').value = c.suggested_translation;
+          markDirty();
+        };
+      }
+      listEl.appendChild(row);
+    }
+  }
+
+  container.querySelectorAll("[data-f]").forEach((btn) => {
+    btn.onclick = () => {
+      filterMode = btn.dataset.f;
+      container.querySelectorAll("[data-f]").forEach((b) => {
+        b.textContent = (b.dataset.f === filterMode ? "● " : "") + (b.dataset.f === "issues" ? "只看AI改动与存疑" : "全部字幕");
+      });
+      renderCues();
+    };
+  });
+  container.querySelector("[data-q]").oninput = (e) => { keyword = e.target.value; renderCues(); };
+  saveBtn.onclick = async () => {
+    const edits = [...dirtyEdits.entries()].map(([id, v]) => ({ id, ...v }));
+    if (!edits.length) return;
+    saveBtn.disabled = true;
+    saveBtn.textContent = "重导出中...";
+    try {
+      const res = await json(`/jobs/${jobId}/cues`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ edits }),
+      });
+      for (const e of edits) {
+        const c = data.cues.find((x) => x.id === e.id);
+        if (c) Object.assign(c, e, { user_edited: true });
+      }
+      dirtyEdits.clear();
+      container.querySelector(".u-cnt").textContent = String(res.total_edited);
+      renderCues();
+      updateSaveBtn();
+      refreshJobs();
+    } catch (e) {
+      alert("保存失败：" + e.message);
+      updateSaveBtn();
+    }
+  };
+  renderCues();
+}
 
 const cards = new Map();
 function optText(o) {
@@ -173,19 +529,26 @@ async function refreshJobs() {
   for (const j of list) {
     let el = cards.get(j.id);
     if (!el) { el = document.createElement("div"); el.className = "job"; cards.set(j.id, el); box.appendChild(el); el.dataset.state = ""; }
-    if (el.dataset.state !== j.state) {
+    const qSig = j.quality ? JSON.stringify(j.quality) : "";
+    if (el.dataset.state !== j.state || el.dataset.qsig !== qSig) {
       el.dataset.state = j.state;
-      const q = j.quality ? `质量：${esc(j.quality.status ?? JSON.stringify(j.quality))}` : "";
+      el.dataset.qsig = qSig;
+      const q = j.quality ? `质量：${esc(j.quality.status ?? JSON.stringify(j.quality))}${j.quality.manual_edits ? `（手改 ${j.quality.manual_edits} 条）` : ""}` : "";
       el.innerHTML = `<div class="row"><b>${esc(j.media_name)}</b><span class="tag ${j.state}">${STATE[j.state] || j.state}${j.queue_position ? " #" + j.queue_position : ""}</span>
         <span class="muted">${new Date(j.created * 1000).toLocaleString()}</span></div>
         <div class="muted">${esc(optText(j.options))} ${q}${j.error ? " · 错误：" + esc(j.error) : ""}</div>
         <div class="slot"></div><div class="note muted"></div>
         <div class="row" style="margin-top:6px">
-          ${j.state === "completed" ? `<button data-a="srt">下载 SRT</button><button data-a="ass">下载 ASS</button>` : ""}
+          ${j.state === "completed" ? `<button data-a="srt">下载 SRT</button><button data-a="ass">下载 ASS</button><button data-a="review">审校与微调</button>` : ""}
           ${["queued", "running"].includes(j.state) ? `<button data-a="cancel">取消</button>` : ""}
           ${["failed", "cancelled"].includes(j.state) && j.audio_available ? `<button data-a="retry">重试</button>` : ""}
-          ${["completed", "failed", "cancelled"].includes(j.state) ? `<button data-a="delete">删除</button>` : ""}</div>`;
-      el.querySelectorAll("button").forEach((b) => b.onclick = () => (b.dataset.a === "srt" || b.dataset.a === "ass") ? dl(j.id, b.dataset.a, b.dataset.a) : act(j.id, b.dataset.a));
+          ${["completed", "failed", "cancelled"].includes(j.state) ? `<button data-a="delete">删除</button>` : ""}</div>
+        <div class="subpanel review-box" hidden></div>`;
+      el.querySelectorAll("button").forEach((b) => {
+        if (b.dataset.a === "srt" || b.dataset.a === "ass") b.onclick = () => dl(j.id, b.dataset.a, b.dataset.a);
+        else if (b.dataset.a === "review") b.onclick = () => openReviewPanel(j.id, el.querySelector(".review-box"));
+        else b.onclick = () => act(j.id, b.dataset.a);
+      });
       if (["running", "completed", "failed", "cancelled"].includes(j.state)) {
         const p = document.createElement("koeaxis-progress"); el.querySelector(".slot").appendChild(p);
       }

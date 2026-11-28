@@ -548,15 +548,13 @@ def process_stage2_nearby_audio_batch_task(
 
 
 def _submit_with_cache_prewarm(items: list[Any], submit: Callable[[Any], Future[Any]]) -> dict[Future[Any], Any]:
+    from modules.official.provider_text_llm.gemini_native import SmoothPacer
+
     futures: dict[Future[Any], Any] = {}
-    remaining = list(items)
-    if len(remaining) > 1:
-        first = remaining.pop(0)
-        future = submit(first)
-        futures[future] = first
-        wait([future])
-        time.sleep(CACHE_PREWARM_DELAY_S)
-    for item in remaining:
+    pacer = SmoothPacer(0.15) if len(items) > 1 else None
+    for item in items:
+        if pacer is not None:
+            pacer.wait_turn()
         futures[submit(item)] = item
     return futures
 

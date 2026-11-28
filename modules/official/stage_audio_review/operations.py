@@ -265,16 +265,17 @@ def _resolve_audio_resources(api: Any, default_version: str) -> list[dict[str, s
     return context_glossary + base_glossary
 
 
-def _stage_args(resume: bool, *, provider: str = "gemini") -> SimpleNamespace:
+def _stage_args(resume: bool, *, provider: str = "gemini", workers: int = WORKERS) -> SimpleNamespace:
     del provider
+    resolved_workers = max(1, int(workers or WORKERS))
     return SimpleNamespace(
         resume=resume,
         segment_limit=0,
         stage1_confidence_threshold=0.75,
         stage1_apply_threshold=0.8,
         stage2_apply_threshold=0.9,
-        workers=WORKERS,
-        nearby_audio_workers=WORKERS,
+        workers=resolved_workers,
+        nearby_audio_workers=resolved_workers,
         nearby_batch_size=BATCH_SIZE,
         nearby_batch_max_gap_s=12.0,
         nearby_padding_s=1.5,
@@ -312,6 +313,7 @@ def _client(key: str, backend: dict[str, Any] | None = None) -> Any:
         api_key=key,
         timeout=TIMEOUT_S,
         reasoning_effort=str(info.get("reasoning_effort") or ""),
+        slots=info.get("slots"),
     )
 
 
@@ -471,7 +473,7 @@ def _execute_audio(
             "note": "caller-supplied bytes; not a this-round upstream claim",
         })
         segments, translated = mimo_proofread.load_pipeline_inputs(work)
-        args = _stage_args(resume=phase == "full", provider=active_provider)
+        args = _stage_args(resume=phase == "full", provider=active_provider, workers=int((backend or {}).get("workers") or WORKERS))
         stage1, suspect_ids, batches = _review_batches(segments, translated, args)
         capture.set_total(len(batches) if phase == "full" else min(1, len(batches)))
         client = _client(key, backend)
@@ -479,6 +481,7 @@ def _execute_audio(
         results: list[mimo_proofread.SegmentResult] = []
         code = 1
         output_dir = work / "experiments" / "mimo-proofread"
+        (output_dir / ".resume_seed").unlink(missing_ok=True)
         if phase == "first-batch":
             if not batches:
                 raise RuntimeError("no nearby-audio batch in the supplied manifests")
@@ -518,7 +521,7 @@ def _execute_audio(
         failure = "none" if business_ok else (capture.failure_class if capture.failure_class != "none" else "business_failure")
         if not (_output_dir(output) / "chain-state.json").is_file():
             status = "passed"
-            if capture.circuit_open or capture.completed <= 0:
+            if capture.circuit_open or not business_ok:
                 status = "failed"
             elif capture.failures:
                 status = "partial"
