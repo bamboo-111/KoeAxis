@@ -5,126 +5,375 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>KoeAxis 字幕流水线</title>
 <style>
+  [hidden] { display: none !important; }
   :root {
     color-scheme: light dark;
-    --bd: #8883;
-    --bg-sub: #8881;
-    --muted: #7a7f87;
-    --ok: #2a8f4e;
-    --bad: #c0392b;
-    --acc: #2d6cdf;
-    --warn: #d9822b;
-    --r: 8px;
+    --bg: #f6f7f9;
+    --surface: #ffffff;
+    --surface-2: #f1f4f9;
+    --surface-hover: #e7ebf2;
+    --bd: rgba(15, 23, 42, .08);
+    --bd-strong: rgba(15, 23, 42, .16);
+    --fg: #0f172a;
+    --fg-2: #334155;
+    --muted: #64748b;
+    --acc: #2563eb;
+    --acc-hover: #1d4ed8;
+    --acc-soft: rgba(37, 99, 235, .14);
+    --acc-tint: rgba(37, 99, 235, .08);
+    --ok: #15803d;
+    --ok-bg: rgba(22, 163, 74, .10);
+    --warn: #b45309;
+    --warn-bg: rgba(217, 119, 6, .11);
+    --bad: #b91c1c;
+    --bad-bg: rgba(220, 38, 38, .10);
+    --r: 12px;
+    --r-sm: 8px;
+    --shadow-sm: 0 1px 2px rgba(15, 23, 42, .05);
+    --shadow-md: 0 10px 30px rgba(15, 23, 42, .08), 0 1px 3px rgba(15, 23, 42, .05);
+    --kp-fg: var(--fg);
+    --kp-bg: var(--surface-2);
+    --kp-border: var(--bd);
+    --kp-muted: var(--muted);
+    --kp-track: rgba(15, 23, 42, .09);
+    --kp-accent: var(--acc);
+    --kp-ok: #16a34a;
+    --kp-warn: #d97706;
+    --kp-bad: #dc2626;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #0b0e14;
+      --surface: #121721;
+      --surface-2: #19202e;
+      --surface-hover: #212a3b;
+      --bd: rgba(255, 255, 255, .08);
+      --bd-strong: rgba(255, 255, 255, .16);
+      --fg: #f1f5f9;
+      --fg-2: #cbd5e1;
+      --muted: #94a3b8;
+      --acc: #3b82f6;
+      --acc-hover: #60a5fa;
+      --acc-soft: rgba(59, 130, 246, .24);
+      --acc-tint: rgba(59, 130, 246, .14);
+      --ok: #4ade80;
+      --ok-bg: rgba(34, 197, 94, .14);
+      --warn: #fbbf24;
+      --warn-bg: rgba(245, 158, 11, .15);
+      --bad: #f87171;
+      --bad-bg: rgba(239, 68, 68, .15);
+      --shadow-sm: 0 1px 2px rgba(0, 0, 0, .28);
+      --shadow-md: 0 14px 36px rgba(0, 0, 0, .42), 0 1px 3px rgba(0, 0, 0, .3);
+      --kp-track: rgba(255, 255, 255, .10);
+      --kp-ok: #22c55e;
+      --kp-warn: #f59e0b;
+      --kp-bad: #ef4444;
+    }
   }
   * { box-sizing: border-box; }
-  body { font: 15px/1.55 system-ui, "Microsoft YaHei", sans-serif; max-width: 940px; margin: 0 auto; padding: 18px 16px 36px; }
-  h1 { font-size: 20px; margin: 0; letter-spacing: -0.01em; }
-  h2 { font-size: 15px; margin: 0 0 10px; font-weight: 600; }
-  section { border: 1px solid var(--bd); border-radius: var(--r); padding: 14px 16px; margin: 14px 0; }
-  label { display: block; margin: 10px 0 3px; font-size: 13px; font-weight: 600; }
-  label.inline { display: inline-flex; gap: 6px; align-items: center; font-weight: 400; font-size: 13px; margin: 8px 0 0; cursor: pointer; }
-  select, input[type=text], input[type=password], textarea {
-    width: 100%; padding: 7px 9px; font: inherit; border: 1px solid var(--bd); border-radius: 6px; background: transparent;
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--fg);
+    font: 14px/1.55 system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    -webkit-font-smoothing: antialiased;
   }
-  textarea { min-height: 64px; resize: vertical; }
-  button {
-    font: inherit; font-size: 13px; padding: 6px 12px; cursor: pointer;
-    border: 1px solid var(--bd); border-radius: 6px; background: transparent; color: inherit;
+  .shell { max-width: 960px; margin: 0 auto; padding: 24px 18px 56px; }
+  h1 { font-size: 18px; font-weight: 650; margin: 0; letter-spacing: -0.015em; }
+  h2 { font-size: 15px; font-weight: 600; margin: 0 0 12px; letter-spacing: -0.01em; }
+  .muted { color: var(--muted); font-size: 12.5px; }
+  .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-variant-numeric: tabular-nums; }
+  .card {
+    background: var(--surface);
+    border: 1px solid var(--bd);
+    border-radius: var(--r);
+    padding: 18px 20px;
+    box-shadow: var(--shadow-sm);
+    margin-bottom: 16px;
   }
-  button:hover:not(:disabled) { background: var(--bg-sub); }
-  button.primary { background: var(--acc); color: #fff; border-color: var(--acc); font-weight: 500; }
-  button.primary:hover:not(:disabled) { opacity: .9; background: var(--acc); }
-  button.ghost { border-color: transparent; color: var(--muted); padding: 4px 8px; }
-  button.ghost:hover:not(:disabled) { color: inherit; background: var(--bg-sub); }
-  button:disabled { opacity: .48; cursor: default; }
-  .muted { color: var(--muted); font-size: 13px; }
-  .drop { border: 1.5px dashed var(--bd); border-radius: var(--r); padding: 20px; text-align: center; transition: border-color .15s; }
-  .drop.over { border-color: var(--acc); background: #2d6cdf0c; }
+  .card-head {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    margin-bottom: 14px;
+  }
+  .card-head h2 { margin: 0; }
   .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
-  .tag { padding: 1px 8px; border-radius: 999px; border: 1px solid var(--bd); font-size: 12px; }
-  .completed { color: var(--ok); } .failed { color: var(--bad); }
-  .job { border-top: 1px solid var(--bd); padding: 11px 0; }
-  .job:first-child { border-top: 0; padding-top: 2px; }
-  #err, #authErr { color: var(--bad); font-size: 13px; min-height: 1.4em; }
-  details > summary { cursor: pointer; user-select: none; }
-  .subpanel { margin-top: 10px; padding: 10px 12px; border: 1px solid var(--bd); border-radius: 6px; background: var(--bg-sub); }
-  .enroll-row { display: flex; gap: 8px; align-items: center; margin-top: 6px; flex-wrap: wrap; }
-  .enroll-row input[type=text] { width: 160px; }
-  .cue-list { max-height: 520px; overflow-y: auto; margin-top: 8px; border-top: 1px solid var(--bd); }
-  .cue-item { border-bottom: 1px solid var(--bd); padding: 8px 4px; }
-  .cue-item.dirty { background: #2d6cdf14; }
-  .cue-meta { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 4px; font-size: 12px; }
-  .badge-ai { color: #2d6cdf; border-color: #2d6cdf66; }
-  .badge-flag { color: var(--warn); border-color: #d9822b66; }
-  .badge-edit { color: var(--ok); border-color: #2a8f4e66; }
-  .cue-inputs { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+  .between { justify-content: space-between; }
+  .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px 14px; }
+  @media (max-width: 680px) { .grid-2 { grid-template-columns: 1fr; } }
+
+  label.field { display: block; font-size: 12.5px; font-weight: 600; color: var(--fg-2); margin-bottom: 5px; }
+  label.inline {
+    display: inline-flex; gap: 8px; align-items: center; font-size: 12.5px; color: var(--fg-2);
+    cursor: pointer; user-select: none; margin-top: 10px;
+  }
+  label.inline input[type=checkbox] { width: 15px; height: 15px; accent-color: var(--acc); cursor: pointer; margin: 0; }
+
+  input[type=text], input[type=password], select, textarea {
+    width: 100%;
+    min-height: 36px;
+    padding: 7px 10px;
+    font: inherit;
+    font-size: 13.5px;
+    color: var(--fg);
+    background: var(--surface);
+    border: 1px solid var(--bd-strong);
+    border-radius: var(--r-sm);
+    outline: none;
+    transition: border-color .15s, box-shadow .15s, background-color .15s;
+  }
+  select {
+    appearance: none;
+    padding-right: 30px;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12' fill='none'%3E%3Cpath d='M3 4.5L6 7.5L9 4.5' stroke='%2364748b' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+    background-repeat: no-repeat;
+    background-position: right 10px center;
+    cursor: pointer;
+  }
+  textarea { min-height: 70px; resize: vertical; line-height: 1.5; }
+  input:focus, select:focus, textarea:focus { border-color: var(--acc); box-shadow: 0 0 0 3px var(--acc-soft); }
+  ::placeholder { color: var(--muted); opacity: .75; }
+
+  button {
+    display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+    font: inherit; font-size: 13px; font-weight: 500;
+    min-height: 34px; padding: 6px 13px;
+    border-radius: var(--r-sm);
+    border: 1px solid var(--bd-strong);
+    background: var(--surface);
+    color: var(--fg);
+    cursor: pointer;
+    transition: background-color .14s, border-color .14s, opacity .14s, color .14s;
+    white-space: nowrap;
+  }
+  button:hover:not(:disabled) { background: var(--surface-2); }
+  button:active:not(:disabled) { transform: translateY(0.5px); }
+  button:disabled { opacity: .45; cursor: not-allowed; }
+  button.primary { background: var(--acc); border-color: var(--acc); color: #fff; font-weight: 550; }
+  button.primary:hover:not(:disabled) { background: var(--acc-hover); border-color: var(--acc-hover); }
+  button.subtle { background: var(--surface-2); border-color: transparent; color: var(--fg-2); }
+  button.subtle:hover:not(:disabled) { background: var(--surface-hover); color: var(--fg); }
+  button.accent-soft { background: var(--acc-tint); border-color: transparent; color: var(--acc); font-weight: 550; }
+  button.accent-soft:hover:not(:disabled) { background: var(--acc-soft); }
+  button.ghost { background: transparent; border-color: transparent; color: var(--muted); min-height: 30px; padding: 4px 9px; }
+  button.ghost:hover:not(:disabled) { background: var(--surface-2); color: var(--fg); }
+  button.danger-ghost:hover:not(:disabled) { background: var(--bad-bg); color: var(--bad); }
+  button.sm { min-height: 28px; padding: 3px 10px; font-size: 12px; }
+
+  .pill {
+    display: inline-flex; align-items: center; gap: 5px;
+    padding: 2px 9px; border-radius: 999px; font-size: 12px; font-weight: 500;
+    background: var(--surface-2); color: var(--fg-2); border: 1px solid var(--bd);
+  }
+  .pill.completed { background: var(--ok-bg); color: var(--ok); border-color: transparent; }
+  .pill.running { background: var(--acc-tint); color: var(--acc); border-color: transparent; }
+  .pill.queued { background: var(--warn-bg); color: var(--warn); border-color: transparent; }
+  .pill.failed { background: var(--bad-bg); color: var(--bad); border-color: transparent; }
+  .pill.cancelled { background: var(--surface-2); color: var(--muted); }
+  .pill.ai { background: var(--acc-tint); color: var(--acc); border-color: transparent; }
+  .pill.warn { background: var(--warn-bg); color: var(--warn); border-color: transparent; }
+  .pill.ok { background: var(--ok-bg); color: var(--ok); border-color: transparent; }
+
+  /* Brand & Auth */
+  .brand-mark {
+    width: 32px; height: 32px; border-radius: 9px;
+    display: inline-flex; align-items: center; justify-content: center;
+    background: var(--acc-tint); color: var(--acc); flex-shrink: 0;
+  }
+  .auth-wrap { min-height: calc(100vh - 60px); display: flex; align-items: center; justify-content: center; }
+  .auth-card {
+    width: 100%; max-width: 396px; padding: 28px 26px 24px;
+    border-radius: 16px; box-shadow: var(--shadow-md);
+  }
+  .tabs {
+    display: grid; grid-template-columns: 1fr 1fr; gap: 4px;
+    margin: 18px 0 16px; padding: 4px; background: var(--surface-2); border-radius: 10px;
+  }
+  .tabs button { border: 0; background: transparent; color: var(--muted); min-height: 32px; border-radius: 7px; font-weight: 550; }
+  .tabs button.active { background: var(--surface); color: var(--fg); box-shadow: var(--shadow-sm); }
+  .field-gap { margin-top: 12px; }
+  .full-btn { width: 100%; margin-top: 16px; min-height: 38px; }
+  .banner {
+    margin-top: 12px; padding: 8px 11px; border-radius: var(--r-sm); font-size: 12.5px;
+    background: var(--acc-tint); color: var(--acc);
+  }
+  .banner.err { background: var(--bad-bg); color: var(--bad); }
+  .banner:empty { display: none; }
+  .auth-divider { border-top: 1px solid var(--bd); margin-top: 18px; padding-top: 12px; }
+
+  /* Topbar */
+  .topbar {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+    padding: 4px 0 18px; margin-bottom: 4px;
+  }
+  .dot-live { width: 7px; height: 7px; border-radius: 50%; background: var(--ok); display: inline-block; }
+
+  /* Upload Dropzone */
+  .drop {
+    border: 1.5px dashed var(--bd-strong);
+    border-radius: var(--r);
+    padding: 24px 18px;
+    text-align: center;
+    background: var(--surface-2);
+    cursor: pointer;
+    transition: border-color .15s, background-color .15s;
+  }
+  .drop:hover, .drop.over { border-color: var(--acc); background: var(--acc-tint); }
+  .drop-icon {
+    width: 38px; height: 38px; margin: 0 auto 8px; border-radius: 10px;
+    background: var(--surface); border: 1px solid var(--bd); color: var(--acc);
+    display: flex; align-items: center; justify-content: center; box-shadow: var(--shadow-sm);
+  }
+  .drop-title { font-weight: 600; font-size: 14px; color: var(--fg); }
+  .drop-sub { font-size: 12px; color: var(--muted); margin-top: 3px; }
+  .up-card {
+    border: 1px solid var(--bd); border-radius: var(--r-sm); padding: 11px 13px;
+    background: var(--surface-2);
+  }
+  .progress-track { height: 5px; border-radius: 99px; background: var(--bd); overflow: hidden; margin-top: 8px; }
+  .progress-fill { height: 100%; width: 0%; background: var(--acc); border-radius: 99px; transition: width .15s linear; }
+
+  /* Advanced Accordion & Composer Footer */
+  details.adv { margin-top: 14px; border-top: 1px solid var(--bd); padding-top: 12px; }
+  details.adv > summary {
+    cursor: pointer; user-select: none; font-size: 13px; font-weight: 550; color: var(--fg-2);
+    list-style: none; display: flex; align-items: center; gap: 6px;
+  }
+  details.adv > summary::-webkit-details-marker { display: none; }
+  details.adv > summary::before { content: "▸"; color: var(--muted); transition: transform .15s; display: inline-block; }
+  details.adv[open] > summary::before { transform: rotate(90deg); }
+  .adv-body { margin-top: 12px; display: flex; flex-direction: column; gap: 14px; }
+  .inset-box { background: var(--surface-2); border: 1px solid var(--bd); border-radius: var(--r-sm); padding: 12px 14px; }
+  .enroll-row { display: flex; gap: 8px; align-items: center; margin-top: 8px; flex-wrap: wrap; }
+  .enroll-row input[type=text] { width: 160px; flex: 0 0 160px; }
+  .composer-foot {
+    margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--bd);
+    display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+  }
+
+  /* Admin / Account mini items */
+  .mini-list { margin-top: 10px; display: flex; flex-direction: column; gap: 6px; }
+  .mini-item {
+    display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap;
+    font-size: 13px; padding: 7px 10px; background: var(--surface-2); border: 1px solid var(--bd); border-radius: var(--r-sm);
+  }
+
+  /* Jobs List & Review Drawer */
+  .section-bar { display: flex; align-items: center; justify-content: space-between; margin: 22px 0 10px; }
+  .section-bar h2 { margin: 0; font-size: 15px; }
+  .job-card {
+    background: var(--surface); border: 1px solid var(--bd); border-radius: var(--r);
+    padding: 15px 17px; box-shadow: var(--shadow-sm); margin-bottom: 12px;
+  }
+  .job-top { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+  .job-title { font-size: 14.5px; font-weight: 600; color: var(--fg); word-break: break-all; }
+  .job-meta { margin-top: 5px; font-size: 12.5px; color: var(--muted); }
+  .job-slot { margin-top: 10px; }
+  .job-foot {
+    margin-top: 11px; display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+  }
+  .empty-state {
+    background: var(--surface); border: 1px dashed var(--bd-strong); border-radius: var(--r);
+    padding: 32px 16px; text-align: center; color: var(--muted); font-size: 13px;
+  }
+
+  .review-box { margin-top: 12px; border: 1px solid var(--bd); border-radius: var(--r-sm); padding: 12px 14px; background: var(--surface-2); }
+  .cue-list { max-height: 500px; overflow-y: auto; margin-top: 10px; border-top: 1px solid var(--bd); }
+  .cue-item { border-bottom: 1px solid var(--bd); padding: 10px 6px; border-radius: 6px; }
+  .cue-item.dirty { background: var(--acc-tint); }
+  .cue-meta { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 6px; font-size: 12px; }
+  .cue-inputs { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
   @media (max-width: 680px) { .cue-inputs { grid-template-columns: 1fr; } }
-  .cue-inputs input { font-size: 14px; padding: 5px 7px; }
-  .diff-before { font-size: 12px; color: var(--muted); text-decoration: line-through; margin-top: 2px; }
-  .auth-card { max-width: 400px; margin: 48px auto; padding: 22px; }
-  .tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin: 14px 0 12px; padding: 3px; background: var(--bg-sub); border-radius: 7px; }
-  .tabs button { border: 0; border-radius: 5px; padding: 6px; font-weight: 500; }
-  .tabs button.active { background: var(--acc); color: #fff; }
-  .topbar { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; padding-bottom: 8px; }
-  .full-btn { width: 100%; margin-top: 12px; padding: 8px 14px; }
-  .mini-list { margin-top: 8px; display: flex; flex-direction: column; gap: 6px; }
-  .mini-item { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 13px; padding: 5px 8px; border: 1px solid var(--bd); border-radius: 6px; }
-  code.inv { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-weight: 600; letter-spacing: 0.03em; }
+  .cue-inputs input { min-height: 32px; padding: 5px 8px; font-size: 13.5px; }
+  .diff-before { font-size: 12px; color: var(--muted); text-decoration: line-through; margin-top: 3px; }
 </style>
 </head>
 <body>
+<div class="shell">
 
-<section id="login" class="auth-card" hidden>
-  <h1>KoeAxis</h1>
-  <div class="muted">团队字幕工作台</div>
-  <div class="tabs">
-    <button type="button" class="active" data-tab="login">登录</button>
-    <button type="button" data-tab="register">注册</button>
-  </div>
-
-  <div id="loginPane">
-    <label for="loginUser">用户名</label>
-    <input type="text" id="loginUser" autocomplete="username" placeholder="输入用户名">
-    <label for="loginPw">密码</label>
-    <input type="password" id="loginPw" autocomplete="current-password" placeholder="输入密码">
-    <button type="button" class="primary full-btn" id="loginBtn">登录</button>
-  </div>
-
-  <div id="regPane" hidden>
-    <div class="muted" id="regHint">请输入邀请码创建团队账号。</div>
-    <label for="regUser">用户名</label>
-    <input type="text" id="regUser" autocomplete="username" placeholder="2～24 位中英文、数字或下划线">
-    <label for="regPw">设置密码</label>
-    <input type="password" id="regPw" autocomplete="new-password" placeholder="至少 8 位字符">
-    <label for="regInvite">邀请码 / 引导令牌</label>
-    <input type="text" id="regInvite" autocomplete="off" placeholder="KX-XXXX-XXXX 或首次引导 webui.token">
-    <button type="button" class="primary full-btn" id="regBtn">注册并进入</button>
-  </div>
-
-  <div id="authErr" style="margin-top:8px"></div>
-
-  <details style="margin-top:12px">
-    <summary class="muted">使用服务器访问令牌进入</summary>
-    <div class="row" style="margin-top:8px">
-      <input type="password" id="tok" placeholder="/etc/koeaxis/webui.token 的内容" style="flex:1">
-      <button type="button" class="primary" id="tokOk">确定</button>
+<div id="login" class="auth-wrap" hidden>
+  <section class="card auth-card">
+    <div class="row" style="gap:10px">
+      <div class="brand-mark">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"><path d="M4 10v4M8 6v12M12 3v18M16 7v10M20 10v4"/></svg>
+      </div>
+      <div>
+        <h1>KoeAxis</h1>
+        <div class="muted">团队字幕流水线工作台</div>
+      </div>
     </div>
-  </details>
-</section>
+
+    <div class="tabs">
+      <button type="button" class="active" data-tab="login">登录</button>
+      <button type="button" data-tab="register">注册</button>
+    </div>
+
+    <div id="loginPane">
+      <div>
+        <label class="field" for="loginUser">用户名</label>
+        <input type="text" id="loginUser" autocomplete="username" placeholder="输入用户名">
+      </div>
+      <div class="field-gap">
+        <label class="field" for="loginPw">密码</label>
+        <input type="password" id="loginPw" autocomplete="current-password" placeholder="输入密码">
+      </div>
+      <button type="button" class="primary full-btn" id="loginBtn">登录</button>
+    </div>
+
+    <div id="regPane" hidden>
+      <div class="banner" id="regHint" style="margin-top:0;margin-bottom:12px">请输入邀请码创建团队账号。</div>
+      <div>
+        <label class="field" for="regUser">用户名</label>
+        <input type="text" id="regUser" autocomplete="username" placeholder="2～24 位中英文、数字或下划线">
+      </div>
+      <div class="field-gap">
+        <label class="field" for="regPw">设置密码</label>
+        <input type="password" id="regPw" autocomplete="new-password" placeholder="至少 8 位字符">
+      </div>
+      <div class="field-gap">
+        <label class="field" for="regInvite">邀请码 / 引导令牌</label>
+        <input type="text" id="regInvite" autocomplete="off" placeholder="KX-XXXX-XXXX 或 webui.token">
+      </div>
+      <button type="button" class="primary full-btn" id="regBtn">注册并进入</button>
+    </div>
+
+    <div id="authErr" class="banner err"></div>
+
+    <details class="auth-divider">
+      <summary class="muted">使用服务器访问令牌进入</summary>
+      <div class="row" style="margin-top:10px">
+        <input type="password" id="tok" placeholder="/etc/koeaxis/webui.token" style="flex:1">
+        <button type="button" class="subtle" id="tokOk">进入</button>
+      </div>
+    </details>
+  </section>
+</div>
 
 <div id="app" hidden>
   <header class="topbar">
-    <h1>KoeAxis 字幕流水线</h1>
+    <div class="row" style="gap:10px">
+      <div class="brand-mark">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"><path d="M4 10v4M8 6v12M12 3v18M16 7v10M20 10v4"/></svg>
+      </div>
+      <div>
+        <div class="row" style="gap:8px">
+          <h1>KoeAxis 字幕流水线</h1>
+          <span class="pill muted">Gemini-native</span>
+        </div>
+      </div>
+    </div>
     <div class="row">
-      <span id="userPill" class="tag"></span>
-      <button type="button" id="adminBtn" hidden>团队与邀请码</button>
-      <button type="button" id="pwBtn" hidden>改密</button>
-      <button type="button" class="ghost" id="logoutBtn">退出</button>
+      <span class="pill"><span class="dot-live"></span><span id="userPill"></span></span>
+      <button type="button" class="subtle sm" id="adminBtn" hidden>团队与邀请</button>
+      <button type="button" class="subtle sm" id="pwBtn" hidden>改密</button>
+      <button type="button" class="ghost sm" id="logoutBtn">退出</button>
     </div>
   </header>
 
-  <section id="adminBox" hidden>
-    <h2>团队成员与邀请码</h2>
+  <section id="adminBox" class="card" hidden>
+    <div class="card-head">
+      <h2>团队成员与邀请码</h2>
+      <button type="button" class="ghost sm" id="adminClose">收起</button>
+    </div>
     <div class="row">
       <select id="invUses" style="width:auto">
         <option value="1">可用 1 次</option>
@@ -132,20 +381,23 @@
         <option value="20">可用 20 次</option>
       </select>
       <select id="invHours" style="width:auto">
-        <option value="24">24 小时</option>
-        <option value="168" selected>7 天</option>
-        <option value="720">30 天</option>
+        <option value="24">24 小时有效</option>
+        <option value="168" selected>7 天有效</option>
+        <option value="720">30 天有效</option>
       </select>
-      <input type="text" id="invNote" placeholder="备注（如：新协作成员）" style="flex:1;min-width:140px">
-      <button type="button" class="primary" id="invMakeBtn">生成邀请码</button>
+      <input type="text" id="invNote" placeholder="备注（如：协作成员名）" style="flex:1;min-width:140px">
+      <button type="button" class="primary" id="invMakeBtn">生成并复制邀请码</button>
     </div>
-    <div class="muted" id="invMsg" style="margin-top:6px"></div>
+    <div class="muted" id="invMsg" style="margin-top:8px"></div>
     <div class="mini-list" id="invList"></div>
-    <div class="muted" id="userList" style="margin-top:8px"></div>
+    <div class="muted" id="userList" style="margin-top:10px"></div>
   </section>
 
-  <section id="pwBox" hidden>
-    <h2>修改登录密码</h2>
+  <section id="pwBox" class="card" hidden>
+    <div class="card-head">
+      <h2>修改登录密码</h2>
+      <button type="button" class="ghost sm" id="pwClose">收起</button>
+    </div>
     <div class="row">
       <input type="password" id="oldPw" autocomplete="current-password" placeholder="当前密码" style="flex:1;min-width:140px">
       <input type="password" id="newPw" autocomplete="new-password" placeholder="新密码（至少 8 位）" style="flex:1;min-width:140px">
@@ -154,52 +406,119 @@
     </div>
   </section>
 
-  <section>
-    <h2>1. 上传音频</h2>
-    <div class="drop" id="drop">拖入音视频文件，或 <input type="file" id="file" accept="audio/*,video/*"><div class="muted" id="fileInfo"></div></div>
-    <label class="inline"><input type="checkbox" id="extractAudio" checked> 视频或大于 30MB 文件在浏览器端提取 16kHz 单声道 WAV 再上传（省流提速，自动保留原视频画布分辨率）</label>
-    <div class="muted" id="upState"></div>
-  </section>
+  <section class="card">
+    <div class="card-head">
+      <h2>新建字幕任务</h2>
+      <span class="muted">默认参数即生产基线配置</span>
+    </div>
 
-  <section>
-    <h2>2. 配置</h2>
-    <div class="muted">每一项默认就是当前服务器配置；不改动即与命令行跑法一致。</div>
-    <label for="enr">说话人声纹</label><select id="enr"></select>
-    <div class="muted" id="enrInfo"></div>
-    <label for="glo">翻译对照表</label><select id="glo"></select>
-    <label for="pv">提示词版本</label><select id="pv"></select>
-    <label for="ctx">节目上下文</label><select id="ctx"></select>
-    <label for="cp">追加提示词（可选，<span id="cpMax"></span> 字以内）</label><textarea id="cp"></textarea>
-    <details style="margin-top:8px"><summary class="muted">上传或生成新的声纹 / 翻译对照表</summary>
-      <div class="row" style="margin-top:6px">上传现有声纹 json：<input type="file" id="libEnr" accept=".json"><button id="libEnrBtn">上传</button></div>
-      <div class="row" style="margin-top:6px">上传对照表 csv（UTF-8，列 group,source,target,note）：<input type="file" id="libGlo" accept=".csv"><button id="libGloBtn">上传</button></div>
-      <div class="muted">声纹须与当前部署的模型、权重文件一致，上传时会校验。</div>
-      <div class="subpanel">
-        <b>从干声片段自动生成声纹 JSON</b>
-        <div class="muted">每位说话人上传 1～3 段 15～30 秒清晰人声（音频或视频片段），服务端将自动提取与当前权重完全一致的声纹向量并入库。</div>
-        <div class="row" style="margin-top:6px">
-          <input type="text" id="newEnrName" placeholder="声纹文件名，例如 guest-ep55.json" style="width:260px">
-          <button id="addSpkBtn">+ 添加说话人</button>
-          <button class="primary" id="buildEnrBtn">提取声纹并入库</button>
-          <span class="muted" id="buildEnrState"></span>
+    <input type="file" id="file" accept="audio/*,video/*" hidden>
+    <div id="drop" class="drop">
+      <div id="dropEmpty">
+        <div class="drop-icon">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
         </div>
-        <div id="spkRows"></div>
+        <div class="drop-title">点击选择音视频文件，或拖入此处</div>
+        <div class="drop-sub">支持 WAV · FLAC · MP3 · M4A · MP4 · MKV · WEBM（单文件上限 600 MB）</div>
+      </div>
+      <div id="dropActive" class="up-card" hidden>
+        <div class="row between">
+          <div class="row">
+            <strong id="fileInfo" style="font-size:13.5px"></strong>
+          </div>
+          <button type="button" class="subtle sm" id="rechooseBtn">更换文件</button>
+        </div>
+        <div id="upBar" class="progress-track" hidden><div id="upBarFill" class="progress-fill"></div></div>
+        <div class="muted" id="upState" style="text-align:left;margin-top:6px"></div>
+      </div>
+    </div>
+
+    <label class="inline">
+      <input type="checkbox" id="extractAudio" checked>
+      视频或大于 30 MB 源文件在浏览器端预抽 16kHz 单声道 WAV（省流提速，自动保留原视频画幅）
+    </label>
+
+    <div class="grid-2" style="margin-top:14px">
+      <div>
+        <label class="field" for="enr">说话人声纹</label>
+        <select id="enr"></select>
+        <div class="muted" id="enrInfo" style="margin-top:4px"></div>
+      </div>
+      <div>
+        <label class="field" for="glo">翻译对照表</label>
+        <select id="glo"></select>
+      </div>
+      <div>
+        <label class="field" for="pv">提示词版本</label>
+        <select id="pv"></select>
+      </div>
+      <div>
+        <label class="field" for="ctx">节目上下文</label>
+        <select id="ctx"></select>
+      </div>
+    </div>
+
+    <details class="adv">
+      <summary>高级选项与资源库（追加提示词 · 上传词表 · 干声提取声纹）</summary>
+      <div class="adv-body">
+        <div>
+          <div class="row between" style="margin-bottom:5px">
+            <label class="field" for="cp" style="margin:0">追加提示词（可选）</label>
+            <span class="muted mono"><span id="cpCur">0</span> / <span id="cpMax">2000</span></span>
+          </div>
+          <textarea id="cp" placeholder="补充本期特别说明、嘉宾昵称或风格要求..."></textarea>
+        </div>
+
+        <div class="inset-box">
+          <div class="row between">
+            <div>
+              <strong style="font-size:13px">上传声纹库 / 翻译对照表</strong>
+              <div class="muted">声纹 JSON 须与当前权重匹配；对照表为 UTF-8 CSV（列 <code class="mono">group,source,target,note</code>）。</div>
+            </div>
+            <div class="row">
+              <input type="file" id="libEnr" accept=".json" hidden>
+              <button type="button" class="subtle sm" id="libEnrBtn">上传声纹 .json</button>
+              <input type="file" id="libGlo" accept=".csv" hidden>
+              <button type="button" class="subtle sm" id="libGloBtn">上传词表 .csv</button>
+            </div>
+          </div>
+          <div class="muted" id="libMsg" style="margin-top:6px"></div>
+        </div>
+
+        <div class="inset-box">
+          <div class="row between">
+            <div>
+              <strong style="font-size:13px">从干声片段自动生成声纹 JSON</strong>
+              <div class="muted">每位说话人选 1～3 段 15～30 秒清晰人声，服务端按当前权重自动计算并校验入库。</div>
+            </div>
+          </div>
+          <div class="row" style="margin-top:10px">
+            <input type="text" id="newEnrName" placeholder="保存文件名，例如 guest-ep55.json" style="width:240px">
+            <button type="button" class="subtle" id="addSpkBtn">+ 添加说话人</button>
+            <button type="button" class="primary" id="buildEnrBtn">提取声纹并入库</button>
+            <span class="muted" id="buildEnrState"></span>
+          </div>
+          <div id="spkRows"></div>
+        </div>
       </div>
     </details>
+
+    <div class="composer-foot">
+      <div id="err" style="flex:1"></div>
+      <button type="button" class="primary" id="run" disabled style="min-height:38px;padding:7px 20px">开始运行任务</button>
+    </div>
   </section>
 
-  <section>
-    <h2>3. 运行</h2>
-    <button class="primary" id="run" disabled>开始运行</button>
-    <span id="err"></span>
-  </section>
-
-  <section>
-    <h2>任务</h2>
-    <div id="jobs" class="muted">加载中...</div>
-  </section>
+  <div class="section-bar">
+    <div class="row">
+      <h2>任务记录</h2>
+      <span class="pill mono" id="jobCount">0</span>
+    </div>
+  </div>
+  <div id="jobs"><div class="empty-state">加载中...</div></div>
 </div>
 
+</div>
 <script src="/koeaxis-progress.js"></script>
 <script>
 const $ = (id) => document.getElementById(id);
@@ -245,7 +564,7 @@ async function refreshAuthHint() {
     const s = await json("/auth/status", { skipAuthReset: true });
     $("regHint").textContent = s.initialized
       ? "请输入管理员提供的邀请码创建团队账号。"
-      : "首次初始化：在邀请码栏填写服务器 webui.token 即可注册为管理员。";
+      : "首次初始化：在邀请码栏填写服务器 webui.token 即可注册为首个管理员。";
     if (!s.initialized) setAuthTab("register");
   } catch (_) {}
 }
@@ -318,11 +637,13 @@ $("adminBtn").onclick = () => {
   $("adminBox").hidden = !$("adminBox").hidden;
   if (!$("adminBox").hidden) { $("pwBox").hidden = true; loadAdminPanel(); }
 };
+$("adminClose").onclick = () => { $("adminBox").hidden = true; };
 $("pwBtn").onclick = () => {
   $("pwBox").hidden = !$("pwBox").hidden;
   if (!$("pwBox").hidden) $("adminBox").hidden = true;
   $("pwMsg").textContent = "";
 };
+$("pwClose").onclick = () => { $("pwBox").hidden = true; };
 $("pwSaveBtn").onclick = async () => {
   $("pwMsg").textContent = "";
   try {
@@ -350,10 +671,10 @@ async function loadAdminPanel() {
         const st = inv.active ? `剩余约 ${leftH} 小时` : "已失效";
         const note = inv.note ? ` · ${esc(inv.note)}` : "";
         return `<div class="mini-item">
-          <div><code class="inv">${esc(inv.code)}</code> <span class="muted">· ${inv.used_count}/${inv.max_uses} 次 · ${st}${note}</span></div>
+          <div><code class="mono" style="font-weight:600">${esc(inv.code)}</code> <span class="muted">· ${inv.used_count}/${inv.max_uses} 次 · ${st}${note}</span></div>
           <div class="row">
-            ${inv.active ? `<button type="button" data-cp="${esc(inv.code)}">复制</button>` : ""}
-            <button type="button" class="ghost" data-del="${esc(inv.code)}">作废</button>
+            ${inv.active ? `<button type="button" class="subtle sm" data-cp="${esc(inv.code)}">复制</button>` : ""}
+            <button type="button" class="ghost danger-ghost sm" data-del="${esc(inv.code)}">作废</button>
           </div>
         </div>`;
       }).join("");
@@ -401,9 +722,10 @@ async function loadOptions(selectEnr) {
 }
 function showEnr() {
   const o = OPTS.enrollments.find((x) => x.name === $("enr").value);
-  $("enrInfo").textContent = o ? `成员：${o.members.join("、")}；模型 ${o.model}；hop ${o.hop}` : "";
+  $("enrInfo").textContent = o ? `成员：${o.members.join("、")} · ${o.model} · hop ${o.hop}` : "";
 }
 $("enr").onchange = showEnr;
+$("cp").oninput = () => { $("cpCur").textContent = String($("cp").value.length); };
 
 function encodeMonoWav(floatSamples, sampleRate) {
   const len = floatSamples.length;
@@ -476,11 +798,26 @@ function putFile(kind, file, name, extraQuery = "", onProgress = null) {
   });
 }
 
+function resetDropZone() {
+  UPLOAD = null;
+  $("dropEmpty").hidden = false;
+  $("dropActive").hidden = true;
+  $("upBar").hidden = true;
+  $("upBarFill").style.width = "0%";
+  $("upState").textContent = "";
+  refreshRun();
+}
+
 async function chooseMedia(file) {
   if (!file) return;
   UPLOAD = null; refreshRun();
   const origMb = (file.size / 1048576).toFixed(1);
-  $("fileInfo").textContent = `${file.name}  (${origMb} MB)`;
+  $("dropEmpty").hidden = true;
+  $("dropActive").hidden = false;
+  $("fileInfo").textContent = `${file.name} (${origMb} MB)`;
+  $("upBar").hidden = true;
+  $("upBarFill").style.width = "0%";
+
   const ext = (file.name.match(/\.[^.]+$/) || [""])[0].toLowerCase();
   const isVideo = (file.type || "").startsWith("video/") || VIDEO_EXT.has(ext);
   let videoMeta = null;
@@ -498,45 +835,71 @@ async function chooseMedia(file) {
       if (wavBlob.size < file.size) {
         payload = wavBlob;
         uploadName = file.name.replace(/\.[^.]+$/, "") + ".wav";
-        notePrefix = `本地抽轨完成（${origMb} MB -> ${(wavBlob.size / 1048576).toFixed(1)} MB），`;
+        notePrefix = `已抽轨（${origMb} MB → ${(wavBlob.size / 1048576).toFixed(1)} MB）· `;
       }
     } catch (_) {
-      notePrefix = "浏览器不支持直接解码该封装格式，已回退原文件上传：";
+      notePrefix = "当前封装回退原文件上传 · ";
     }
   }
   const extraQs = videoMeta ? `&video_w=${videoMeta.w}&video_h=${videoMeta.h}` : "";
+  $("upBar").hidden = false;
   try {
     const res = await putFile("media", payload, uploadName, extraQs, (loaded, total) => {
       const pct = Math.min(100, Math.round((loaded / total) * 100));
+      $("upBarFill").style.width = pct + "%";
       $("upState").textContent = `${notePrefix}上传中 ${pct}% (${(loaded / 1048576).toFixed(1)} / ${(total / 1048576).toFixed(1)} MB)`;
     });
     UPLOAD = { ...res, name: file.name };
-    const dimTag = videoMeta ? `（已记录原画幅 ${videoMeta.w}x${videoMeta.h}）` : "";
-    $("upState").textContent = `${notePrefix}上传完成${dimTag}`;
+    $("upBarFill").style.width = "100%";
+    const dimTag = videoMeta ? ` · 画幅 ${videoMeta.w}×${videoMeta.h}` : "";
+    $("upState").textContent = `${notePrefix}就绪，可以开始运行${dimTag}`;
   } catch (e) {
     $("upState").textContent = "上传失败：" + e.message;
   }
   refreshRun();
 }
 
-$("file").onchange = (e) => chooseMedia(e.target.files[0]);
 const drop = $("drop");
+drop.onclick = (e) => { if (!e.target.closest("button")) $("file").click(); };
+$("rechooseBtn").onclick = (e) => { e.stopPropagation(); $("file").value = ""; $("file").click(); };
+$("file").onchange = (e) => chooseMedia(e.target.files[0]);
 drop.ondragover = (e) => { e.preventDefault(); drop.classList.add("over"); };
 drop.ondragleave = () => drop.classList.remove("over");
 drop.ondrop = (e) => { e.preventDefault(); drop.classList.remove("over"); chooseMedia(e.dataTransfer.files[0]); };
-for (const [kind, inp, btn] of [["enrollment", "libEnr", "libEnrBtn"], ["glossary", "libGlo", "libGloBtn"]]) {
-  $(btn).onclick = async () => {
-    const f = $(inp).files[0]; if (!f) return;
-    try { await putFile(kind, f); await loadOptions(); $("err").textContent = ""; }
-    catch (e) { $("err").textContent = "上传失败：" + e.message; }
+
+for (const [kind, inpId, btnId] of [["enrollment", "libEnr", "libEnrBtn"], ["glossary", "libGlo", "libGloBtn"]]) {
+  $(btnId).onclick = () => $(inpId).click();
+  $(inpId).onchange = async (e) => {
+    const f = e.target.files[0]; if (!f) return;
+    $("libMsg").textContent = `正在校验并上传 ${f.name}...`;
+    try {
+      const res = await putFile(kind, f);
+      await loadOptions(kind === "enrollment" ? res.name : undefined);
+      $("libMsg").textContent = `已入库：${res.name}`;
+      $("err").textContent = "";
+    } catch (err) {
+      $("libMsg").textContent = "上传失败：" + err.message;
+    } finally {
+      e.target.value = "";
+    }
   };
 }
 
 function addSpeakerRow(defaultName = "") {
   const row = document.createElement("div");
   row.className = "enroll-row";
-  row.innerHTML = `<input type="text" placeholder="说话人姓名" value="${esc(defaultName)}"><input type="file" accept="audio/*,video/*" multiple><button type="button">移除</button>`;
-  row.querySelector("button").onclick = () => row.remove();
+  row.innerHTML = `<input type="text" placeholder="说话人姓名" value="${esc(defaultName)}">
+    <input type="file" accept="audio/*,video/*" multiple hidden>
+    <button type="button" class="subtle sm" data-pick>选择干声片段</button>
+    <span class="muted" data-cnt>未选择</span>
+    <button type="button" class="ghost sm" data-rm>移除</button>`;
+  const fInp = row.querySelector('input[type="file"]');
+  row.querySelector("[data-pick]").onclick = () => fInp.click();
+  fInp.onchange = () => {
+    const n = fInp.files.length;
+    row.querySelector("[data-cnt]").textContent = n ? `已选 ${n} 段` : "未选择";
+  };
+  row.querySelector("[data-rm]").onclick = () => row.remove();
   $("spkRows").appendChild(row);
 }
 $("addSpkBtn").onclick = () => addSpeakerRow();
@@ -587,12 +950,17 @@ $("buildEnrBtn").onclick = async () => {
 function refreshRun() { $("run").disabled = !UPLOAD; }
 $("run").onclick = async () => {
   $("err").textContent = "";
+  $("run").disabled = true;
   try {
     await json("/jobs", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({
       media_upload: UPLOAD.upload_id, media_name: UPLOAD.name, confirm_cost: true, enrollment: $("enr").value, glossary: $("glo").value,
       prompt_version: $("pv").value, content_context: $("ctx").value, custom_prompt: $("cp").value }) });
-    UPLOAD = null; $("fileInfo").textContent = ""; $("upState").textContent = ""; refreshRun(); refreshJobs();
-  } catch (e) { $("err").textContent = "提交失败：" + e.message; }
+    resetDropZone();
+    refreshJobs();
+  } catch (e) {
+    $("err").textContent = "提交失败：" + e.message;
+    refreshRun();
+  }
 };
 
 let SHARED_AUDIO = null, SHARED_AUDIO_URL = "";
@@ -625,25 +993,25 @@ async function openReviewPanel(jobId, container) {
   container.innerHTML = '<div class="muted">加载审校数据...</div>';
   let data;
   try { data = await json(`/jobs/${jobId}/review`); }
-  catch (e) { container.innerHTML = `<div class="failed">加载失败：${esc(e.message)}</div>`; return; }
+  catch (e) { container.innerHTML = `<div class="banner err">加载失败：${esc(e.message)}</div>`; return; }
 
   const dirtyEdits = new Map();
   let filterMode = (data.summary.ai_modified + data.summary.flagged > 0) ? "issues" : "all";
   let keyword = "";
 
   container.innerHTML = `
-    <div class="row" style="justify-content:space-between">
+    <div class="row between">
       <div class="row">
-        <span class="tag">共 ${data.summary.total} 条</span>
-        <span class="tag badge-ai">AI音频修正 ${data.summary.ai_modified}</span>
-        <span class="tag badge-flag">待关注 ${data.summary.flagged}</span>
-        <span class="tag badge-edit">人工已改 <span class="u-cnt">${data.summary.user_edited}</span></span>
+        <span class="pill">共 ${data.summary.total} 条</span>
+        <span class="pill ai">AI修正 ${data.summary.ai_modified}</span>
+        <span class="pill warn">待关注 ${data.summary.flagged}</span>
+        <span class="pill ok">手改 <span class="u-cnt">${data.summary.user_edited}</span></span>
       </div>
       <div class="row">
-        <button type="button" data-f="issues">${filterMode === "issues" ? "● " : ""}只看AI改动与存疑</button>
-        <button type="button" data-f="all">${filterMode === "all" ? "● " : ""}全部字幕</button>
-        <input type="text" data-q placeholder="搜索日/中文本" style="width:160px">
-        <button type="button" class="primary" data-save disabled>保存并重导出 (0)</button>
+        <button type="button" class="sm ${filterMode === "issues" ? "accent-soft" : "subtle"}" data-f="issues">改动与存疑</button>
+        <button type="button" class="sm ${filterMode === "all" ? "accent-soft" : "subtle"}" data-f="all">全部字幕</button>
+        <input type="text" data-q placeholder="搜索日/中文本" style="width:155px;min-height:28px;padding:3px 8px;font-size:12.5px">
+        <button type="button" class="primary sm" data-save disabled>保存并重导出 (0)</button>
       </div>
     </div>
     <div class="cue-list"></div>`;
@@ -664,7 +1032,7 @@ async function openReviewPanel(jobId, container) {
       return true;
     });
     if (!matched.length) {
-      listEl.innerHTML = '<div class="muted" style="padding:12px">当前筛选下没有需要显示的字幕条目，可切换“全部字幕”查看。</div>';
+      listEl.innerHTML = '<div class="muted" style="padding:16px 8px;text-align:center">当前筛选下没有需要显示的字幕条目，可切换「全部字幕」查看。</div>';
       return;
     }
     const spkOptions = ["", ...new Set([...(data.speakers || []), ...matched.map((c) => c.speaker).filter(Boolean)])];
@@ -677,28 +1045,28 @@ async function openReviewPanel(jobId, container) {
       const row = document.createElement("div");
       row.className = "cue-item" + (dirtyEdits.has(c.id) ? " dirty" : "");
       const badges = [
-        c.ai_modified ? `<span class="tag badge-ai">AI改: ${esc(c.ai_reason || "音频复核")}</span>` : "",
-        c.flagged ? `<span class="tag badge-flag">注意: ${esc(c.flag_reason)}</span>` : "",
-        c.user_edited ? `<span class="tag badge-edit">已手改</span>` : "",
+        c.ai_modified ? `<span class="pill ai">AI改: ${esc(c.ai_reason || "音频复核")}</span>` : "",
+        c.flagged ? `<span class="pill warn">注意: ${esc(c.flag_reason)}</span>` : "",
+        c.user_edited ? `<span class="pill ok">已手改</span>` : "",
       ].filter(Boolean).join("");
       const hasSug = (c.suggested_original || c.suggested_translation) && !c.ai_modified;
       row.innerHTML = `
         <div class="cue-meta">
-          <b>#${esc(c.id)}</b>
-          <span class="muted">${fmtTime(c.start_ms)} - ${fmtTime(c.end_ms)}</span>
-          <select style="width:auto;padding:2px 6px">${spkOptions.map((s) => `<option value="${esc(s)}"${s === cur.speaker ? " selected" : ""}>${esc(s || "未指定说话人")}</option>`).join("")}</select>
-          ${data.audio_available ? '<button type="button" data-play>▶ 试听</button>' : ""}
-          ${hasSug ? '<button type="button" data-adopt>采纳守卫/建议</button>' : ""}
+          <b class="mono">#${esc(c.id)}</b>
+          <span class="muted mono">${fmtTime(c.start_ms)}–${fmtTime(c.end_ms)}</span>
+          <select style="width:auto;min-height:26px;padding:2px 24px 2px 7px;font-size:12px">${spkOptions.map((s) => `<option value="${esc(s)}"${s === cur.speaker ? " selected" : ""}>${esc(s || "未指定说话人")}</option>`).join("")}</select>
+          ${data.audio_available ? '<button type="button" class="subtle sm" data-play>▶ 试听</button>' : ""}
+          ${hasSug ? '<button type="button" class="accent-soft sm" data-adopt>采纳建议</button>' : ""}
           ${badges}
         </div>
         <div class="cue-inputs">
           <div>
             <input type="text" data-field="original_subtitle" value="${esc(cur.original_subtitle)}" placeholder="日文原文">
-            ${c.before_original && c.before_original !== cur.original_subtitle ? `<div class="diff-before">改前原文：${esc(c.before_original)}</div>` : ""}
+            ${c.before_original && c.before_original !== cur.original_subtitle ? `<div class="diff-before">改前：${esc(c.before_original)}</div>` : ""}
           </div>
           <div>
             <input type="text" data-field="translated_subtitle" value="${esc(cur.translated_subtitle)}" placeholder="中文译文">
-            ${c.before_translation && c.before_translation !== cur.translated_subtitle ? `<div class="diff-before">改前译文：${esc(c.before_translation)}</div>` : ""}
+            ${c.before_translation && c.before_translation !== cur.translated_subtitle ? `<div class="diff-before">改前：${esc(c.before_translation)}</div>` : ""}
           </div>
         </div>`;
 
@@ -736,7 +1104,7 @@ async function openReviewPanel(jobId, container) {
     btn.onclick = () => {
       filterMode = btn.dataset.f;
       container.querySelectorAll("[data-f]").forEach((b) => {
-        b.textContent = (b.dataset.f === filterMode ? "● " : "") + (b.dataset.f === "issues" ? "只看AI改动与存疑" : "全部字幕");
+        b.className = "sm " + (b.dataset.f === filterMode ? "accent-soft" : "subtle");
       });
       renderCues();
     };
@@ -788,46 +1156,69 @@ async function act(id, what) {
 async function refreshJobs() {
   let list;
   try { list = (await json("/jobs")).jobs; } catch (e) { return; }
+  $("jobCount").textContent = String(list.length);
   const box = $("jobs");
-  if (!list.length) { box.textContent = "暂无任务"; cards.clear(); return; }
-  if (box.classList.contains("muted")) { box.classList.remove("muted"); box.innerHTML = ""; }
+  if (!list.length) { box.innerHTML = '<div class="empty-state">暂无任务，上传音视频即可开始。</div>'; cards.clear(); return; }
+  if (box.querySelector(".empty-state")) box.innerHTML = "";
   const ids = new Set(list.map((j) => j.id));
   for (const [id, el] of cards) if (!ids.has(id)) { el.remove(); cards.delete(id); }
   for (const j of list) {
     let el = cards.get(j.id);
-    if (!el) { el = document.createElement("div"); el.className = "job"; cards.set(j.id, el); box.appendChild(el); el.dataset.state = ""; }
+    if (!el) { el = document.createElement("article"); el.className = "job-card"; cards.set(j.id, el); box.appendChild(el); el.dataset.state = ""; }
     const qSig = JSON.stringify([j.quality, j.created_by, j.edited_by, j.error]);
     if (el.dataset.state !== j.state || el.dataset.qsig !== qSig) {
       el.dataset.state = j.state;
       el.dataset.qsig = qSig;
-      const q = j.quality ? `质量：${esc(j.quality.status ?? JSON.stringify(j.quality))}${j.quality.manual_edits ? `（手改 ${j.quality.manual_edits} 条）` : ""}` : "";
+      const qStatus = j.quality?.status ? String(j.quality.status) : "";
+      const qPill = j.quality
+        ? `<span class="pill ${qStatus === "PASS" ? "ok" : qStatus === "FAIL" ? "failed" : "warn"}">质量 ${esc(qStatus || "已检")}${j.quality.manual_edits ? ` · 手改 ${j.quality.manual_edits}` : ""}</span>`
+        : "";
       const who = (j.created_by ? ` · @${esc(j.created_by)}` : "") + (j.edited_by ? ` · 审校 @${esc(j.edited_by)}` : "");
-      el.innerHTML = `<div class="row"><b>${esc(j.media_name)}</b><span class="tag ${j.state}">${STATE[j.state] || j.state}${j.queue_position ? " #" + j.queue_position : ""}</span>
-        <span class="muted">${new Date(j.created * 1000).toLocaleString()}${who}</span></div>
-        <div class="muted">${esc(optText(j.options))} ${q}${j.error ? " · 错误：" + esc(j.error) : ""}</div>
-        <div class="slot"></div><div class="note muted"></div>
-        <div class="row" style="margin-top:6px">
-          ${j.state === "completed" ? `<button data-a="srt">下载 SRT</button><button data-a="ass">下载 ASS</button><button data-a="review">审校与微调</button>` : ""}
-          ${["queued", "running"].includes(j.state) ? `<button data-a="cancel">取消</button>` : ""}
-          ${["failed", "cancelled"].includes(j.state) && j.audio_available ? `<button data-a="retry">重试</button>` : ""}
-          ${["completed", "failed", "cancelled"].includes(j.state) ? `<button data-a="delete">删除</button>` : ""}</div>
-        <div class="subpanel review-box" hidden></div>`;
+      el.innerHTML = `
+        <div class="job-top">
+          <div class="row" style="min-width:0">
+            <span class="job-title">${esc(j.media_name)}</span>
+            <span class="pill ${j.state}">${STATE[j.state] || j.state}${j.queue_position ? " #" + j.queue_position : ""}</span>
+            ${qPill}
+          </div>
+          <span class="muted">${new Date(j.created * 1000).toLocaleString()}${who}</span>
+        </div>
+        <div class="job-meta">${esc(optText(j.options))}${j.error ? ` · <span style="color:var(--bad)">错误：${esc(j.error)}</span>` : ""}</div>
+        <div class="job-slot"></div>
+        <div class="note muted" style="margin-top:6px"></div>
+        <div class="job-foot">
+          <div class="row">
+            ${j.state === "completed" ? `<button type="button" class="accent-soft sm" data-a="review">审校与微调</button><button type="button" class="subtle sm" data-a="srt">下载 SRT</button><button type="button" class="subtle sm" data-a="ass">下载 ASS</button>` : ""}
+            ${["failed", "cancelled"].includes(j.state) && j.audio_available ? `<button type="button" class="primary sm" data-a="retry">重试</button>` : ""}
+          </div>
+          <div class="row">
+            ${["queued", "running"].includes(j.state) ? `<button type="button" class="ghost danger-ghost sm" data-a="cancel">取消</button>` : ""}
+            ${["completed", "failed", "cancelled"].includes(j.state) ? `<button type="button" class="ghost danger-ghost sm" data-a="delete">删除</button>` : ""}
+          </div>
+        </div>
+        <div class="review-box" hidden></div>`;
       el.querySelectorAll("button").forEach((b) => {
         if (b.dataset.a === "srt" || b.dataset.a === "ass") b.onclick = () => dl(j.id, b.dataset.a, b.dataset.a);
         else if (b.dataset.a === "review") b.onclick = () => openReviewPanel(j.id, el.querySelector(".review-box"));
         else b.onclick = () => act(j.id, b.dataset.a);
       });
       if (["running", "completed", "failed", "cancelled"].includes(j.state)) {
-        const p = document.createElement("koeaxis-progress"); el.querySelector(".slot").appendChild(p);
+        const p = document.createElement("koeaxis-progress");
+        if (j.state !== "running") p.setAttribute("compact", "");
+        el.querySelector(".job-slot").appendChild(p);
       }
     }
     const p = el.querySelector("koeaxis-progress");
-    if (p && (j.state === "running" || !p._loaded)) {
-      try {
-        const s = await json(`/jobs/${j.id}/progress`);
-        p.snapshot = s; p._loaded = true;
-        el.querySelector(".note").textContent = s.cloud_upload ? "云端转写中（首次处理的音频需要上传，耗时不按阶段估算，可能持续数十分钟）" : "";
-      } catch (e) { /* keep last */ }
+    if (p) {
+      if (j.state === "running") p.removeAttribute("compact");
+      else p.setAttribute("compact", "");
+      if (j.state === "running" || !p._loaded) {
+        try {
+          const s = await json(`/jobs/${j.id}/progress`);
+          p.snapshot = s; p._loaded = true;
+          el.querySelector(".note").textContent = s.cloud_upload ? "云端转写中（首次处理的音频需要上传，耗时不按阶段估算，可能持续数十分钟）" : "";
+        } catch (e) { /* keep last */ }
+      }
     }
   }
 }
