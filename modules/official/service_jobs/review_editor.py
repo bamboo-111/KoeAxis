@@ -197,7 +197,7 @@ def build_review_payload(run_dir: Path, job_config_path: Path | None = None, upl
         if isinstance(quality, dict)
         else None,
         "audio_available": _clip_source_available(run_dir, upload_dir),
-        "speakers": enrolled_members,
+        "speakers": [*enrolled_members, *(["others"] if "others" not in enrolled_members else [])],
         "summary": {
             "total": len(cues),
             "ai_modified": ai_modified_count,
@@ -391,7 +391,7 @@ def apply_cue_edits_and_reexport(
         ass_text = build_speaker_ass(
             segments,
             labels,
-            members=enrollment.members,
+            members=getattr(assigner, "members", enrollment.members) if "assigner" in locals() else enrollment.members,
             ass_config=enrollment.ass,
             title=str((_read_json(paths.project_metadata, default={}) or {}).get("source_name") or work.name),
         )

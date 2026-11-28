@@ -117,7 +117,15 @@ def validate_prompt(version, context, custom):
         raise OptionError("custom_prompt_invalid")
 
 
-def job_environment(glossary_path, prompt_version, context, custom):
+def job_environment(
+    glossary_path,
+    prompt_version,
+    context,
+    custom,
+    *,
+    allow_others=None,
+    active_speakers=None,
+):
     """Extra environment for the stage workers; defaults reproduce the current behavior."""
     env = {
         "KOEAXIS_GLOSSARY": str(glossary_path) if glossary_path else "none",
@@ -126,6 +134,10 @@ def job_environment(glossary_path, prompt_version, context, custom):
     }
     if context:
         env["OPT54_CONTENT_CONTEXT"] = context
+    if allow_others is not None:
+        env["KOEAXIS_ALLOW_OTHERS"] = "1" if allow_others else "0"
+    if active_speakers:
+        env["KOEAXIS_ACTIVE_SPEAKERS"] = ",".join(str(x) for x in active_speakers)
     return env
 
 

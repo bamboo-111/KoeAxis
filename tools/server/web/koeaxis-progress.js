@@ -52,21 +52,23 @@
     .compact-meta { font-size: 12px; color: var(--_muted); font-variant-numeric: tabular-nums; }
     .row { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
     .title { font-weight: 600; font-size: 13px; }
+    .sub-tag { font-weight: 500; font-size: 12px; color: var(--_acc); margin-left: 6px; }
     .muted { color: var(--_muted); font-size: 12px; }
     .bar { height: 6px; border-radius: 99px; background: var(--_track); overflow: hidden; margin: 6px 0 10px; }
     .fill { height: 100%; border-radius: 99px; background: var(--_acc); transition: width .6s ease; }
     .fill.overrun { background: var(--_warn); }
     .fill.failed { background: var(--_bad); }
     .fill.done { background: var(--_ok); }
-    .big { font-size: 18px; font-weight: 600; font-variant-numeric: tabular-nums; }
+    .big { font-size: 18px; font-weight: 650; font-variant-numeric: tabular-nums; }
     .steps { display: grid; grid-template-columns: repeat(12, 1fr); gap: 4px; margin-top: 10px; }
     .step { height: 5px; border-radius: 99px; background: var(--_track); }
     .step.done { background: var(--_ok); }
+    .step.resumed { background: rgba(22, 163, 74, .55); }
     .step.running { background: var(--_acc); animation: pulse 1.6s ease-in-out infinite; }
     .step.failed { background: var(--_bad); }
     @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: .45; } }
     .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-top: 8px; }
-    .grid div { background: rgba(128, 128, 128, .05); padding: 6px 8px; border-radius: 6px; }
+    .grid div { background: rgba(128, 128, 128, .06); padding: 6px 9px; border-radius: 7px; }
     .grid div > span { display: block; }
     .num { font-variant-numeric: tabular-nums; font-weight: 600; font-size: 13px; margin-top: 1px; }
     .note { margin-top: 8px; font-size: 11px; color: var(--_muted); }`;
@@ -107,53 +109,79 @@
     _render() {
       const s = this._snap;
       if (!s) {
-        this.shadowRoot.innerHTML = `<style>${STYLE}</style><div class="compact-bar"><span class="muted">等待进度数据...</span></div>`;
+        this.shadowRoot.innerHTML = `<style>${STYLE}</style><div class="compact-bar"><span class="muted">正在等待流水线进度...</span></div>`;
+        return;
+      }
+      if (s.run_status === "queued") {
+        this._stopTick();
+        const qPos = s.queue_position ? `（前方队列第 ${s.queue_position} 位）` : "";
+        this.shadowRoot.innerHTML = `<style>${STYLE}</style><div class="compact-bar">
+          <div class="compact-left">
+            <div class="compact-steps">${Array(12).fill('<div class="step pending"></div>').join("")}</div>
+            <span class="compact-meta">已入队${esc(qPos)} · 正在拉起执行器...</span>
+          </div>
+          <span class="compact-meta">准备就绪</span>
+        </div>`;
         return;
       }
       const live = s.run_status === "running";
       if (!live) this._stopTick();
-      const drift = live ? (performance.now() - this._seen) / 1000 : 0;
-      const o = s.overall, c = s.current;
-      const elapsed = o.elapsed_s + drift;
-      const steps = s.stages.map((x) => `<div class="step ${x.state}" title="${esc(x.label)}: ${x.state}"></div>`).join("");
+      const drift = live ? Math.min(8, (performance.now() - this._seen) / 1000) : 0;
+      const o = s.overall || { elapsed_s: 0, percent: 0, remaining_s: null };
+      const c = s.current;
+      const elapsed = (o.elapsed_s || 0) + (live ? (performance.now() - this._seen) / 1000 : 0);
+      const steps = (s.stages || []).map((x) => {
+        const stClass = x.state === "done" && x.resumed ? "done resumed" : x.state;
+        const suffix = x.resumed ? " (断点复用)" : "";
+        return `<div class="step ${stClass}" title="${esc(x.label)}: ${x.state}${suffix}"></div>`;
+      }).join("");
       const est = s.estimate || {};
+      const stageLen = (s.stages || []).length || 12;
 
-      if (this.hasAttribute("compact") && !live) {
+      if (this.hasAttribute("compact") && (!live || s.run_status === "completed")) {
+        this._stopTick();
         const parts = [`耗时 ${fmt(elapsed)}`];
         if (est.duration_s != null) parts.push(`片长 ${fmt(est.duration_s)}`);
         if (est.device) parts.push(String(est.device).toUpperCase());
-        const doneCount = s.stages.filter((x) => x.state === "done").length;
+        const doneCount = (s.stages || []).filter((x) => x.state === "done").length;
         this.shadowRoot.innerHTML = `<style>${STYLE}</style><div class="compact-bar">
           <div class="compact-left">
             <div class="compact-steps">${steps}</div>
-            <span class="compact-meta">${doneCount}/${s.stages.length} 阶段</span>
+            <span class="compact-meta">${doneCount}/${stageLen} 阶段</span>
           </div>
           <span class="compact-meta">${esc(parts.join(" · "))}</span>
         </div>`;
         return;
       }
 
-      const stageElapsed = c ? c.elapsed_s + drift : 0;
-      const expired = c && stageElapsed >= c.expected_s;
-      const stagePct = c ? (expired ? 99 : Math.min(99, 100 * stageElapsed / Math.max(1, c.expected_s))) : 100;
-      const stageLeft = c && c.remaining_s != null && !expired ? Math.max(0, c.remaining_s - drift) : null;
-      const totalLeft = o.remaining_s == null || expired ? null : Math.max(0, o.remaining_s - drift);
+      const workDriven = est.progress_mode === "work_progress";
+      const stageElapsed = c ? (c.elapsed_s || 0) + (live ? (performance.now() - this._seen) / 1000 : 0) : 0;
+      const legacyExpired = !workDriven && c && c.overrun;
+      const stagePct = c ? (workDriven ? Math.min(99, c.percent || 0) : (legacyExpired ? 99 : Math.min(99, 100 * stageElapsed / Math.max(1, c.expected_s || 1)))) : 100;
+      const stageLeft = c && c.remaining_s != null ? Math.max(1, c.remaining_s - drift) : null;
+      const totalLeft = o.remaining_s == null ? null : Math.max(1, o.remaining_s - drift);
       const failed = s.run_status === "failed" || s.run_status === "cancelled", done = s.run_status === "completed";
-      const cls = failed ? "failed" : done ? "done" : expired ? "overrun" : "";
-      const overallPct = done ? 100 : Math.min(99.9, o.percent + (live && totalLeft != null && o.remaining_s ? 100 * drift / (o.elapsed_s + o.remaining_s) : 0));
+      const cls = failed ? "failed" : done ? "done" : legacyExpired ? "overrun" : "";
+      const overallPct = done ? 100 : Math.min(99.5, (o.percent || 0) + (live && totalLeft != null && o.remaining_s ? Math.min(0.6, 100 * drift / Math.max(5, o.elapsed_s + o.remaining_s)) : 0));
       const head = done ? "已完成" : s.run_status === "cancelled" ? "已取消" : failed ? "运行失败" : c ? `${esc(c.label)} · ${c.index}/${c.total}` : "准备中";
+      const subDetail = c && c.sub_progress && c.sub_progress.detail ? `<span class="sub-tag">${esc(c.sub_progress.detail)}</span>` : "";
+      const basisParts = [est.basis || "按当前任务实时进度测算"];
+      if (est.duration_s != null) basisParts.push(`片长 ${fmt(est.duration_s)}`);
+      if (est.device) basisParts.push(String(est.device).toUpperCase());
+      if (est.resumed_stages) basisParts.push(`已复用 ${est.resumed_stages} 个阶段`);
+
       this.shadowRoot.innerHTML = `<style>${STYLE}</style><div class="card">
-        <div class="row"><span class="title">${head}</span><span class="big">${overallPct.toFixed(1)}%</span></div>
+        <div class="row"><span class="title">${head}${subDetail}</span><span class="big">${overallPct.toFixed(1)}%</span></div>
         <div class="bar"><div class="fill ${cls}" style="width:${overallPct}%"></div></div>
         ${c ? `<div class="row"><span class="muted">当前阶段 ${c.index}/${c.total}</span><span class="num">${stagePct.toFixed(0)}%</span></div>
         <div class="bar"><div class="fill ${cls}" style="width:${stagePct}%"></div></div>` : ""}
         <div class="grid">
           <div><span class="muted">已运行</span><span class="num">${fmt(elapsed)}</span></div>
-          <div><span class="muted">本阶段剩余</span><span class="num">${c ? (stageLeft == null ? (expired ? "超出预期" : "未知") : "约 " + fmt(stageLeft)) : "--"}</span></div>
+          <div><span class="muted">本阶段预计剩余</span><span class="num">${c ? (stageLeft == null ? "测算中" : "约 " + fmt(stageLeft)) : "--"}</span></div>
           <div><span class="muted">预计总剩余</span><span class="num">${done ? "0s" : totalLeft == null ? "--" : "约 " + fmt(totalLeft)}</span></div>
         </div>
         <div class="steps">${steps}</div>
-        <div class="note">估算依据：${esc(est.basis || "默认")} · 片长 ${fmt(est.duration_s)} · ${esc((est.device || "未知").toUpperCase())}${est.history_runs ? ` · 样本 ${est.history_runs}` : ""}${this._offline ? " · 连接中断" : ""}</div>
+        <div class="note">${esc(basisParts.join(" · "))}${this._offline ? " · 连接中断" : ""}</div>
       </div>`;
     }
   }

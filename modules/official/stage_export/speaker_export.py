@@ -12,6 +12,11 @@ from typing import Any, Callable, Sequence
 
 import numpy as np
 
+from modules.official.common.speaker_assign import (
+    DEFAULT_OTHERS_THRESHOLD,
+    OTHERS_SPEAKER,
+    resolve_speaker_runtime_options,
+)
 from modules.official.common.text_utils import clean_subtitle_text
 
 LOGGER = logging.getLogger(__name__)
@@ -32,6 +37,7 @@ STYLE_FORMAT = (
     "MarginV, Encoding"
 )
 FALLBACK_STYLE = "{name},方正大黑_GBK,75,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,-1,0,0,0,100,100,0,0,1,5,1.2,2,10,10,10,1"
+OTHERS_STYLE = "others,方正准圆_GBK,68,&H00F2F4F8,&H000000FF,&H00181C24,&H64000000,0,0,0,0,100,100,0,0,1,3.2,1.0,2,20,20,18,1"
 EVENT_FORMAT = "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text"
 
 
@@ -285,15 +291,30 @@ class SpeakerAssigner:
         min_margin: float = DEFAULT_MIN_MARGIN,
         pad: float = 0.05,
         repeat_margin: float | None = None,
+        *,
+        allow_others: bool | None = None,
+        others_threshold: float | None = None,
+        active_speakers: Sequence[str] | None = None,
     ) -> "SpeakerAssigner":
         texts = [str(t.text) for t in tokens]
         times = [(int(t.start_time), int(t.end_time)) for t in tokens]
-        scores = np.zeros((len(texts), len(track.members)), np.float32)
+        indices, effective_members, enable_others, threshold = resolve_speaker_runtime_options(
+            track.members,
+            allow_others=allow_others,
+            others_threshold=others_threshold,
+            active_speakers=active_speakers,
+        )
+        raw_scores = np.zeros((len(texts), len(track.members)), np.float32)
         for i, (start, end) in enumerate(times):
-            scores[i] = track.span_scores(start / 1000, end / 1000, pad)
+            raw_scores[i] = track.span_scores(start / 1000, end / 1000, pad)
+        scores = raw_scores[:, indices] if indices else np.zeros((len(texts), 0), np.float32)
+        if enable_others and OTHERS_SPEAKER not in effective_members:
+            others_col = np.full((len(texts), 1), np.float32(threshold), dtype=np.float32)
+            scores = np.hstack([scores, others_col]) if scores.size or len(effective_members) else others_col
+            effective_members = [*effective_members, OTHERS_SPEAKER]
         if repeat_margin is None:
             repeat_margin = DEFAULT_REPEAT_MARGIN
-        return cls(list(track.members), texts, times, scores, min_margin, repeat_margin)
+        return cls(effective_members, texts, times, scores, min_margin, repeat_margin)
 
     def _tokens_by_cue(self, cue_texts: Sequence[str]) -> tuple[dict[int, list[int]], list[tuple[int, int] | None]]:
         where = map_tokens_to_cues(self.token_texts, cue_texts)
@@ -359,7 +380,12 @@ def member_styles(members: Sequence[str], configured: dict[str, str]) -> dict[st
     out = {}
     for index, member in enumerate(members, 1):
         line = configured.get(member)
-        out[member] = line if line else "Style: " + FALLBACK_STYLE.format(name=f"{index}.{member}")
+        if line:
+            out[member] = line
+        elif member == OTHERS_SPEAKER:
+            out[member] = "Style: " + OTHERS_STYLE
+        else:
+            out[member] = "Style: " + FALLBACK_STYLE.format(name=f"{index}.{member}")
     return out
 
 
@@ -387,15 +413,21 @@ def build_speaker_ass(
     title: str = "",
 ) -> str:
     config = ass_config or {}
-    styles = member_styles(members, dict(config.get("styles") or {}))
+    configured_styles = dict(config.get("styles") or {})
+    styles = member_styles(members, configured_styles)
+    others_style_line = configured_styles.get(OTHERS_SPEAKER) or ("Style: " + OTHERS_STYLE)
     info = {"WrapStyle": "0", "PlayResX": "640", "PlayResY": "480", "ScaledBorderAndShadow": "yes"}
     info.update({str(k): str(v) for k, v in (config.get("script_info") or {}).items()})
-    events, used_default = [], False
+    events, used_default, used_others = [], False, False
     for segment, label in zip(segments, labels, strict=True):
         speaker = getattr(label, "speaker", "") or ""
         if speaker in styles:
             style = _style_name(styles[speaker])
             name = "" if float(getattr(label, "margin", 0.0)) >= unsure_margin else SPEAKER_UNSURE
+        elif speaker == OTHERS_SPEAKER:
+            style = _style_name(others_style_line)
+            name = ""
+            used_others = True
         else:
             style, name, used_default = DEFAULT_STYLE_NAME, SPEAKER_UNSURE, True
         parts = (
@@ -408,6 +440,8 @@ def build_speaker_ass(
             f"0,0,0,,{_ass_text(text)}"
         )
     style_lines = [styles[m] for m in members]
+    if used_others and OTHERS_SPEAKER not in styles:
+        style_lines.append(others_style_line)
     if used_default:
         style_lines.append("Style: " + FALLBACK_STYLE.format(name=DEFAULT_STYLE_NAME))
     head = ["[Script Info]", f"Title: {title or 'KoeAxis'}", "ScriptType: v4.00+"]

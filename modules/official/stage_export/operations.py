@@ -30,6 +30,7 @@ from modules.official.quality.final_quality import (
 )
 from modules.official.stage_export.ass_quality import run_ass_quality
 from modules.official.stage_export.speaker_export import (
+    CueSpeaker,
     SpeakerAssigner,
     build_speaker_ass,
     load_cached_speaker_track,
@@ -242,9 +243,20 @@ def _write_speaker_ass(
         )
         assigner = SpeakerAssigner.from_track(track, tokens, min_margin=min_margin)
         segments = list(asr_data.segments)
+        labels = list(assigner.label_cues(segments))
+        norm_manifest = read_json(work_paths.normalized_manifest, default={})
+        if isinstance(norm_manifest, dict):
+            norm_keys = sorted(
+                (str(k) for k in norm_manifest if isinstance(norm_manifest.get(k), dict)),
+                key=lambda k: (0, int(k)) if k.isdigit() else (1, k),
+            )
+            for idx, key in enumerate(norm_keys[: len(labels)]):
+                explicit = str((norm_manifest.get(key) or {}).get("speaker") or "").strip()
+                if explicit:
+                    labels[idx] = CueSpeaker(speaker=explicit, margin=max(labels[idx].margin, 1.0))
         text = build_speaker_ass(
             segments,
-            assigner.label_cues(segments),
+            labels,
             members=assigner.members,
             ass_config=load_enrollment(speaker_enroll).ass,
             title=_load_project_metadata(work_paths).get("source_name", "") or work_paths.workdir.name,

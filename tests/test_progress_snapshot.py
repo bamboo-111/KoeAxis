@@ -141,6 +141,73 @@ class HistoryTest(unittest.TestCase):
             self.assertEqual(expected[0], expected[1])
 
 
+class TaskProgressSnapshotTest(unittest.TestCase):
+    def test_root_progress_ignores_substage_overwrite_and_uses_work_progress(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run = Path(tmp) / "WEBUI-short"
+            (run / "work/alignment").mkdir(parents=True)
+            (run / "stages/translate-a").mkdir(parents=True)
+            started = ps.parse_time("2026-11-29T01:00:00+00:00")
+            # Root progress is at stage 6 (translate running); work/progress.json was overwritten by translate stage!
+            (run / "progress.json").write_text(json.dumps({
+                "stage": "fixed-chain", "status": "running", "done": 6, "total": 12,
+                "updated_at": "2026-11-29T01:02:00+00:00",
+            }))
+            (run / "work/progress.json").write_text(json.dumps({
+                "stage": "translate", "status": "running", "done": 36, "total": 72,
+                "updated_at": "2026-11-29T01:02:20+00:00",
+            }))
+            now = started + 150  # 150s total elapsed, 30s into translate
+            snap = ps.build_task_progress_snapshot(run, started_at=started, now=now, duration=180.0)
+            self.assertEqual(snap["stage_done"], 6)
+            self.assertEqual(snap["current"]["name"], "translate")
+            self.assertFalse(snap["current"]["overrun"])
+            self.assertEqual(snap["current"]["percent"], 50.0)
+            self.assertEqual(snap["current"]["sub_progress"]["done"], 36)
+            self.assertEqual(snap["current"]["sub_progress"]["total"], 72)
+            # Translate took 30s for 36/72 -> ~30s remaining in stage!
+            self.assertAlmostEqual(snap["current"]["remaining_s"], 30, delta=3)
+            self.assertIsNotNone(snap["overall"]["remaining_s"])
+            self.assertGreater(snap["overall"]["remaining_s"], 25)
+            self.assertEqual(snap["estimate"]["progress_mode"], "work_progress")
+
+    def test_short_clip_align_slow_never_triggers_99_overrun_or_blank_eta(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run = Path(tmp) / "WEBUI-align"
+            (run / "work/alignment").mkdir(parents=True)
+            started = ps.parse_time("2026-11-29T01:48:29+00:00")
+            (run / "progress.json").write_text(json.dumps({
+                "stage": "fixed-chain", "status": "running", "done": 3, "total": 12,
+                "updated_at": "2026-11-29T01:49:10+00:00",
+            }))
+            (run / "work/alignment/progress.json").write_text(json.dumps({
+                "last_step": "initial-alignment",
+                "steps": [{"step": "initial-alignment", "done": 15, "total": 30}],
+            }))
+            # Even after 147s (way past 26-min linear-scaled 25s), work-progress keeps realistic ETA & percentage
+            snap = ps.build_task_progress_snapshot(run, started_at=started, now=started + 147, duration=180.0)
+            self.assertEqual(snap["current"]["name"], "align")
+            self.assertFalse(snap["current"]["overrun"])
+            self.assertLess(snap["current"]["percent"], 70.0)
+            self.assertIsNotNone(snap["current"]["remaining_s"])
+            self.assertIsNotNone(snap["overall"]["remaining_s"])
+
+    def test_resumed_stages_excluded_from_execution_pace(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run = Path(tmp) / "WEBUI-resume"
+            (run / "work").mkdir(parents=True)
+            started = ps.parse_time("2026-11-29T02:00:00+00:00")
+            stages_state = {f"stage.{s}": {"status": "completed", "resumed": True} for s in ps.STAGES[:7]}
+            (run / "fixed-chain-state.json").write_text(json.dumps({"attempts": [{"attempt": 2, "stages": stages_state}]}))
+            (run / "progress.json").write_text(json.dumps({
+                "stage": "fixed-chain", "status": "running", "done": 7, "total": 12,
+                "updated_at": "2026-11-29T02:00:07+00:00",
+            }))
+            snap = ps.build_task_progress_snapshot(run, started_at=started, now=started + 20, duration=180.0)
+            self.assertEqual(snap["estimate"]["resumed_stages"], 7)
+            self.assertEqual(snap["current"]["name"], "audio_review")
+            self.assertIsNotNone(snap["overall"]["remaining_s"])
+
 
 if __name__ == "__main__":
     unittest.main()

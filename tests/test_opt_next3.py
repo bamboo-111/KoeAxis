@@ -446,7 +446,7 @@ class WebUIReviewAndEnrollmentTests(unittest.TestCase):
         self.assertEqual(rev["summary"], {"total": 2, "ai_modified": 1, "flagged": 1, "user_edited": 0})
         self.assertTrue(rev["cues"][0]["ai_modified"])
         self.assertTrue(rev["cues"][1]["flagged"])
-        self.assertEqual(rev["speakers"], ["a", "b"])
+        self.assertEqual(rev["speakers"], ["a", "b", "others"])
 
         st_clip, wav_bytes = self.e.call("GET", f"/api/jobs/{jid}/clip?start_ms=100&end_ms=900")
         self.assertEqual(st_clip, 200)
@@ -456,11 +456,16 @@ class WebUIReviewAndEnrollmentTests(unittest.TestCase):
         st_edit, edit_res = self.e.jcall(
             "POST",
             f"/api/jobs/{jid}/cues",
-            {"edits": [{"id": "1", "original_subtitle": "こんばんは", "translated_subtitle": "晚上好", "speaker": "b"}]},
+            {
+                "edits": [
+                    {"id": "1", "original_subtitle": "こんばんは", "translated_subtitle": "晚上好", "speaker": "b"},
+                    {"id": "2", "speaker": "others"},
+                ]
+            },
         )
         self.assertEqual(st_edit, 200, edit_res)
-        self.assertEqual(edit_res["updated"], 1)
-        self.assertEqual(edit_res["quality"]["manual_edits"], 1)
+        self.assertEqual(edit_res["updated"], 2)
+        self.assertEqual(edit_res["quality"]["manual_edits"], 2)
 
         work = self.e.root / ("runs/experiments/WEBUI-" + jid) / "work"
         self.assertTrue((work / "normalized_segments.initial.json").is_file())
@@ -469,6 +474,8 @@ class WebUIReviewAndEnrollmentTests(unittest.TestCase):
         self.assertIn("晚上好", srt_text)
         self.assertIn("PlayResX: 1920", ass_text)
         self.assertIn("2.b", ass_text)
+        self.assertIn("Style: others,", ass_text)
+        self.assertIn(",others,,", ass_text)
 
     def test_enrollment_build_endpoint_and_webui_resume_args(self):
         # Create fake template weights file + two uploaded dry clips
@@ -540,6 +547,51 @@ class WebUIReviewAndEnrollmentTests(unittest.TestCase):
         seen = json.loads((run_path / "seen.json").read_text(encoding="utf-8"))
         self.assertIn("--resume-from", seen["args"])
         self.assertFalse((self.e.root / ("runs/experiments/WEBUI-" + rjob["id"] + ".prev")).exists())
+
+    def test_open_set_others_speaker_split_ass_and_review(self):
+        import numpy as np
+        from modules.official.common.asr_data import ASRDataSeg
+        from modules.official.common.speaker_assign import SpeakerAssigner, SpeakerTrack
+        from modules.official.stage_export.speaker_export import CueSpeaker, build_speaker_ass
+
+        # Simulate guest episode where only "理名" is active among 3 enrolled members, plus external MC ("others")
+        scores = np.zeros((400, 3), dtype=np.float32)
+        scores[:200, 0] = 0.44   # 理名 speaks in first 2s
+        scores[200:, 0] = 0.16   # External MC speaks in last 2s (low score across all enrolled)
+        scores[:, 1] = 0.14
+        scores[:, 2] = 0.15
+        track = SpeakerTrack(members=["理名", "夕莉", "朱李"], scores=scores, step=0.01)
+        tokens = [
+            ASRDataSeg("はい", 100, 900),
+            ASRDataSeg("わかりました", 1000, 1900),
+            ASRDataSeg("では次の", 2100, 2900),
+            ASRDataSeg("コーナーへ", 3000, 3900),
+        ]
+        cues = [ASRDataSeg("はいわかりましたでは次のコーナーへ", 100, 3900)]
+        assigner = SpeakerAssigner.from_track(
+            track,
+            tokens,
+            min_margin=0.05,
+            allow_others=True,
+            others_threshold=0.27,
+            active_speakers=["理名"],
+        )
+        self.assertEqual(assigner.members, ["理名", "others"])
+        split_cues, cuts = assigner.split_cues(cues, lambda t, s, e: ASRDataSeg(t, s, e))
+        self.assertEqual(cuts, 1)
+        self.assertEqual(len(split_cues), 2)
+        labels = assigner.label_cues(split_cues)
+        self.assertEqual([x.speaker for x in labels], ["理名", "others"])
+
+        ass = build_speaker_ass(
+            split_cues,
+            labels,
+            members=["理名"],
+            ass_config={"styles": {"理名": "Style: 1.理名,Arial,60,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,2,0,2,10,10,10,1"}},
+        )
+        self.assertIn("Style: others,", ass)
+        self.assertNotIn("说话人待确认", ass)
+        self.assertIn(",others,,", ass)
 
 
 if __name__ == "__main__":

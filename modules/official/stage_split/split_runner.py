@@ -12,7 +12,7 @@ from modules.official.common.align_validation import (
 )
 from modules.official.common.asr_data import ASRData, ASRDataSeg
 from modules.official.common.models import WorkPaths
-from modules.official.common.speaker_assign import SpeakerAssigner, load_cached_speaker_track
+from modules.official.common.speaker_assign import OTHERS_SPEAKER, SpeakerAssigner, load_cached_speaker_track
 from modules.official.common.storage import write_json_atomic
 from modules.official.stage_split import bridge_guards
 from modules.official.stage_split.repeat_chains import (
@@ -147,7 +147,8 @@ def run_split_stage(
         for index, label in enumerate(assigner.label_cues(result.segments), 1):
             item = payload.get(str(index))
             if isinstance(item, dict):
-                item["speaker"] = label.speaker if label.margin >= speaker_min_margin else ""
+                eff_margin = min(speaker_min_margin, 0.04) if label.speaker == OTHERS_SPEAKER else speaker_min_margin
+                item["speaker"] = label.speaker if label.margin >= eff_margin else ""
                 item["speaker_margin"] = round(min(label.margin, 1.0), 3)
     write_json_atomic(work_paths.split_manifest, payload)
     work_paths.split_srt.write_text(result.to_srt(), encoding="utf-8")

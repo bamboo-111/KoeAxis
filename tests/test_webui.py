@@ -200,8 +200,24 @@ class ServerTests(unittest.TestCase):
         seen = json.loads((self.e.root / "runs/experiments" / ("WEBUI-" + job["id"]) / "seen.json").read_text())
         self.assertTrue(seen["cfg"]["config"]["enrollment"].replace("\\", "/").endswith("library/enrollment/alt.json"))
         self.assertTrue(seen["env"]["KOEAXIS_GLOSSARY"].endswith("翻译对照.csv"))
-        self.assertEqual((seen["env"]["KOEAXIS_PROMPT_VERSION"], seen["env"]["OPT54_CONTENT_CONTEXT"], seen["env"]["KOEAXIS_CUSTOM_PROMPT"]),
-                         ("v2", "togeradi-v1", "Be brief."))
+        self.assertEqual(
+            (seen["env"]["KOEAXIS_PROMPT_VERSION"], seen["env"]["OPT54_CONTENT_CONTEXT"], seen["env"]["KOEAXIS_CUSTOM_PROMPT"]),
+            ("v2", "togeradi-v1", "Be brief."),
+        )
+
+    def test_allow_others_and_active_speakers_options(self):
+        up = self.e.upload_media()
+        self.assertEqual(self.e.call("POST", "/api/jobs", {"media_upload": up, "confirm_cost": True, "allow_others": "yes"})[0], 400)
+        self.assertEqual(self.e.call("POST", "/api/jobs", {"media_upload": up, "confirm_cost": True, "active_speakers": ["不存在"]})[0], 400)
+        _, job = self.e.jcall(
+            "POST",
+            "/api/jobs",
+            {"media_upload": up, "confirm_cost": True, "allow_others": True, "active_speakers": ["a"]},
+        )
+        self.e.wait(job["id"], ("completed", "failed"))
+        seen = json.loads((self.e.root / "runs/experiments" / ("WEBUI-" + job["id"]) / "seen.json").read_text())
+        self.assertEqual(seen["env"]["KOEAXIS_ALLOW_OTHERS"], "1")
+        self.assertEqual(seen["env"]["KOEAXIS_ACTIVE_SPEAKERS"], "a")
 
     def test_bad_uploads_and_requests(self):
         c = self.e.call

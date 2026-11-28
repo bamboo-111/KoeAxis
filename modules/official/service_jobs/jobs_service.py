@@ -246,6 +246,23 @@ class App:
         context = body.get("content_context", "")
         custom = body.get("custom_prompt", "")
         jc.validate_prompt(version, context, custom)
+
+        raw_allow_others = body.get("allow_others")
+        if raw_allow_others is not None and type(raw_allow_others) is not bool:
+            raise jc.OptionError("invalid_allow_others")
+        raw_active = body.get("active_speakers")
+        active_speakers = None
+        if raw_active is not None:
+            if not isinstance(raw_active, list) or any(not isinstance(x, str) or not x.strip() for x in raw_active):
+                raise jc.OptionError("invalid_active_speakers")
+            enroll_data = jc.load_json(enroll_path) if enroll_path is not None else self.default_enrollment()
+            known_members = set(enroll_data.get("members") or {})
+            cleaned = [x.strip() for x in raw_active if x.strip()]
+            if any(x not in known_members for x in cleaned):
+                raise jc.OptionError("unknown_active_speaker")
+            if cleaned and set(cleaned) != known_members:
+                active_speakers = cleaned
+
         job_id = time.strftime("%Y%m%d-%H%M%S-") + secrets.token_hex(3)
         cfg = jc.build_config(template, media, enroll_path)
         jc.check_against_template(template, cfg)
@@ -254,6 +271,17 @@ class App:
             encoding="utf-8",
             newline="\n",
         )
+        options_dict = {
+            "enrollment": enroll,
+            "glossary": glossary,
+            "prompt_version": version,
+            "content_context": context,
+            "custom_prompt": custom,
+        }
+        if raw_allow_others is not None:
+            options_dict["allow_others"] = raw_allow_others
+        if active_speakers:
+            options_dict["active_speakers"] = active_speakers
         job = {
             "id": job_id,
             "state": "queued",
@@ -262,14 +290,15 @@ class App:
             "finished": None,
             "media_upload": upload_id,
             "media_name": str(body.get("media_name", media.name))[:120],
-            "options": {
-                "enrollment": enroll,
-                "glossary": glossary,
-                "prompt_version": version,
-                "content_context": context,
-                "custom_prompt": custom,
-            },
-            "env": jc.job_environment(gpath, version, context, custom),
+            "options": options_dict,
+            "env": jc.job_environment(
+                gpath,
+                version,
+                context,
+                custom,
+                allow_others=raw_allow_others,
+                active_speakers=active_speakers,
+            ),
             "run_dir": "runs/experiments/WEBUI-" + job_id,
             "attempts": 0,
             "error": None,
@@ -524,20 +553,22 @@ class App:
         if job["state"] == "queued":
             return {"run_status": "queued", **self.view(job)}
         run = self.root / job["run_dir"]
-        try:
-            progress = json.loads((run / "work" / "progress.json").read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            progress = None
         marker = run / "launch-options.json"
-        started = marker.stat().st_mtime if marker.exists() else (job["started"] or time.time())
+        started = job.get("started") or (marker.stat().st_mtime if marker.exists() else time.time())
         state = job["state"] if job["state"] in FINISHED else None
         now = job["finished"] if job["state"] in FINISHED and job.get("finished") else time.time()
         config = ps.read_json(self.jobs_dir / (job["id"] + ".config.json"))
         duration, _ = ps.media_info(run, config)
         if duration is None:
             duration = self.media_duration(config)
-        expected, estimate = ps.historical_baseline(run, started, duration=duration, config=config)
-        snap = ps.build_snapshot(progress, expected, started, now, state, estimate)
+        snap = ps.build_task_progress_snapshot(
+            run,
+            started_at=started,
+            now=now,
+            run_state=state,
+            duration=duration,
+            config=config,
+        )
         cur = snap.get("current")
         snap["cloud_upload"] = bool(
             cur and cur["name"] == "transcribe" and job["state"] == "running" and cur["elapsed_s"] > 20

@@ -5,6 +5,7 @@ import difflib
 import hashlib
 import json
 import logging
+import os
 import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -19,7 +20,42 @@ CACHE_VERSION = 2
 
 DEFAULT_MIN_MARGIN = 0.1
 DEFAULT_REPEAT_MARGIN: float | None = 0.08
+DEFAULT_OTHERS_THRESHOLD = 0.27
+OTHERS_SPEAKER = "others"
+ALLOW_OTHERS_ENV = "KOEAXIS_ALLOW_OTHERS"
+ACTIVE_SPEAKERS_ENV = "KOEAXIS_ACTIVE_SPEAKERS"
 UNKNOWN = ""
+
+
+def resolve_speaker_runtime_options(
+    track_members: Sequence[str],
+    *,
+    allow_others: bool | None = None,
+    others_threshold: float | None = None,
+    active_speakers: Sequence[str] | None = None,
+) -> tuple[list[int], list[str], bool, float]:
+    """Resolve active enrolled member indices and open-set `others` configuration."""
+    if allow_others is None:
+        raw_allow = str(os.environ.get(ALLOW_OTHERS_ENV, "") or "").strip().lower()
+        allow = raw_allow in ("1", "true", "yes", "on")
+    else:
+        allow = bool(allow_others)
+    thresh = float(DEFAULT_OTHERS_THRESHOLD if others_threshold is None else others_threshold)
+    requested: list[str]
+    if active_speakers is not None:
+        requested = [str(x).strip() for x in active_speakers if str(x).strip()]
+    else:
+        raw_active = str(os.environ.get(ACTIVE_SPEAKERS_ENV, "") or "").strip()
+        requested = [x.strip() for x in raw_active.replace("，", ",").split(",") if x.strip()]
+    if requested:
+        allowed = set(requested)
+        indices = [i for i, m in enumerate(track_members) if m in allowed]
+        if not indices:
+            indices = list(range(len(track_members)))
+    else:
+        indices = list(range(len(track_members)))
+    members = [str(track_members[i]) for i in indices]
+    return indices, members, allow, thresh
 
 
 @dataclass
@@ -294,15 +330,30 @@ class SpeakerAssigner:
         min_margin: float = DEFAULT_MIN_MARGIN,
         pad: float = 0.05,
         repeat_margin: float | None = None,
+        *,
+        allow_others: bool | None = None,
+        others_threshold: float | None = None,
+        active_speakers: Sequence[str] | None = None,
     ) -> "SpeakerAssigner":
         texts = [str(t.text) for t in tokens]
         times = [(int(t.start_time), int(t.end_time)) for t in tokens]
-        scores = np.zeros((len(texts), len(track.members)), np.float32)
+        indices, effective_members, enable_others, threshold = resolve_speaker_runtime_options(
+            track.members,
+            allow_others=allow_others,
+            others_threshold=others_threshold,
+            active_speakers=active_speakers,
+        )
+        raw_scores = np.zeros((len(texts), len(track.members)), np.float32)
         for i, (start, end) in enumerate(times):
-            scores[i] = track.span_scores(start / 1000, end / 1000, pad)
+            raw_scores[i] = track.span_scores(start / 1000, end / 1000, pad)
+        scores = raw_scores[:, indices] if indices else np.zeros((len(texts), 0), np.float32)
+        if enable_others and OTHERS_SPEAKER not in effective_members:
+            others_col = np.full((len(texts), 1), np.float32(threshold), dtype=np.float32)
+            scores = np.hstack([scores, others_col]) if scores.size or len(effective_members) else others_col
+            effective_members = [*effective_members, OTHERS_SPEAKER]
         if repeat_margin is None:
             repeat_margin = DEFAULT_REPEAT_MARGIN
-        return cls(list(track.members), texts, times, scores, min_margin, repeat_margin)
+        return cls(effective_members, texts, times, scores, min_margin, repeat_margin)
 
     def _tokens_by_cue(self, cue_texts: Sequence[str]) -> tuple[dict[int, list[int]], list[tuple[int, int] | None]]:
         where = map_tokens_to_cues(self.token_texts, cue_texts)
