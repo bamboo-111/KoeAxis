@@ -5,28 +5,49 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>KoeAxis 字幕流水线</title>
 <style>
-  :root { color-scheme: light dark; --bd: #8884; --muted: #888; --ok: #2a8f4e; --bad: #c0392b; --acc: #2d6cdf; --warn: #d9822b; }
-  body { font: 15px/1.5 system-ui, "Microsoft YaHei", sans-serif; max-width: 960px; margin: 0 auto; padding: 16px; }
-  h1 { font-size: 20px; } h2 { font-size: 16px; margin: 0 0 8px; }
-  section { border: 1px solid var(--bd); border-radius: 8px; padding: 12px 14px; margin: 14px 0; }
-  label { display: block; margin: 8px 0 2px; font-weight: 600; }
-  label.inline { display: inline-flex; gap: 6px; align-items: center; font-weight: 400; margin: 6px 0 0; cursor: pointer; }
-  select, input[type=text], input[type=password], textarea { width: 100%; box-sizing: border-box; padding: 6px; font: inherit; }
-  textarea { min-height: 64px; }
-  button { font: inherit; padding: 5px 12px; cursor: pointer; }
-  button.primary { background: var(--acc); color: #fff; border: 0; border-radius: 6px; }
-  button:disabled { opacity: .5; cursor: default; }
+  :root {
+    color-scheme: light dark;
+    --bd: #8883;
+    --bg-sub: #8881;
+    --muted: #7a7f87;
+    --ok: #2a8f4e;
+    --bad: #c0392b;
+    --acc: #2d6cdf;
+    --warn: #d9822b;
+    --r: 8px;
+  }
+  * { box-sizing: border-box; }
+  body { font: 15px/1.55 system-ui, "Microsoft YaHei", sans-serif; max-width: 940px; margin: 0 auto; padding: 18px 16px 36px; }
+  h1 { font-size: 20px; margin: 0; letter-spacing: -0.01em; }
+  h2 { font-size: 15px; margin: 0 0 10px; font-weight: 600; }
+  section { border: 1px solid var(--bd); border-radius: var(--r); padding: 14px 16px; margin: 14px 0; }
+  label { display: block; margin: 10px 0 3px; font-size: 13px; font-weight: 600; }
+  label.inline { display: inline-flex; gap: 6px; align-items: center; font-weight: 400; font-size: 13px; margin: 8px 0 0; cursor: pointer; }
+  select, input[type=text], input[type=password], textarea {
+    width: 100%; padding: 7px 9px; font: inherit; border: 1px solid var(--bd); border-radius: 6px; background: transparent;
+  }
+  textarea { min-height: 64px; resize: vertical; }
+  button {
+    font: inherit; font-size: 13px; padding: 6px 12px; cursor: pointer;
+    border: 1px solid var(--bd); border-radius: 6px; background: transparent; color: inherit;
+  }
+  button:hover:not(:disabled) { background: var(--bg-sub); }
+  button.primary { background: var(--acc); color: #fff; border-color: var(--acc); font-weight: 500; }
+  button.primary:hover:not(:disabled) { opacity: .9; background: var(--acc); }
+  button.ghost { border-color: transparent; color: var(--muted); padding: 4px 8px; }
+  button.ghost:hover:not(:disabled) { color: inherit; background: var(--bg-sub); }
+  button:disabled { opacity: .48; cursor: default; }
   .muted { color: var(--muted); font-size: 13px; }
-  .drop { border: 2px dashed var(--bd); border-radius: 8px; padding: 20px; text-align: center; }
-  .drop.over { border-color: var(--acc); }
+  .drop { border: 1.5px dashed var(--bd); border-radius: var(--r); padding: 20px; text-align: center; transition: border-color .15s; }
+  .drop.over { border-color: var(--acc); background: #2d6cdf0c; }
   .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
-  .tag { padding: 1px 8px; border-radius: 10px; border: 1px solid var(--bd); font-size: 12px; }
+  .tag { padding: 1px 8px; border-radius: 999px; border: 1px solid var(--bd); font-size: 12px; }
   .completed { color: var(--ok); } .failed { color: var(--bad); }
-  .warn { background: #f5a62322; border: 1px solid #f5a62366; border-radius: 6px; padding: 8px 10px; }
-  .job { border-top: 1px solid var(--bd); padding: 10px 0; }
-  #err { color: var(--bad); min-height: 1.4em; }
-  details > summary { cursor: pointer; }
-  .subpanel { margin-top: 10px; padding: 10px 12px; border: 1px solid var(--bd); border-radius: 6px; background: #8881; }
+  .job { border-top: 1px solid var(--bd); padding: 11px 0; }
+  .job:first-child { border-top: 0; padding-top: 2px; }
+  #err, #authErr { color: var(--bad); font-size: 13px; min-height: 1.4em; }
+  details > summary { cursor: pointer; user-select: none; }
+  .subpanel { margin-top: 10px; padding: 10px 12px; border: 1px solid var(--bd); border-radius: 6px; background: var(--bg-sub); }
   .enroll-row { display: flex; gap: 8px; align-items: center; margin-top: 6px; flex-wrap: wrap; }
   .enroll-row input[type=text] { width: 160px; }
   .cue-list { max-height: 520px; overflow-y: auto; margin-top: 8px; border-top: 1px solid var(--bd); }
@@ -38,86 +59,332 @@
   .badge-edit { color: var(--ok); border-color: #2a8f4e66; }
   .cue-inputs { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
   @media (max-width: 680px) { .cue-inputs { grid-template-columns: 1fr; } }
-  .cue-inputs input { font-size: 14px; padding: 4px 6px; }
+  .cue-inputs input { font-size: 14px; padding: 5px 7px; }
   .diff-before { font-size: 12px; color: var(--muted); text-decoration: line-through; margin-top: 2px; }
+  .auth-card { max-width: 400px; margin: 48px auto; padding: 22px; }
+  .tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin: 14px 0 12px; padding: 3px; background: var(--bg-sub); border-radius: 7px; }
+  .tabs button { border: 0; border-radius: 5px; padding: 6px; font-weight: 500; }
+  .tabs button.active { background: var(--acc); color: #fff; }
+  .topbar { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; padding-bottom: 8px; }
+  .full-btn { width: 100%; margin-top: 12px; padding: 8px 14px; }
+  .mini-list { margin-top: 8px; display: flex; flex-direction: column; gap: 6px; }
+  .mini-item { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 13px; padding: 5px 8px; border: 1px solid var(--bd); border-radius: 6px; }
+  code.inv { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-weight: 600; letter-spacing: 0.03em; }
 </style>
 </head>
 <body>
-<h1>KoeAxis 字幕流水线</h1>
 
-<section id="login" hidden>
-  <h2>访问令牌</h2>
-  <div class="row"><input type="password" id="tok" placeholder="/etc/koeaxis/webui.token 的内容" style="flex:1">
-  <button class="primary" id="tokOk">确定</button></div>
-</section>
+<section id="login" class="auth-card" hidden>
+  <h1>KoeAxis</h1>
+  <div class="muted">团队字幕工作台</div>
+  <div class="tabs">
+    <button type="button" class="active" data-tab="login">登录</button>
+    <button type="button" data-tab="register">注册</button>
+  </div>
 
-<div id="app" hidden>
-<section>
-  <h2>1. 上传音频</h2>
-  <div class="drop" id="drop">拖入音视频文件，或 <input type="file" id="file" accept="audio/*,video/*"><div class="muted" id="fileInfo"></div></div>
-  <label class="inline"><input type="checkbox" id="extractAudio" checked> 视频或大于 30MB 文件在浏览器端提取 16kHz 单声道 WAV 再上传（省流提速，自动保留原视频画布分辨率）</label>
-  <div class="muted" id="upState"></div>
-</section>
+  <div id="loginPane">
+    <label for="loginUser">用户名</label>
+    <input type="text" id="loginUser" autocomplete="username" placeholder="输入用户名">
+    <label for="loginPw">密码</label>
+    <input type="password" id="loginPw" autocomplete="current-password" placeholder="输入密码">
+    <button type="button" class="primary full-btn" id="loginBtn">登录</button>
+  </div>
 
-<section>
-  <h2>2. 配置</h2>
-  <div class="muted">每一项默认就是当前服务器配置；不改动即与命令行跑法一致。</div>
-  <label for="enr">说话人声纹</label><select id="enr"></select>
-  <div class="muted" id="enrInfo"></div>
-  <label for="glo">翻译对照表</label><select id="glo"></select>
-  <label for="pv">提示词版本</label><select id="pv"></select>
-  <label for="ctx">节目上下文</label><select id="ctx"></select>
-  <label for="cp">追加提示词（可选，<span id="cpMax"></span> 字以内）</label><textarea id="cp"></textarea>
-  <details><summary class="muted">上传或生成新的声纹 / 翻译对照表</summary>
-    <div class="row" style="margin-top:6px">上传现有声纹 json：<input type="file" id="libEnr" accept=".json"><button id="libEnrBtn">上传</button></div>
-    <div class="row" style="margin-top:6px">上传对照表 csv（UTF-8，列 group,source,target,note）：<input type="file" id="libGlo" accept=".csv"><button id="libGloBtn">上传</button></div>
-    <div class="muted">声纹须与当前部署的模型、权重文件一致，上传时会校验。</div>
-    <div class="subpanel">
-      <b>从干声片段自动生成声纹 JSON</b>
-      <div class="muted">每位说话人上传 1～3 段 15～30 秒清晰人声（音频或视频片段），服务端将自动提取与当前权重完全一致的声纹向量并入库。</div>
-      <div class="row" style="margin-top:6px">
-        <input type="text" id="newEnrName" placeholder="声纹文件名，例如 guest-ep55.json" style="width:260px">
-        <button id="addSpkBtn">+ 添加说话人</button>
-        <button class="primary" id="buildEnrBtn">提取声纹并入库</button>
-        <span class="muted" id="buildEnrState"></span>
-      </div>
-      <div id="spkRows"></div>
+  <div id="regPane" hidden>
+    <div class="muted" id="regHint">请输入邀请码创建团队账号。</div>
+    <label for="regUser">用户名</label>
+    <input type="text" id="regUser" autocomplete="username" placeholder="2～24 位中英文、数字或下划线">
+    <label for="regPw">设置密码</label>
+    <input type="password" id="regPw" autocomplete="new-password" placeholder="至少 8 位字符">
+    <label for="regInvite">邀请码 / 引导令牌</label>
+    <input type="text" id="regInvite" autocomplete="off" placeholder="KX-XXXX-XXXX 或首次引导 webui.token">
+    <button type="button" class="primary full-btn" id="regBtn">注册并进入</button>
+  </div>
+
+  <div id="authErr" style="margin-top:8px"></div>
+
+  <details style="margin-top:12px">
+    <summary class="muted">使用服务器访问令牌进入</summary>
+    <div class="row" style="margin-top:8px">
+      <input type="password" id="tok" placeholder="/etc/koeaxis/webui.token 的内容" style="flex:1">
+      <button type="button" class="primary" id="tokOk">确定</button>
     </div>
   </details>
 </section>
 
-<section>
-  <h2>3. 运行</h2>
-  <button class="primary" id="run" disabled>开始运行</button>
-  <span id="err"></span>
-</section>
+<div id="app" hidden>
+  <header class="topbar">
+    <h1>KoeAxis 字幕流水线</h1>
+    <div class="row">
+      <span id="userPill" class="tag"></span>
+      <button type="button" id="adminBtn" hidden>团队与邀请码</button>
+      <button type="button" id="pwBtn" hidden>改密</button>
+      <button type="button" class="ghost" id="logoutBtn">退出</button>
+    </div>
+  </header>
 
-<section>
-  <h2>任务</h2>
-  <div id="jobs" class="muted">加载中...</div>
-</section>
+  <section id="adminBox" hidden>
+    <h2>团队成员与邀请码</h2>
+    <div class="row">
+      <select id="invUses" style="width:auto">
+        <option value="1">可用 1 次</option>
+        <option value="5">可用 5 次</option>
+        <option value="20">可用 20 次</option>
+      </select>
+      <select id="invHours" style="width:auto">
+        <option value="24">24 小时</option>
+        <option value="168" selected>7 天</option>
+        <option value="720">30 天</option>
+      </select>
+      <input type="text" id="invNote" placeholder="备注（如：新协作成员）" style="flex:1;min-width:140px">
+      <button type="button" class="primary" id="invMakeBtn">生成邀请码</button>
+    </div>
+    <div class="muted" id="invMsg" style="margin-top:6px"></div>
+    <div class="mini-list" id="invList"></div>
+    <div class="muted" id="userList" style="margin-top:8px"></div>
+  </section>
+
+  <section id="pwBox" hidden>
+    <h2>修改登录密码</h2>
+    <div class="row">
+      <input type="password" id="oldPw" autocomplete="current-password" placeholder="当前密码" style="flex:1;min-width:140px">
+      <input type="password" id="newPw" autocomplete="new-password" placeholder="新密码（至少 8 位）" style="flex:1;min-width:140px">
+      <button type="button" class="primary" id="pwSaveBtn">确认修改</button>
+      <span class="muted" id="pwMsg"></span>
+    </div>
+  </section>
+
+  <section>
+    <h2>1. 上传音频</h2>
+    <div class="drop" id="drop">拖入音视频文件，或 <input type="file" id="file" accept="audio/*,video/*"><div class="muted" id="fileInfo"></div></div>
+    <label class="inline"><input type="checkbox" id="extractAudio" checked> 视频或大于 30MB 文件在浏览器端提取 16kHz 单声道 WAV 再上传（省流提速，自动保留原视频画布分辨率）</label>
+    <div class="muted" id="upState"></div>
+  </section>
+
+  <section>
+    <h2>2. 配置</h2>
+    <div class="muted">每一项默认就是当前服务器配置；不改动即与命令行跑法一致。</div>
+    <label for="enr">说话人声纹</label><select id="enr"></select>
+    <div class="muted" id="enrInfo"></div>
+    <label for="glo">翻译对照表</label><select id="glo"></select>
+    <label for="pv">提示词版本</label><select id="pv"></select>
+    <label for="ctx">节目上下文</label><select id="ctx"></select>
+    <label for="cp">追加提示词（可选，<span id="cpMax"></span> 字以内）</label><textarea id="cp"></textarea>
+    <details style="margin-top:8px"><summary class="muted">上传或生成新的声纹 / 翻译对照表</summary>
+      <div class="row" style="margin-top:6px">上传现有声纹 json：<input type="file" id="libEnr" accept=".json"><button id="libEnrBtn">上传</button></div>
+      <div class="row" style="margin-top:6px">上传对照表 csv（UTF-8，列 group,source,target,note）：<input type="file" id="libGlo" accept=".csv"><button id="libGloBtn">上传</button></div>
+      <div class="muted">声纹须与当前部署的模型、权重文件一致，上传时会校验。</div>
+      <div class="subpanel">
+        <b>从干声片段自动生成声纹 JSON</b>
+        <div class="muted">每位说话人上传 1～3 段 15～30 秒清晰人声（音频或视频片段），服务端将自动提取与当前权重完全一致的声纹向量并入库。</div>
+        <div class="row" style="margin-top:6px">
+          <input type="text" id="newEnrName" placeholder="声纹文件名，例如 guest-ep55.json" style="width:260px">
+          <button id="addSpkBtn">+ 添加说话人</button>
+          <button class="primary" id="buildEnrBtn">提取声纹并入库</button>
+          <span class="muted" id="buildEnrState"></span>
+        </div>
+        <div id="spkRows"></div>
+      </div>
+    </details>
+  </section>
+
+  <section>
+    <h2>3. 运行</h2>
+    <button class="primary" id="run" disabled>开始运行</button>
+    <span id="err"></span>
+  </section>
+
+  <section>
+    <h2>任务</h2>
+    <div id="jobs" class="muted">加载中...</div>
+  </section>
 </div>
 
 <script src="/koeaxis-progress.js"></script>
 <script>
 const $ = (id) => document.getElementById(id);
-let TOKEN = localStorage.getItem("koeaxis_token") || "", OPTS = null, UPLOAD = null;
+let TOKEN = localStorage.getItem("koeaxis_token") || "", ME = null, OPTS = null, UPLOAD = null;
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const STATE = { queued: "排队中", running: "运行中", completed: "已完成", failed: "失败", cancelled: "已取消" };
 const VIDEO_EXT = new Set([".mp4", ".mkv", ".webm", ".mov", ".m4v"]);
+const ERR_TEXT = {
+  unauthorized: "凭证无效或已过期，请重新登录",
+  bad_credentials: "用户名或密码错误",
+  invalid_invite: "邀请码无效、已过期或已用尽",
+  invalid_username: "用户名须为 2～24 位中英文、数字或下划线",
+  username_taken: "该用户名已被注册",
+  weak_password: "密码长度至少 8 位",
+  too_many_attempts: "失败次数过多，请 5 分钟后再试",
+  forbidden: "需要管理员权限",
+};
+const errMsg = (code) => ERR_TEXT[code] || code || "请求失败";
 
 async function api(path, opt = {}) {
-  const r = await fetch("/api" + path, { ...opt, headers: { ...(opt.headers || {}), Authorization: "Bearer " + TOKEN }, cache: "no-store" });
-  if (r.status === 401) { showLogin(); throw new Error("未授权"); }
+  const headers = { ...(opt.headers || {}) };
+  if (TOKEN) headers.Authorization = "Bearer " + TOKEN;
+  const r = await fetch("/api" + path, { ...opt, headers, cache: "no-store" });
+  if (r.status === 401 && !opt.skipAuthReset) { showLogin(); throw new Error(ERR_TEXT.unauthorized); }
   return r;
 }
 async function json(path, opt) {
   const r = await api(path, opt), d = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(d.error || ("HTTP " + r.status));
+  if (!r.ok) throw new Error(errMsg(d.error || ("HTTP " + r.status)));
   return d;
 }
-function showLogin() { $("login").hidden = false; $("app").hidden = true; }
-$("tokOk").onclick = () => { TOKEN = $("tok").value.trim(); localStorage.setItem("koeaxis_token", TOKEN); init(); };
+
+function setAuthTab(tab) {
+  document.querySelectorAll("[data-tab]").forEach((b) => b.classList.toggle("active", b.dataset.tab === tab));
+  $("loginPane").hidden = tab !== "login";
+  $("regPane").hidden = tab !== "register";
+  $("authErr").textContent = "";
+}
+document.querySelectorAll("[data-tab]").forEach((b) => b.onclick = () => setAuthTab(b.dataset.tab));
+
+async function refreshAuthHint() {
+  try {
+    const s = await json("/auth/status", { skipAuthReset: true });
+    $("regHint").textContent = s.initialized
+      ? "请输入管理员提供的邀请码创建团队账号。"
+      : "首次初始化：在邀请码栏填写服务器 webui.token 即可注册为管理员。";
+    if (!s.initialized) setAuthTab("register");
+  } catch (_) {}
+}
+
+function showLogin() {
+  if (window._poll) { clearInterval(window._poll); window._poll = null; }
+  ME = null;
+  $("login").hidden = false;
+  $("app").hidden = true;
+  $("adminBox").hidden = true;
+  $("pwBox").hidden = true;
+  refreshAuthHint();
+}
+
+async function doLogin() {
+  $("authErr").textContent = "";
+  const username = $("loginUser").value.trim(), password = $("loginPw").value;
+  if (!username || !password) { $("authErr").textContent = "请填写用户名和密码"; return; }
+  $("loginBtn").disabled = true;
+  try {
+    const d = await json("/auth/login", {
+      method: "POST",
+      skipAuthReset: true,
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ username, password }),
+    });
+    TOKEN = d.token; localStorage.setItem("koeaxis_token", TOKEN);
+    $("loginPw").value = "";
+    await init();
+  } catch (e) { $("authErr").textContent = e.message; }
+  finally { $("loginBtn").disabled = false; }
+}
+
+async function doRegister() {
+  $("authErr").textContent = "";
+  const username = $("regUser").value.trim(), password = $("regPw").value, invite_code = $("regInvite").value.trim();
+  if (!username || !password || !invite_code) { $("authErr").textContent = "请完整填写用户名、密码和邀请码"; return; }
+  $("regBtn").disabled = true;
+  try {
+    const d = await json("/auth/register", {
+      method: "POST",
+      skipAuthReset: true,
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ username, password, invite_code }),
+    });
+    TOKEN = d.token; localStorage.setItem("koeaxis_token", TOKEN);
+    $("regPw").value = ""; $("regInvite").value = "";
+    await init();
+  } catch (e) { $("authErr").textContent = e.message; }
+  finally { $("regBtn").disabled = false; }
+}
+
+$("loginBtn").onclick = doLogin;
+$("regBtn").onclick = doRegister;
+$("loginPw").onkeydown = (e) => { if (e.key === "Enter") doLogin(); };
+$("regInvite").onkeydown = (e) => { if (e.key === "Enter") doRegister(); };
+$("tokOk").onclick = () => {
+  $("authErr").textContent = "";
+  TOKEN = $("tok").value.trim();
+  localStorage.setItem("koeaxis_token", TOKEN);
+  init();
+};
+$("logoutBtn").onclick = async () => {
+  try { if (TOKEN) await api("/auth/logout", { method: "POST", skipAuthReset: true }); } catch (_) {}
+  TOKEN = ""; localStorage.removeItem("koeaxis_token");
+  showLogin();
+};
+
+$("adminBtn").onclick = () => {
+  $("adminBox").hidden = !$("adminBox").hidden;
+  if (!$("adminBox").hidden) { $("pwBox").hidden = true; loadAdminPanel(); }
+};
+$("pwBtn").onclick = () => {
+  $("pwBox").hidden = !$("pwBox").hidden;
+  if (!$("pwBox").hidden) $("adminBox").hidden = true;
+  $("pwMsg").textContent = "";
+};
+$("pwSaveBtn").onclick = async () => {
+  $("pwMsg").textContent = "";
+  try {
+    const res = await json("/auth/password", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ old_password: $("oldPw").value, new_password: $("newPw").value }),
+    });
+    TOKEN = res.token; localStorage.setItem("koeaxis_token", TOKEN);
+    $("oldPw").value = ""; $("newPw").value = "";
+    $("pwMsg").textContent = "密码已更新";
+  } catch (e) { $("pwMsg").textContent = e.message; }
+};
+
+async function loadAdminPanel() {
+  try {
+    const d = await json("/auth/invites");
+    const now = Date.now() / 1000;
+    const invEl = $("invList");
+    if (!d.invites.length) {
+      invEl.innerHTML = '<div class="muted">暂无邀请码，点击上方按钮即可生成。</div>';
+    } else {
+      invEl.innerHTML = d.invites.map((inv) => {
+        const leftH = Math.max(0, Math.round((inv.expires_at - now) / 3600));
+        const st = inv.active ? `剩余约 ${leftH} 小时` : "已失效";
+        const note = inv.note ? ` · ${esc(inv.note)}` : "";
+        return `<div class="mini-item">
+          <div><code class="inv">${esc(inv.code)}</code> <span class="muted">· ${inv.used_count}/${inv.max_uses} 次 · ${st}${note}</span></div>
+          <div class="row">
+            ${inv.active ? `<button type="button" data-cp="${esc(inv.code)}">复制</button>` : ""}
+            <button type="button" class="ghost" data-del="${esc(inv.code)}">作废</button>
+          </div>
+        </div>`;
+      }).join("");
+      invEl.querySelectorAll("[data-cp]").forEach((b) => b.onclick = async () => {
+        try { await navigator.clipboard.writeText(b.dataset.cp); $("invMsg").textContent = "已复制邀请码 " + b.dataset.cp; }
+        catch (_) { $("invMsg").textContent = "邀请码：" + b.dataset.cp; }
+      });
+      invEl.querySelectorAll("[data-del]").forEach((b) => b.onclick = async () => {
+        try { await json("/auth/invites/" + encodeURIComponent(b.dataset.del), { method: "DELETE" }); loadAdminPanel(); }
+        catch (e) { $("invMsg").textContent = e.message; }
+      });
+    }
+    $("userList").textContent = "已注册成员（" + d.users.length + "）：" +
+      (d.users.map((u) => `@${u.username}${u.role === "admin" ? "(管理员)" : ""}`).join("、") || "无");
+  } catch (e) { $("invMsg").textContent = e.message; }
+}
+
+$("invMakeBtn").onclick = async () => {
+  $("invMsg").textContent = "";
+  try {
+    const inv = await json("/auth/invites", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ max_uses: Number($("invUses").value), expires_hours: Number($("invHours").value), note: $("invNote").value.trim() }),
+    });
+    $("invNote").value = "";
+    try { await navigator.clipboard.writeText(inv.code); $("invMsg").textContent = "已生成并复制：" + inv.code; }
+    catch (_) { $("invMsg").textContent = "已生成：" + inv.code; }
+    loadAdminPanel();
+  } catch (e) { $("invMsg").textContent = e.message; }
+};
 
 function fill(sel, items, fmt) {
   sel.innerHTML = items.map((o) => `<option value="${esc(o.name)}"${o.default ? " selected" : ""}>${esc(fmt(o))}${o.default ? "（当前配置）" : ""}</option>`).join("");
@@ -198,10 +465,10 @@ function putFile(kind, file, name, extraQuery = "", onProgress = null) {
       xhr.upload.onprogress = (e) => { if (e.lengthComputable) onProgress(e.loaded, e.total); };
     }
     xhr.onload = () => {
-      if (xhr.status === 401) { showLogin(); reject(new Error("未授权")); return; }
+      if (xhr.status === 401) { showLogin(); reject(new Error(ERR_TEXT.unauthorized)); return; }
       let d = {};
       try { d = JSON.parse(xhr.responseText || "{}"); } catch (_) {}
-      if (xhr.status < 200 || xhr.status >= 300) { reject(new Error(d.error || ("HTTP " + xhr.status))); return; }
+      if (xhr.status < 200 || xhr.status >= 300) { reject(new Error(errMsg(d.error || ("HTTP " + xhr.status)))); return; }
       resolve(d);
     };
     xhr.onerror = () => reject(new Error("网络错误"));
@@ -419,7 +686,7 @@ async function openReviewPanel(jobId, container) {
         <div class="cue-meta">
           <b>#${esc(c.id)}</b>
           <span class="muted">${fmtTime(c.start_ms)} - ${fmtTime(c.end_ms)}</span>
-          <select style="width:auto;padding:2px 4px">${spkOptions.map((s) => `<option value="${esc(s)}"${s === cur.speaker ? " selected" : ""}>${esc(s || "未指定说话人")}</option>`).join("")}</select>
+          <select style="width:auto;padding:2px 6px">${spkOptions.map((s) => `<option value="${esc(s)}"${s === cur.speaker ? " selected" : ""}>${esc(s || "未指定说话人")}</option>`).join("")}</select>
           ${data.audio_available ? '<button type="button" data-play>▶ 试听</button>' : ""}
           ${hasSug ? '<button type="button" data-adopt>采纳守卫/建议</button>' : ""}
           ${badges}
@@ -529,13 +796,14 @@ async function refreshJobs() {
   for (const j of list) {
     let el = cards.get(j.id);
     if (!el) { el = document.createElement("div"); el.className = "job"; cards.set(j.id, el); box.appendChild(el); el.dataset.state = ""; }
-    const qSig = j.quality ? JSON.stringify(j.quality) : "";
+    const qSig = JSON.stringify([j.quality, j.created_by, j.edited_by, j.error]);
     if (el.dataset.state !== j.state || el.dataset.qsig !== qSig) {
       el.dataset.state = j.state;
       el.dataset.qsig = qSig;
       const q = j.quality ? `质量：${esc(j.quality.status ?? JSON.stringify(j.quality))}${j.quality.manual_edits ? `（手改 ${j.quality.manual_edits} 条）` : ""}` : "";
+      const who = (j.created_by ? ` · @${esc(j.created_by)}` : "") + (j.edited_by ? ` · 审校 @${esc(j.edited_by)}` : "");
       el.innerHTML = `<div class="row"><b>${esc(j.media_name)}</b><span class="tag ${j.state}">${STATE[j.state] || j.state}${j.queue_position ? " #" + j.queue_position : ""}</span>
-        <span class="muted">${new Date(j.created * 1000).toLocaleString()}</span></div>
+        <span class="muted">${new Date(j.created * 1000).toLocaleString()}${who}</span></div>
         <div class="muted">${esc(optText(j.options))} ${q}${j.error ? " · 错误：" + esc(j.error) : ""}</div>
         <div class="slot"></div><div class="note muted"></div>
         <div class="row" style="margin-top:6px">
@@ -563,10 +831,21 @@ async function refreshJobs() {
     }
   }
 }
+
 async function init() {
   if (!TOKEN) return showLogin();
-  try { await loadOptions(); } catch (e) { return; }
-  $("login").hidden = true; $("app").hidden = false;
+  try {
+    const [me] = await Promise.all([json("/auth/me"), loadOptions()]);
+    ME = me.user;
+  } catch (e) {
+    if ($("authErr") && !$("login").hidden) $("authErr").textContent = e.message;
+    return;
+  }
+  $("login").hidden = true;
+  $("app").hidden = false;
+  $("userPill").textContent = `@${ME.display_name || ME.username}${ME.role === "admin" ? " · 管理员" : ""}`;
+  $("adminBtn").hidden = ME.role !== "admin";
+  $("pwBtn").hidden = ME.auth_type !== "session";
   refreshJobs();
   if (!window._poll) window._poll = setInterval(refreshJobs, 5000);
 }

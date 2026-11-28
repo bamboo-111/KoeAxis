@@ -11,6 +11,7 @@ from pathlib import Path
 
 from modules.official.observe import progress_snapshot as ps
 from modules.official.service_jobs import jobconfig as jc
+from modules.official.service_jobs.auth_store import RateLimitError
 from modules.official.service_jobs.jobs_service import (
     AUDIO_EXT,
     DEFAULT_GLOSSARY,
@@ -51,10 +52,27 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
-    def authorized(self):
+    def raw_credential(self):
         got = self.headers.get("Authorization", "")
-        got = got[7:] if got.startswith("Bearer ") else self.headers.get("X-Token", "")
-        return hmac.compare_digest(got.encode("utf-8"), self.app.token.encode("utf-8"))
+        return got[7:].strip() if got.startswith("Bearer ") else self.headers.get("X-Token", "").strip()
+
+    def client_ip(self):
+        peer = self.client_address[0] if self.client_address else "local"
+        if peer in ("127.0.0.1", "::1", "::ffff:127.0.0.1"):
+            fwd = self.headers.get("X-Forwarded-For", "").split(",")[0].strip()
+            if fwd:
+                return fwd
+        return peer
+
+    def authorized(self):
+        return self.app.auth.authenticate(self.raw_credential()) is not None
+
+    def _read_json(self, max_bytes=1 << 20):
+        raw_len = int(self.headers.get("Content-Length", "0") or 0)
+        body = json.loads(self.rfile.read(min(max(0, raw_len), max_bytes)))
+        if not isinstance(body, dict):
+            raise ValueError("json_object_required")
+        return body
 
     def route(self, method):
         url = urllib.parse.urlsplit(self.path)
@@ -66,10 +84,71 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(200, (HERE / "koeaxis-progress.js").read_bytes(), "text/javascript; charset=utf-8")
         if parts[0] != "api":
             return self.send(404, {"error": "not_found"})
-        if not self.authorized():
-            return self.send(401, {"error": "unauthorized"})
         app = self.app
+        ip = self.client_ip()
         try:
+            if parts[1:] == ["auth", "status"] and method == "GET":
+                return self.send(200, app.auth.status())
+            if parts[1:] == ["auth", "login"] and method == "POST":
+                body = self._read_json()
+                return self.send(200, app.auth.login(body.get("username"), body.get("password"), client_ip=ip))
+            if parts[1:] == ["auth", "register"] and method == "POST":
+                body = self._read_json()
+                return self.send(
+                    200,
+                    app.auth.register(body.get("username"), body.get("password"), body.get("invite_code"), client_ip=ip),
+                )
+            if parts[1:] == ["auth", "logout"] and method == "POST":
+                app.auth.logout(self.raw_credential())
+                return self.send(200, {"ok": True})
+
+            cred = self.raw_credential()
+            principal = app.auth.authenticate(cred)
+            if principal is None:
+                if cred:
+                    app.auth.limiter.check(ip)
+                    app.auth.limiter.record_failure(ip)
+                return self.send(401, {"error": "unauthorized"})
+
+            if parts[1:] == ["auth", "me"] and method == "GET":
+                return self.send(
+                    200,
+                    {
+                        "user": {
+                            k: principal[k]
+                            for k in ("username", "display_name", "role", "auth_type")
+                        }
+                    },
+                )
+            if parts[1:] == ["auth", "password"] and method == "POST":
+                if principal["auth_type"] != "session":
+                    raise jc.OptionError("session_required")
+                body = self._read_json()
+                new_tok = app.auth.change_password(
+                    principal["username"],
+                    body.get("old_password"),
+                    body.get("new_password"),
+                )
+                return self.send(200, {"token": new_tok})
+            if parts[1:3] == ["auth", "invites"]:
+                if principal["role"] != "admin":
+                    return self.send(403, {"error": "forbidden"})
+                if len(parts) == 3 and method == "GET":
+                    return self.send(200, app.auth.list_admin_summary())
+                if len(parts) == 3 and method == "POST":
+                    body = self._read_json()
+                    return self.send(
+                        200,
+                        app.auth.create_invite(
+                            principal["username"],
+                            max_uses=body.get("max_uses", 1),
+                            expires_hours=body.get("expires_hours", 168),
+                            note=str(body.get("note") or ""),
+                        ),
+                    )
+                if len(parts) == 4 and method == "DELETE":
+                    return self.send(200, {"deleted": app.auth.revoke_invite(parts[3])})
+
             if parts[1:] == ["options"] and method == "GET":
                 return self.send(200, app.options())
             if parts[1:] == ["upload"] and method == "PUT":
@@ -90,19 +169,13 @@ class Handler(BaseHTTPRequestHandler):
                 )
                 return self.send(200, result)
             if parts[1:] == ["enrollments", "build"] and method == "POST":
-                body = json.loads(
-                    self.rfile.read(min(int(self.headers.get("Content-Length", "0")), 1 << 20))
-                )
-                return self.send(200, app.build_enrollment(body))
+                return self.send(200, app.build_enrollment(self._read_json()))
             if parts[1:] == ["jobs"]:
                 if method == "GET":
                     jobs = sorted(app.all_jobs(), key=lambda j: j["created"], reverse=True)
                     return self.send(200, {"jobs": [app.view(j) for j in jobs]})
                 if method == "POST":
-                    body = json.loads(
-                        self.rfile.read(min(int(self.headers.get("Content-Length", "0")), 1 << 20))
-                    )
-                    return self.send(200, app.view(app.create_job(body)))
+                    return self.send(200, app.view(app.create_job(self._read_json(), created_by=principal["username"])))
             if len(parts) >= 3 and parts[1] == "jobs":
                 job = app.load(parts[2])
                 if job is None:
@@ -118,10 +191,8 @@ class Handler(BaseHTTPRequestHandler):
                     wav = app.job_clip(parts[2], int(query.get("start_ms", ["-1"])[0]), int(query.get("end_ms", ["-1"])[0]))
                     return self.send(200, wav, "audio/wav")
                 if method == "POST" and action == "cues":
-                    body = json.loads(
-                        self.rfile.read(min(int(self.headers.get("Content-Length", "0")), 2 << 20))
-                    )
-                    return self.send(200, app.update_job_cues(parts[2], body.get("edits")))
+                    body = self._read_json(max_bytes=2 << 20)
+                    return self.send(200, app.update_job_cues(parts[2], body.get("edits"), edited_by=principal["username"]))
                 if method == "GET" and action == "result":
                     key = query.get("file", ["srt"])[0]
                     rel = RESULT_FILES.get(key)
@@ -142,6 +213,8 @@ class Handler(BaseHTTPRequestHandler):
                     app.delete(parts[2])
                     return self.send(200, {"deleted": True})
             return self.send(404, {"error": "not_found"})
+        except RateLimitError as exc:
+            return self.send(429, {"error": str(exc)})
         except FileNotFoundError:
             return self.send(404, {"error": "not_found"})
         except (ValueError, KeyError, TypeError) as exc:

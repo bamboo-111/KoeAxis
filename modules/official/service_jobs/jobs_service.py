@@ -16,6 +16,7 @@ from pathlib import Path
 from modules.official.observe import progress_snapshot as ps
 from modules.official.service_jobs import jobconfig as jc
 from modules.official.service_jobs import review_editor as re_mod
+from modules.official.service_jobs.auth_store import AuthStore
 
 MEDIA_EXT = {".wav", ".flac", ".mp3", ".m4a", ".aac", ".ogg", ".opus", ".mp4", ".mkv", ".webm"}
 LIMITS = {"media": 600 * 1024 * 1024, "enrollment": 1024 * 1024, "glossary": 2 * 1024 * 1024}
@@ -69,6 +70,7 @@ class App:
         self.wake = threading.Event()
         self.procs = {}
         self.media_probe_cache = {}
+        self.auth = AuthStore(self.web / "auth.json", self.token)
         self.recover()
         if start_worker:
             threading.Thread(target=self.worker, daemon=True).start()
@@ -213,7 +215,7 @@ class App:
             raise
         return {"upload_id": dest_dir.name, "name": name} if kind == "media" else {"name": dest.name}
 
-    def create_job(self, body):
+    def create_job(self, body, *, created_by=None):
         template = self.template()
         upload_id = body.get("media_upload")
         if not isinstance(upload_id, str) or not JOB_ID.fullmatch(upload_id):
@@ -272,6 +274,8 @@ class App:
             "attempts": 0,
             "error": None,
         }
+        if created_by:
+            job["created_by"] = str(created_by)
         self.save(job)
         self.wake.set()
         return job
@@ -452,6 +456,8 @@ class App:
                 "options",
                 "attempts",
                 "error",
+                "created_by",
+                "edited_by",
             )
         }
         view["audio_available"] = (self.uploads / job["media_upload"]).is_dir()
@@ -562,7 +568,7 @@ class App:
         except ValueError as exc:
             raise jc.OptionError(str(exc)) from None
 
-    def update_job_cues(self, job_id, edits):
+    def update_job_cues(self, job_id, edits, *, edited_by=None):
         with self.lock:
             job = self.load(job_id)
             if job is None:
@@ -572,9 +578,13 @@ class App:
             run_dir = self.root / job["run_dir"]
             cfg_path = self.jobs_dir / (job["id"] + ".config.json")
             try:
-                return re_mod.apply_cue_edits_and_reexport(run_dir, cfg_path, edits)
+                res = re_mod.apply_cue_edits_and_reexport(run_dir, cfg_path, edits)
             except ValueError as exc:
                 raise jc.OptionError(str(exc)) from None
+            if edited_by:
+                job["edited_by"] = str(edited_by)
+                self.save(job)
+            return res
 
     def build_enrollment(self, body, *, runner=None):
         if not isinstance(body, dict):

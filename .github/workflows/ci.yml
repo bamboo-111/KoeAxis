@@ -68,6 +68,7 @@ jobs:
             tests.test_phase4_ops \
             tests.test_phase5_hot_update \
             tests.test_webui \
+            tests.test_webui_auth \
             tests.test_run_job \
             tests.test_purge_audio \
             tests.test_progress_snapshot \

@@ -12,7 +12,7 @@
   - 文本与音频二阶段校对统一采用 `gemini-4-hydrogen-xhigh` 原生 `generateContent` 协议，支持分阶段默认推理强度（`split=medium`、`translate=medium`、`audio_review=high`）及环境变量覆盖；
   - 合入原生 `responseSchema` 结构化输出约束（含反代 `HTTP 400` 自动回退记忆）、`SmoothPacer(0.15s)` 平滑调度、多槽位加权并发池（`GeminiSlotPool`）、`audio_review` `systemInstruction` 前缀缓存对齐，以及可疑句漏斗过滤、数值改写守卫、邻近句批量音频合并与云端 ASR/声纹预取重叠执行；
   - 支持基于 `input_signature` 与产物 SHA-256 校验的阶段级与批次级真·断点续跑（`retry` / `--resume-from`）。
-- **WebUI 最后一公里闭环**：支持浏览器端预抽 `16kHz` 单声道 WAV（保留原视频宽高元数据）、完成后展开 AI 修改/守卫拦截复核与原声片段试听并毫秒级重导出 SRT/ASS，以及独立短子进程一键生成校验声纹库。
+- **WebUI 最后一公里闭环**：内置零依赖邀请码制注册登录与小团队共享工作台（`webui.token` 首次引导管理员、一键邀请码、提交/审校归属）、浏览器端预抽 `16kHz` 单声道 WAV（保留原视频宽高元数据）、完成后展开 AI 修改/守卫拦截复核与原声片段试听并毫秒级重导出 SRT/ASS，以及独立短子进程一键生成校验声纹库。
 
 ## 目录结构
 
@@ -23,7 +23,7 @@
 - `module-registry/` — 契约 Profile、内容寻址 Catalog、Plan 登记与隔离 `json-repair`
 - `experiments/specifications/` & `experiments/references/` — B00/管理规范与公共提示词/术语/声纹模板
 - `deploy/server/` & `tools/` — 容器与 systemd 示例模板、发布审计器、运维薄转发入口
-- `tests/` — 22 套回归测试（纯离线假替身与确定性宿主校验）
+- `tests/` — 23 套回归测试（纯离线假替身与确定性宿主校验）
 - `.github/workflows/ci.yml` — GitHub Actions 离线门禁（LF 行尾、`build_release --check`、B00 冒烟与可移植单测）
 - `docs/` — 现行架构、模块准入、运行规格与开发规范（`docs/00-status.md` 为入口）
 
