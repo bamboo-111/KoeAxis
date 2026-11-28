@@ -3,10 +3,16 @@ import builtins
 import contextlib
 import importlib.metadata
 import importlib.util
+import math
 import stat
 import threading
 
-HOST_VERSION = "0.1.7"
+HOST_VERSION = "0.2.0"
+MANAGEMENT_EXEMPT_IMPLEMENTATIONS = frozenset({
+    "mgmt-module-registry",
+    "mgmt-assembly",
+    "mgmt-storage-artifacts",
+})
 import hashlib
 import re
 import types
@@ -17,8 +23,8 @@ import sys
 import os
 from collections.abc import Mapping
 
-from .contracts import (ContractError, EMPTY_CONFIG, ModuleError, Validator,
-                        clone, digest, effect, identity, ref)
+from .contracts import (ADMISSION_STATES, ContractError, EMPTY_CONFIG, ModuleError,
+                        UPDATE_LEVELS, Validator, clone, digest, effect, identity, ref)
 
 
 def validate_access_declaration(declaration):
@@ -628,6 +634,12 @@ class Host:
             for declaration in module["operations"].values():
                 validate_access_declaration(declaration)
         self.validator = Validator(self.profile)
+        for module in self.profile["modules"].values():
+            if "interface_version" in module:
+                self.validator.check(module["interface_version"], "id")
+            for declaration in module["operations"].values():
+                if "interface_version" in declaration:
+                    self.validator.check(declaration["interface_version"], "id")
         self.catalog = json.loads(safe_path(self.project, registration["catalog"]).read_text("utf-8"))
         self.records = {}
         self.instances = {}
@@ -640,11 +652,20 @@ class Host:
         self._legacy_sources = None
         self.resources = ResourceHandles()
         self._active_calls = 0
+        self._active_run_calls = {}
         self._resource_stage_sequence = 0
         self._closed_runs = set()
+        self._retired_keys = set()
+        self._unloaded_bindings = set()
         self._resource_modules, resource_evidence = verify_resource_pack(self.profile.get("resource_pack", []))
         self.resources.register_kind("legacy_closure", lambda options: self.legacy_modules(),
                                      {"call": self._legacy_resource_call}, lambda closure: closure.close())
+        self.resources.register_kind("stage_worker", self._create_stage_worker,
+                                     {"call": self._call_stage_worker, "status": self._status_stage_worker},
+                                     self._release_stage_worker, self._cancel_stage_worker)
+        self.resources.register_kind("execution_lock", self._create_execution_lock,
+                                     {"status": self._status_execution_lock},
+                                     self._release_execution_lock, self._release_execution_lock)
         self.environment = {"python": sys.version, "platform": platform.platform(),
                             "plan": registration["plan"], "profile": registration["profile"],
                             "profile_sha256": file_hash(self.project / registration["profile"]),
@@ -687,7 +708,7 @@ class Host:
         if spec is None:
             raise ModuleError("PermissionDenied", "profile declares no legacy sources")
         if self._legacy_sources is None:
-            self._legacy_sources = capture_legacy_sources({**spec, "root": str(self.project / spec["root"])})
+            self._legacy_sources = capture_legacy_sources(spec)
         return legacy_closure(self._legacy_sources, spec.get("packages", spec.get("package")),
                               self._resource_modules)
 
@@ -701,8 +722,128 @@ class Host:
                 function = getattr(function, part)
             return clone(function(*arguments.get("args", []), **arguments.get("kwargs", {})))
 
+    def _create_stage_worker(self, options):
+        if type(options) is not dict or set(options) - {"env_overrides"}:
+            raise ModuleError("InvalidConfig", "invalid stage_worker options")
+        env_overrides = options.get("env_overrides")
+        if env_overrides is not None:
+            if type(env_overrides) is not dict or any(
+                type(k) is not str or type(v) is not str
+                or any(word in k.upper() for word in ("API_KEY", "SECRET", "TOKEN", "PASSWORD"))
+                for k, v in env_overrides.items()
+            ):
+                raise ModuleError("PermissionDenied", "invalid or secret stage_worker env_overrides")
+        official_worker = self.project / "modules" / "official" / "resource_runtime" / "stage_worker.py"
+        if official_worker.is_file():
+            from modules.official.resource_runtime.stage_process import _Process
+            try:
+                return _Process(env_overrides=env_overrides, worker_script=official_worker)
+            except ValueError as exc:
+                raise ModuleError("PermissionDenied", str(exc)) from None
+        from modules.temporary.real_chain_runner.stage_process import _Process
+        try:
+            return _Process(env_overrides=env_overrides)
+        except ValueError as exc:
+            raise ModuleError("PermissionDenied", str(exc)) from None
+
+    @staticmethod
+    def _call_stage_worker(worker, arguments):
+        if type(arguments) is not dict or set(arguments) - {"op", "payload"} or type(arguments.get("op")) is not str:
+            raise ModuleError("InvalidConfig", "stage_worker call requires op")
+        op = arguments["op"]
+        if op == "close":
+            raise ModuleError("PermissionDenied", "use resource_release to close stage_worker")
+        payload = arguments.get("payload", {})
+        if type(payload) is not dict:
+            raise ModuleError("InvalidConfig", "stage_worker payload must be an object")
+        died_types = []
+        try:
+            from modules.official.resource_runtime.stage_process import WorkerDied as OfficialWorkerDied
+            died_types.append(OfficialWorkerDied)
+        except ImportError:
+            pass
+        try:
+            from modules.temporary.real_chain_runner.stage_process import WorkerDied as LegacyWorkerDied
+            died_types.append(LegacyWorkerDied)
+        except ImportError:
+            pass
+        worker_died = tuple(died_types)
+        try:
+            return worker.call_raw(op, **payload)
+        except worker_died as exc:
+            raise ModuleError("WorkerDied", str(exc), legacy_identity="stage_worker") from None
+
+    @staticmethod
+    def _status_stage_worker(worker, arguments):
+        return {"pid": worker.pid, "stopped": bool(worker.stopped)}
+
+    @staticmethod
+    def _release_stage_worker(worker):
+        if not worker.stopped:
+            try:
+                worker.close()
+            except BaseException as exc:
+                worker._stop()
+                raise RuntimeError(f"stage_worker close failed: {type(exc).__name__}: {exc}") from None
+
+    @staticmethod
+    def _cancel_stage_worker(worker):
+        worker._stop()
+
+    def _create_execution_lock(self, options):
+        if type(options) is not dict or set(options) - {"path", "timeout_seconds", "legacy_root"}:
+            raise ModuleError("InvalidConfig", "invalid execution_lock options")
+        raw = options.get("path")
+        if type(raw) is not str or not raw.strip():
+            raise ModuleError("InvalidConfig", "execution_lock requires path")
+        timeout = options.get("timeout_seconds", 30)
+        if (type(timeout) not in (int, float) or isinstance(timeout, bool)
+                or not math.isfinite(timeout) or not 0 <= timeout <= 600):
+            raise ModuleError("InvalidTimeout", "execution_lock timeout must be 0..600", partial={"acquired": False})
+        raw_path = pathlib.Path(raw)
+        if raw_path.is_absolute():
+            resolved = raw_path.resolve()
+        else:
+            output_root = self.output.resolve()
+            resolved = (output_root / raw_path).resolve()
+            if resolved != output_root and output_root not in resolved.parents:
+                raise ModuleError("PermissionDenied", "relative lock path escapes host output", partial={"acquired": False})
+        legacy_candidates = ["E:/project/qwen3-asr"]
+        if isinstance(self.profile.get("legacy_sources"), dict) and self.profile["legacy_sources"].get("root"):
+            legacy_candidates.append(self.profile["legacy_sources"]["root"])
+        extra_legacy = options.get("legacy_root")
+        if extra_legacy is not None:
+            if type(extra_legacy) is not str or not extra_legacy.strip():
+                raise ModuleError("InvalidConfig", "invalid legacy_root")
+            legacy_candidates.append(extra_legacy)
+        for cand in legacy_candidates:
+            legacy_resolved = pathlib.Path(cand).resolve()
+            if resolved == legacy_resolved or legacy_resolved in resolved.parents:
+                raise ModuleError("PermissionDenied", "lock path is inside legacy repository", partial={"acquired": False})
+        resolved.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            import filelock
+        except ImportError as exc:
+            raise ModuleError("DependencyMissing", "filelock is required for execution_lock", partial={"acquired": False}) from exc
+        lock = filelock.FileLock(str(resolved), timeout=timeout)
+        try:
+            lock.acquire()
+        except filelock.Timeout:
+            raise ModuleError("LockTimeout", "execution lock timeout",
+                              partial={"acquired": False, "timed_out": True, "lock_path": str(resolved)}) from None
+        return lock
+
+    @staticmethod
+    def _status_execution_lock(lock, arguments):
+        return {"path": str(lock.lock_file), "locked": bool(lock.is_locked)}
+
+    @staticmethod
+    def _release_execution_lock(lock):
+        if lock.is_locked:
+            lock.release()
+
     def end_run(self, run_id):
-        if self._active_calls:
+        if self._active_run_calls.get(run_id, 0) > 0:
             raise ModuleError("PermissionDenied", "cannot end run during active calls")
         if run_id not in self.tasks:
             raise ModuleError("BindingMismatch", "unknown run")
@@ -723,6 +864,20 @@ class Host:
         if failures:
             raise ModuleError("ResourceReleaseFailed", "run cleanup failed", partial=failures)
 
+    def operation_interface_version(self, module_id, operation_id):
+        module = self.profile["modules"][module_id]
+        operation = module["operations"][operation_id]
+        return operation.get("interface_version") or module.get("interface_version") or self.interface_version
+
+    @staticmethod
+    def _parse_call_declaration(call_spec):
+        if "@" in call_spec:
+            target_spec, required_version = call_spec.split("@", 1)
+        else:
+            target_spec, required_version = call_spec, None
+        target_module, target_op = target_spec.split("/", 1)
+        return target_module, target_op, required_version
+
     def _verify_record(self, record, allow_new=False):
         self.validator.check(record, "ImplementationRecord")
         body = {k: v for k, v in record.items() if k != "content_digest"}
@@ -730,6 +885,8 @@ class Host:
             raise ModuleError("BindingMismatch", "implementation content digest mismatch")
         if record["module_id"] not in self.profile["modules"]:
             raise ModuleError("BindingMismatch", "module not in frozen profile")
+        if "update_level" in record and record["update_level"] not in UPDATE_LEVELS:
+            raise ModuleError("BindingMismatch", "invalid update_level")
         paths = [x["path"] for x in record["content_files"]]
         required = {"host/__main__.py", "host/contracts.py", "host/runtime.py",
                     self.registration["profile"], record["source"]}
@@ -737,8 +894,26 @@ class Host:
             required.add(self.registration["plan"])
         if len(paths) != len(set(paths)) or not required <= set(paths):
             raise ModuleError("BindingMismatch", "incomplete or duplicate content closure")
-        if not re.fullmatch(r"modules/temporary/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\.py", record["source"]):
-            raise ModuleError("BindingMismatch", "only controlled temporary module sources allowed")
+        admission = record["admission"]
+        source = record["source"]
+        if admission == "temporary":
+            if not re.fullmatch(r"modules/temporary/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\.py", source):
+                raise ModuleError("BindingMismatch", "only controlled temporary module sources allowed")
+        elif admission == "management":
+            if record["implementation_id"] not in MANAGEMENT_EXEMPT_IMPLEMENTATIONS:
+                raise ModuleError("AdmissionMismatch", "implementation is not in management exemption list")
+            if not re.fullmatch(r"modules/management/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\.py", source):
+                raise ModuleError("BindingMismatch", "only controlled management module sources allowed")
+        elif admission == "official":
+            if not re.fullmatch(r"modules/official/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\.py", source):
+                raise ModuleError("BindingMismatch", "only controlled official module sources allowed")
+        elif admission == "retired":
+            if not re.fullmatch(r"modules/(?:management|temporary|official)/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\.py", source):
+                raise ModuleError("BindingMismatch", "invalid retired module source location")
+            if source.startswith("modules/management/") and record["implementation_id"] not in MANAGEMENT_EXEMPT_IMPLEMENTATIONS:
+                raise ModuleError("AdmissionMismatch", "implementation is not in management exemption list")
+        else:
+            raise ModuleError("BindingMismatch", "unsupported admission state")
         captured = {}
         for item in record["content_files"]:
             path = safe_path(self.project, item["path"])
@@ -749,6 +924,41 @@ class Host:
             raise ModuleError("BindingMismatch", "record is not the frozen approved candidate")
         return captured
 
+    def register_record(self, record):
+        self._verify_record(record, allow_new=True)
+        key = (record["implementation_id"], record["version"])
+        if key in self.records:
+            if self.records[key] != record:
+                raise ModuleError("BindingMismatch", "identity cannot be overwritten")
+            return identity(record)
+        self.records[key] = clone(record)
+        return identity(record)
+
+    def retire_record(self, target):
+        if type(target) is dict and set(target) == {"module_id", "implementation_id", "version", "content_digest"}:
+            self.validator.check(target, "Identity")
+            key = (target["implementation_id"], target["version"])
+            existing = self.records.get(key)
+            if existing is None or identity(existing) != target:
+                raise ModuleError("BindingMismatch", "exact registered identity not found")
+            self._retired_keys.add(key)
+            return identity(existing)
+        self._verify_record(target, allow_new=True)
+        key = (target["implementation_id"], target["version"])
+        existing = self.records.get(key)
+        if existing is None:
+            raise ModuleError("BindingMismatch", "cannot retire unregistered identity")
+        if target["admission"] == "retired":
+            expected_body = {k: v for k, v in existing.items() if k not in ("content_digest", "admission")}
+            candidate_body = {k: v for k, v in target.items() if k not in ("content_digest", "admission")}
+            if expected_body != candidate_body:
+                raise ModuleError("BindingMismatch", "retired record cannot alter identity payload")
+            self.records[key] = clone(target)
+        elif target != existing:
+            raise ModuleError("BindingMismatch", "exact registered identity not found")
+        self._retired_keys.add(key)
+        return identity(self.records[key])
+
     def inspect_binding(self, manifest, records):
         self.validator.check(manifest, "AssemblyManifest")
         if not manifest["implementations"]:
@@ -758,25 +968,78 @@ class Host:
         selected = {}
         for record in records:
             self._verify_record(record)
+            if record["admission"] == "retired" or (record["implementation_id"], record["version"]) in self._retired_keys:
+                raise ModuleError("AdmissionMismatch", "retired implementation cannot be bound")
             if record["module_id"] in selected:
                 raise ModuleError("BindingMismatch", "duplicate module in combination")
             selected[record["module_id"]] = record
+        combination_status = manifest.get("combination_status")
+        if combination_status is None:
+            combination_status = "temporary"
+        elif combination_status not in ("temporary", "official"):
+            raise ModuleError("BindingMismatch", "invalid combination_status")
+        if combination_status == "official":
+            for record in records:
+                if record["admission"] not in ("official", "management"):
+                    raise ModuleError("AdmissionMismatch", "official combination cannot include temporary implementation")
         edges = []
         interfaces = []
         for module in selected:
             for operation, contract in self.profile["modules"][module]["operations"].items():
-                interfaces.append(ref(module, operation, self.interface_version))
-                for target in contract["calls"]:
-                    target_module, target_op = target.split("/")
+                op_ver = self.operation_interface_version(module, operation)
+                interfaces.append(ref(module, operation, op_ver))
+                for call_spec in contract["calls"]:
+                    target_module, target_op, required_ver = self._parse_call_declaration(call_spec)
                     if target_module not in selected or target_op not in self.profile["modules"][target_module]["operations"]:
-                        raise ModuleError("BindingMismatch", "missing declared dependency: " + target)
-                    edges.append({"caller": ref(module, operation, self.interface_version),
-                                  "target": ref(target_module, target_op, self.interface_version)})
+                        raise ModuleError("BindingMismatch", "missing declared dependency: " + call_spec)
+                    target_ver = self.operation_interface_version(target_module, target_op)
+                    if required_ver is not None and required_ver != target_ver:
+                        raise ModuleError("BindingMismatch", "dependency interface version mismatch: " + call_spec)
+                    edges.append({"caller": ref(module, operation, op_ver),
+                                  "target": ref(target_module, target_op, target_ver)})
         roots = manifest["root_operations"]
         if not roots or len({digest(r) for r in roots}) != len(roots) or any(r not in interfaces for r in roots):
             raise ModuleError("BindingMismatch", "invalid root operation or exact interface version")
         return {**clone(manifest), "interfaces": interfaces, "dependency_edges": edges,
-                "environment_ref": clone(self.environment), "combination_status": "temporary"}
+                "environment_ref": clone(self.environment), "combination_status": combination_status}
+
+    def binding_status(self, binding_id):
+        live_runs = sorted(
+            rid for rid, bid in self.tasks.items()
+            if bid == binding_id and rid not in self._closed_runs
+        )
+        return {
+            "binding_id": binding_id,
+            "installed": binding_id in self.bindings,
+            "active_runs": live_runs,
+            "active_count": len(live_runs),
+            "unloaded": binding_id in self._unloaded_bindings,
+        }
+
+    def unload_binding(self, binding_id):
+        if binding_id == "bootstrap":
+            raise ModuleError("PermissionDenied", "bootstrap binding cannot be unloaded")
+        if binding_id not in self.bindings:
+            raise ModuleError("BindingMismatch", "unknown or already unloaded binding")
+        status = self.binding_status(binding_id)
+        has_active = status["active_count"] > 0 or any(
+            self._active_run_calls.get(rid, 0) > 0
+            for rid, bid in self.tasks.items()
+            if bid == binding_id
+        )
+        if has_active:
+            raise ModuleError("PermissionDenied", "binding still has active runs")
+        self.bindings.pop(binding_id)
+        self._unloaded_bindings.add(binding_id)
+        in_use = {
+            r["content_digest"]
+            for binding in self.bindings.values()
+            for r in binding["implementations"]
+        }
+        for digest_key in tuple(self.instances):
+            if digest_key not in in_use:
+                self.instances.pop(digest_key, None)
+        return {"binding_id": binding_id, "unloaded": True}
 
     def install_binding(self, manifest, records):
         binding = self.inspect_binding(manifest, records)
@@ -804,13 +1067,13 @@ class Host:
         self.tasks[run_id] = binding_id
         return {"run_id": run_id, "binding_id": binding_id}
 
-    def envelope(self, task, target, arguments, artifact_refs=None, parent=None, resources=None):
+    def envelope(self, task, target, arguments, artifact_refs=None, parent=None, resources=None, config_view=None):
         self.sequence += 1
         return {"protocol_version": "0.1.0-draft", "target": clone(target),
                 "context": {"run_id": task["run_id"], "binding_id": task["binding_id"],
                             "call_id": f"call-{self.sequence:05d}", "parent_call_id": parent,
                             "cancellation_ref": None, "trace_ref": "host-trace", "resource_scope_id": "isolated-run"},
-                "arguments": arguments, "config_view": clone(EMPTY_CONFIG),
+                "arguments": arguments, "config_view": clone(EMPTY_CONFIG if config_view is None else config_view),
                 "artifact_refs": artifact_refs or [],
                 "resource_handles": [clone(self.resources.records[token]) for token in resources or []]}
 
@@ -859,12 +1122,18 @@ class Host:
         declaration = self.profile["modules"][module]["operations"].get(operation)
         if declaration is None:
             return reject("UNKNOWN_OPERATION", "operation not declared")
-        if target["interface_version"] != self.interface_version:
+        expected_ver = self.operation_interface_version(module, operation)
+        if target["interface_version"] != expected_ver:
             return reject("VERSION_MISMATCH", "exact interface version required")
         if parent is None and target not in binding["root_operations"]:
             return reject("CAPABILITY_DENIED", "root operation not authorized")
-        if parent is not None and module + "/" + operation not in parent.declaration["calls"]:
-            return reject("UNDECLARED_DEPENDENCY", "caller did not declare this operation")
+        if parent is not None:
+            matched = any(
+                (t_mod, t_op) == (module, operation) and (t_ver is None or t_ver == target["interface_version"])
+                for t_mod, t_op, t_ver in (self._parse_call_declaration(c) for c in parent.declaration["calls"])
+            )
+            if not matched:
+                return reject("UNDECLARED_DEPENDENCY", "caller did not declare this operation")
         try:
             self.validator.check(request["arguments"], declaration["input"])
         except ContractError:
@@ -887,6 +1156,10 @@ class Host:
         except (ContractError, OSError):
             return reject("CAPABILITY_DENIED", "artifact reference or path not authorized")
         self._active_calls += 1
+        active_run_id = ctx["run_id"]
+        if not hasattr(self, "_active_run_calls"):
+            self._active_run_calls = {}
+        self._active_run_calls[active_run_id] = self._active_run_calls.get(active_run_id, 0) + 1
         self._remember_fields(request["arguments"], declaration.get("secret_inputs", []))
         self.trace.append({"event": "started", "request": self.redact(request),
                            "implementation": clone(selected[module])})
@@ -917,6 +1190,11 @@ class Host:
             finally:
                 api.active = False
                 self._active_calls -= 1
+                remaining_calls = self._active_run_calls.get(active_run_id, 1) - 1
+                if remaining_calls <= 0:
+                    self._active_run_calls.pop(active_run_id, None)
+                else:
+                    self._active_run_calls[active_run_id] = remaining_calls
         if self.resources.records:
             self.trace.append({"event": "resource_handles", "call_id": call_id,
                                "resource_handles": self.resources.snapshot()})
@@ -1073,12 +1351,20 @@ class CallAPI:
             finally:
                 self._stage_id = prior
 
-    def call(self, target, arguments, artifacts=None, resources=None):
+    @property
+    def config_view(self):
+        if not self.active:
+            raise ModuleError("PermissionDenied", "inactive call")
+        return clone(self._request["config_view"])
+
+    def call(self, target, arguments, artifacts=None, resources=None, config_view=None):
         if not self.active:
             raise ModuleError("PermissionDenied", "call frame has ended")
         for token in resources or []:
             self._host.resources._authorize(self, token, "forward")
-        envelope = self._host.envelope(self.context, target, arguments, artifacts, self.context["call_id"], resources)
+        effective_config = self._request["config_view"] if config_view is None else config_view
+        envelope = self._host.envelope(self.context, target, arguments, artifacts, self.context["call_id"],
+                                       resources, config_view=effective_config)
         return self._host.invoke(envelope, self)
 
     def path(self, resource, access):
@@ -1097,9 +1383,17 @@ class CallAPI:
             raise ContractError("artifact content identity mismatch")
         return path
 
-    def validate_record(self, record):
+    def validate_record(self, record, allow_new=False):
         self._require("validate_record")
-        self._host._verify_record(record)
+        self._host._verify_record(record, allow_new=allow_new)
+
+    def register_record(self, record):
+        self._require("register_record")
+        return self._host.register_record(record)
+
+    def retire_record(self, target):
+        self._require("retire_record")
+        return self._host.retire_record(target)
 
     def inspect_binding(self, manifest, records):
         self._require("inspect_binding")
@@ -1109,6 +1403,18 @@ class CallAPI:
         self._require("install_binding")
         return self._host.install_binding(manifest, records)
 
+    def binding_status(self, binding_id):
+        self._require("binding_status")
+        return self._host.binding_status(binding_id)
+
+    def unload_binding(self, binding_id):
+        self._require("unload_binding")
+        return self._host.unload_binding(binding_id)
+
+    def end_run(self, run_id):
+        self._require("end_run")
+        self._host.end_run(run_id)
+
     def catalog_snapshot(self):
         self._require("catalog_snapshot")
         return clone(self._host.catalog["implementations"])
@@ -1117,9 +1423,10 @@ class CallAPI:
         self._require("new_task")
         return self._host.new_task(run_id, binding_id)
 
-    def invoke_root(self, task, target, arguments, artifacts=None, overrides=None):
+    def invoke_root(self, task, target, arguments, artifacts=None, overrides=None, config_view=None):
         self._require("invoke_root")
-        envelope = self._host.envelope(task, target, arguments, artifacts)
+        effective_config = self._request["config_view"] if config_view is None else config_view
+        envelope = self._host.envelope(task, target, arguments, artifacts, config_view=effective_config)
         # Explicit malformed-envelope fault injection is confined to the test module.
         if overrides:
             envelope.update(clone(overrides))

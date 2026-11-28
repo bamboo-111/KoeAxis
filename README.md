@@ -1,57 +1,40 @@
 # KoeAxis
 
-日语语音转写、对齐、说话人处理、校对与字幕导出工具。本分支将模块化固定链候选与旧 CLI/Web 实现一起发布，保留旧远端提交历史，但不合入本地重构过程中的大体积审计仓库。
+纯官方模块化日语音频转写、对齐、说话人识别、Gemini 原生 LLM 校对翻译与字幕导出运行时（路线 B 阶段 0–5 全量收口版本）。
 
-## 当前状态
+## 核心特性
 
-- 模块化入口位于 `modules/temporary/real_chain_runner/launch.py`，默认**只检查**，只有显式 `--execute` 才执行模型、工具和在线阶段。
-- `host/` 负责契约、源码捕获和依赖身份校验；`compat/legacy/` 保存固定链仍调用的旧业务实现，不再依赖开发者机器上的旧仓库。
-- 根目录 `main.py`、`webapp.py` 保留旧 CLI/Web 入口；它们不是模块化启动器的别名。
-- 验证范围是离线定向回归、合成输入及真实 Host 的重型边界替身。**不是生产放行、真实模型兼容认证、完整质量通过或性能改善证明。** 历史质量 FAIL/WARN 不因发布而改变。
-- `temporary` 目录名和实验计划名保留其候选身份；并非所有历史迁移切片都在本发布包中。
+- **最小化可信宿主 (`host/`)**：`HOST_VERSION = "0.2.0"` 负责声明式契约校验、SHA-256 源码捕获、Rust 风格作用域资源句柄 (`stage_worker` / `execution_lock`)、受控版本化热更新协调器 (`HotUpdateCoordinator`) 与零旁路调用路由。
+- **24 个正式主链路模块 + 7 个正式运维模块 (`modules/official/`)**：
+  - 12 阶段固定生产链全部晋升为 `admission = "official"`（`24 official + 0 temporary`，零旧仓/外部动态旁路）；
+  - 官方运维与热更新层提供标准库 WebUI 服务、作业队列、作业级重试、音频 TTL 清理、零例外发布构建与 `/proc` 观测能力。
+- **纯 Gemini-native LLM 与音频校对管线**：
+  - 文本与音频二阶段校对统一采用 `gemini-4-hydrogen-xhigh` 原生 `generateContent` 协议，支持分阶段默认推理强度（`split=medium`、`translate=medium`、`audio_review=high`）及环境变量覆盖；
+  - 合入结构化优化：可疑句漏斗过滤、数值/单位改写守卫、邻近句批量音频合并、云端 ASR 与声纹预取异步重叠执行、对齐状态分类与 InterFM 等站点大小写规范化。
 
-## 快速开始：模块化候选
+## 目录结构
 
-使用 Python **3.12**，在仓库根目录执行：
+- `host/` — 最小宿主内核、契约与资源生命周期控制
+- `modules/official/` — 24 个主链路模块 + 7 个运维与发布模块
+- `modules/management/` — 注册表、装配与制品存储管理模块
+- `modules/temporary/b00/` — 宿主最小基础设施闭环回归测试包
+- `module-registry/` — 契约 Profile、内容寻址 Catalog、Plan 登记与隔离 `json-repair`
+- `experiments/specifications/` & `experiments/references/` — B00/管理规范与公共提示词/术语/声纹模板
+- `deploy/server/` & `tools/` — 容器与 systemd 示例模板、发布审计器、运维薄转发入口
+- `tests/` — 21 套回归测试（纯离线假替身与确定性宿主校验）
+- `docs/` — 现行架构、模块准入、运行规格与开发规范（`docs/00-status.md` 为入口）
 
-```sh
-python -m venv .venv312
-# 激活环境；Windows: .venv312\Scripts\activate
-# POSIX: source .venv312/bin/activate
-python -m pip install -r requirements-runtime.txt
-python -B tools/build_runtime.py
-python -B tools/verify_release.py
+## 快速检查与测试
+
+使用 Python 3.12 环境在仓库根目录执行（Windows 请设置 `PYTHONUTF8=1`）：
+
+```bash
+# 1. B00 最小基础设施宿主闭环验证
+python -B -m host --plan experiments/specifications/b00-minimal.json --output runs/verify-b00
+
+# 2. 零例外发布闭环审计
+python -B tools/server/build_release.py --check
+
+# 3. 运行全量单元测试（无网络、无大模型权重依赖）
+python -B -m unittest discover -s tests -p "test_*.py" -v
 ```
-
-`requirements-runtime.txt` 固定离线 Host/替身回归所需版本，不包含真实 ASR、GPU、MFA 的全部依赖。`build_runtime.py` 不下载或安装内容：它从当前安装环境生成本机 `module-registry/`，验证版本、分发文件和仓库源码摘要。安装环境或受控源码变化后应重新构建；运行时仍拒绝摘要不匹配。
-
-验证日志默认写入被忽略的 `verify-out/<唯一编号>/`；三个历史档案专用测试因本包不携带原始档案而明确跳过。无需获取重构仓库的 Git 提交或真实节目产物。
-
-## 使用入口
-
-- 旧 CLI：`python -B main.py --help`
-- 旧 Web：`python -B webapp.py`（需额外 Web/模型依赖）
-- 固定链检查：复制 `modules/temporary/real_chain_runner/config.example.json` 到本地私有配置，替换全部模型、媒体、工具和资源路径后执行：
-
-```sh
-python -B modules/temporary/real_chain_runner/launch.py --config /absolute/path/to/config.json
-```
-
-配置示例使用 Windows 绝对路径占位符，其他平台必须改为相应的绝对路径。检查成功只表示路径及资源分发检查通过，不表示模型可运行或服务可用。真正执行还需要明确的在线环境开关、凭据及新的输出目录，详见 `docs/installation.md`。
-
-## 仓库内容
-
-| 路径 | 用途 |
-| --- | --- |
-| `host/` | 契约及加载宿主 |
-| `modules/temporary/` | 固定链与阶段适配器、评测辅助 |
-| `compat/legacy/` | 兼容业务源码、提示词、旧测试/工具及部署示例 |
-| `runtime/` | 便携 registry 模板、依赖版本和来源说明 |
-| `experiments/specifications/` | 已选择的计划声明 |
-| `experiments/references/` | 运行时使用的版本化节目规则 |
-| `tests/` | 定向回归和自包含源码基线夹具 |
-| `docs/` | 安装与迁移说明 |
-
-不包含模型权重、媒体、声纹嵌入、私有配置、批量 API 请求日志、历史运行产物、内部工单或会话交接。代码运行需要的提示词 `.md` 和第三方许可证不是过程文档，仍保留。
-
-安装和边界见 `docs/installation.md`；与旧布局的差异见 `docs/migration.md`。

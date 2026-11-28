@@ -1,0 +1,32 @@
+{
+  "plan_id": "CHAIN-READY-001",
+  "required_environment": ["GEMINI_API_KEY", "REAL_LLM_STAGES_ONLINE"],
+  "config": {
+    "media": "/opt/koeaxis/input/media.wav",
+    "model_cache": "/opt/koeaxis/models/cache",
+    "enrollment": "/opt/koeaxis/input/enrollment.json",
+    "weights": "/opt/koeaxis/models/speaker/weights.pt",
+    "memory": "/opt/koeaxis/input/memory.json",
+    "device": "cpu",
+    "proofread_realign_device": "cpu",
+    "retry": false,
+    "short_window_asr": false,
+    "on_content_mismatch": "keep_initial",
+    "align_resources": {
+      "device": "cpu",
+      "cache": "/opt/koeaxis/models/cache",
+      "align_model": "/opt/koeaxis/models/forced-aligner",
+      "mfa_exe": "/opt/koeaxis/mfa/bin/mfa",
+      "mfa_dictionary": "/opt/koeaxis/mfa/models/japanese.dict",
+      "mfa_acoustic": "/opt/koeaxis/mfa/models/japanese.zip"
+    },
+    "prepare_options": ["--eager-segment-export"],
+    "cloud_asr": {
+      "backend": "cloud", "fallback": "none", "protocol": "filetrans", "mode": "block",
+      "model": "qwen-audio-3.1-asr-flash-filetrans", "parameters": {"language_hints": ["ja"]},
+      "timeout": 30, "get_retry_limit": 2, "get_retry_backoff_seconds": [1, 2],
+      "post_retry_limit": 0, "poll_interval": 2, "poll_limit": 150, "concurrency": 1
+    },
+    "transcribe_options": []
+  }
+}

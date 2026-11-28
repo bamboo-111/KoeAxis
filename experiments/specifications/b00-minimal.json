@@ -1,0 +1,21 @@
+{
+  "id": "B00-MIN-001",
+  "version": "3",
+  "purpose": "Isolated temporary infrastructure loop; no legacy equivalence or phase acceptance",
+  "entry": {"module_id": "test.b00", "operation_id": "run", "interface_version": "0.1.0-b00"},
+  "profile": "b00-minimal-v1",
+  "owner": "test.b00",
+  "input_identity": "controlled JSON literals in content-addressed suite.py; no historical input",
+  "allowed_variable": "test.b00.worker settings.label v1 versus v2 in separately bound tasks",
+  "order": ["register exact candidates", "validate and load explicit combinations", "test binding and dispatch boundaries", "test errors and fixture side effects", "compare exact fixture bytes", "run declared source/cache/link regressions and source-tree snapshot comparison", "save report and trace checkpoint"],
+  "repetitions": 1,
+  "failure_policy": "stop on first failed assertion; keep partial artifacts; no retries",
+  "randomness": "none",
+  "cache_policy": "mandatory python -B -m host; runtime dont_write_bytecode; source-byte snapshots only; injected stale pyc exists only inside fresh fixture area and is removed",
+  "permissions": {"write": "new runs/experiments/B00-MIN-* directory only, including a test-only source-tree copy and child reports", "read": "declared source identities, own fixtures, and guarded file snapshots of host/modules/module-registry", "network": false, "models": false, "processes": "declared integrity tests only: Windows mklink /J for isolated junction fixtures; Python -B children in isolated source copy for startup audit and GBK/ASCII/broken-stdout CLI regression; no business subprocesses", "credentials": false},
+  "oracle": "exact identity, call count, fields, bytes and recorded effects; no dynamic exemptions",
+  "required_evidence": ["registry/*.json", "fixtures/*.json", "evidence/report.json", "evidence/snapshot.json"],
+  "not_accepted": ["P1", "P2", "B00 full package", "legacy business", "runtime hot update", "official admission"]
+  ,"source_probe_contract": {"module": "test.b00.integrity", "area": "fixtures/integrity", "capture": "relative file plus exact SHA256 -> call-local opaque source token", "inspect": "execute captured bytes with the production loader, return JSON PROBE_VALUE only", "links": "file, parent directory, dangling and Windows junction; targets outside sandbox but inside fresh experiment; construction failure recorded unverified", "startup_trust_root": "Python interpreter and host/__init__.py; same guarded_path function protects bootstrap reads/walks and runtime paths; other host files compiled from verified snapshots", "copy_startup_fixture": "copy guarded source trees and plan into own fresh fixture directory; no real-workspace mutation", "startup_regression": "actual copied host/__init__.py under a child audit hook; link target open/scandir attempts recorded and blocked; no CLI dispatch required", "cli_regression": "real CLI in copy with declared content-identified Unicode fixture implementation, GBK/ASCII stdout and write/flush failure injection; fixture identity is not promoted to main catalog"},
+  "cli_output_contract": "ASCII-escaped JSON (ensure_ascii=True), parseable as ASCII/UTF-8/GBK; completed-run exit 0/1 is preserved on output transport failure, separately diagnosed on stderr; startup failure remains 2"
+}

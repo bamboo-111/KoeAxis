@@ -1,0 +1,12 @@
+{
+  "id": "OPS-V020-001",
+  "version": "1",
+  "entry": {
+    "module_id": "entry.web_api",
+    "operation_id": "status",
+    "interface_version": "0.2.0-ops"
+  },
+  "profile": "ops-v020",
+  "owner": "entry.web_api",
+  "purpose": "Official operational runtime modules (WebUI, jobs, retry, retention, observe, distribution)."
+}

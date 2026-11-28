@@ -1,0 +1,16 @@
+# Example only; replace paths and user. This is a DRY RUN, but can create a
+# sensitive manifest in the job root. Protect directory and manifest access.
+# For deletion, separately design and verify isolation: stop all writers, job
+# restarts and other purgers; prevent writes/renames of root, ancestors and
+# descendants. --exclusive-tree is only an operator assertion, NOT a lock or a
+# guarantee. Do not enable destructive purge without that external protection.
+[Unit]
+Description=KoeAxis expired audio purge preview
+
+[Service]
+Type=oneshot
+User=koeaxis
+Group=koeaxis
+WorkingDirectory=/opt/koeaxis
+EnvironmentFile=/etc/koeaxis/server.env
+ExecStart=/opt/koeaxis-venv/bin/python -B -m modules.official.storage_retention.purge_audio --root /opt/koeaxis/runs/experiments --dry-run

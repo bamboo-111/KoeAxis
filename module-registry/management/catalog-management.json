@@ -1,0 +1,125 @@
+{
+  "profile": "management-v020",
+  "admission": "management",
+  "exemptions": [
+    "mgmt-module-registry",
+    "mgmt-assembly",
+    "mgmt-storage-artifacts"
+  ],
+  "bootstrap": [
+    [
+      "mgmt-module-registry",
+      "0.2.0"
+    ],
+    [
+      "mgmt-assembly",
+      "0.2.0"
+    ],
+    [
+      "mgmt-storage-artifacts",
+      "0.2.0"
+    ]
+  ],
+  "implementations": [
+    {
+      "module_id": "module.registry",
+      "implementation_id": "mgmt-module-registry",
+      "version": "0.2.0",
+      "admission": "management",
+      "source": "modules/management/registry/operations.py",
+      "content_files": [
+        {
+          "path": "host/__main__.py",
+          "sha256": "e0e3fe0679860f02a1270a3811048ad096764ed2f4bea01dd4ba87a516a57999"
+        },
+        {
+          "path": "host/contracts.py",
+          "sha256": "aa7d87f348a492f19c7f795f051f8992a8d55235b5016128d9a5a245c027d0f5"
+        },
+        {
+          "path": "host/runtime.py",
+          "sha256": "003895756aeead85587dbe7fc0662947f00d7d15a47fed64e38dfac5c8c23d72"
+        },
+        {
+          "path": "module-registry/management/contracts-management.json",
+          "sha256": "af0e9331e4a83f735066fedbe6d81fd8309eb7a6701d691be2640e30b776cca4"
+        },
+        {
+          "path": "modules/management/registry/operations.py",
+          "sha256": "159537e336941d461219ce30fe61fc561ad36089cbec656ae6bcfd5fcbb5d938"
+        }
+      ],
+      "settings": {},
+      "update_level": "restart_required",
+      "content_digest": "e0f7171da0f631476d7be9db9e29546a745f02dd61898d879a9ca84462a6cd3c"
+    },
+    {
+      "module_id": "assembly",
+      "implementation_id": "mgmt-assembly",
+      "version": "0.2.0",
+      "admission": "management",
+      "source": "modules/management/assembly/operations.py",
+      "content_files": [
+        {
+          "path": "host/__main__.py",
+          "sha256": "e0e3fe0679860f02a1270a3811048ad096764ed2f4bea01dd4ba87a516a57999"
+        },
+        {
+          "path": "host/contracts.py",
+          "sha256": "aa7d87f348a492f19c7f795f051f8992a8d55235b5016128d9a5a245c027d0f5"
+        },
+        {
+          "path": "host/runtime.py",
+          "sha256": "003895756aeead85587dbe7fc0662947f00d7d15a47fed64e38dfac5c8c23d72"
+        },
+        {
+          "path": "module-registry/management/contracts-management.json",
+          "sha256": "af0e9331e4a83f735066fedbe6d81fd8309eb7a6701d691be2640e30b776cca4"
+        },
+        {
+          "path": "modules/management/assembly/operations.py",
+          "sha256": "e9c764a708d00ba4292c662a65bf28e4a9a4e4424cc159849652f5a8098ce18e"
+        },
+        {
+          "path": "experiments/specifications/management-v020.json",
+          "sha256": "dac14aea9004d90eb60dc3c7d9a5cdd33ef68e83c4d902ac2e85caccae01c4e6"
+        }
+      ],
+      "settings": {},
+      "update_level": "restart_required",
+      "content_digest": "fb12baa171102a2ba46ff5be331028ce7f108873f790edce3939aadc5cf2eb8f"
+    },
+    {
+      "module_id": "storage.artifacts",
+      "implementation_id": "mgmt-storage-artifacts",
+      "version": "0.2.0",
+      "admission": "management",
+      "source": "modules/management/storage/operations.py",
+      "content_files": [
+        {
+          "path": "host/__main__.py",
+          "sha256": "e0e3fe0679860f02a1270a3811048ad096764ed2f4bea01dd4ba87a516a57999"
+        },
+        {
+          "path": "host/contracts.py",
+          "sha256": "aa7d87f348a492f19c7f795f051f8992a8d55235b5016128d9a5a245c027d0f5"
+        },
+        {
+          "path": "host/runtime.py",
+          "sha256": "003895756aeead85587dbe7fc0662947f00d7d15a47fed64e38dfac5c8c23d72"
+        },
+        {
+          "path": "module-registry/management/contracts-management.json",
+          "sha256": "af0e9331e4a83f735066fedbe6d81fd8309eb7a6701d691be2640e30b776cca4"
+        },
+        {
+          "path": "modules/management/storage/operations.py",
+          "sha256": "d7c0507ee222dcd46998982f0f421d3d974d3531f7d6e0f54e444882156fc9c8"
+        }
+      ],
+      "settings": {},
+      "update_level": "restart_required",
+      "content_digest": "2ab47db1750497555e2663444cc5ea5f55770f8379a0bd40e2fd863b52db7a35"
+    }
+  ]
+}

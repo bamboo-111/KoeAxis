@@ -1,0 +1,46 @@
+# Pinned to the versions in the legacy Python 3.12.10 venv that produced the
+# local reference runs (checked 2026-11-01). Direct dependencies only; pip
+# resolves the rest. Not a proven minimal closure: unused packages may remain.
+# Install CPU torch first, from the PyTorch CPU index:
+#   pip install torch==2.11.0 torchaudio==2.11.0 torchvision==0.26.0 --index-url https://download.pytorch.org/whl/cpu
+# The qwen_asr SOURCE comes from the release archive (legacy/), but the resource manifest also checks the
+# qwen-asr and json-repair DISTRIBUTIONS: provision_linux.sh step 5 installs both with --no-deps.
+# MFA is provisioned separately via micromamba (see docs/312-server-mfa-linux-check.md).
+transformers==4.57.6
+tokenizers==0.22.2
+safetensors==0.7.0
+huggingface_hub==0.36.2
+accelerate==1.12.0
+numpy==2.4.4
+scipy==1.17.1
+soundfile==0.13.1
+librosa==0.11.0
+numba==0.65.1
+llvmlite==0.47.0
+resampy==0.4.3
+soxr==1.0.0
+av==17.0.1
+silero-vad==6.2.1
+audio-separator==0.44.3
+pyannote-onnx==0.1.1
+onnxruntime==1.27.0
+tqdm==4.67.3
+orjson==3.11.8
+typing-extensions==4.15.0
+httpx==0.28.1
+pydantic==2.13.3
+PyYAML==6.0.3
+regex==2026.4.4
+requests==2.33.1
+filelock==3.25.2
+psutil==7.2.2
+packaging==26.2
+fugashi==1.5.2
+unidic-lite==1.0.8
+onnx2torch-py313==1.6.0
+rotary-embedding-torch==0.6.5
+# Needed by the legacy align stage (installed on vps1 on 2026-11-02; nagisa pulls DyNet38):
+nagisa==0.2.11
+soynlp==0.0.493
+pytz==2026.1.post1
+sox==1.5.0

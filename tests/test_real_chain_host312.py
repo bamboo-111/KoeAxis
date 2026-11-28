@@ -10,33 +10,130 @@ import json
 import os
 import pathlib
 import shutil
+import socket
 import sys
 import tempfile
+import threading
 import unittest
 import uuid
 import wave
 from unittest.mock import patch
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-OLD = pathlib.Path(__file__).resolve().parents[1] / "compat" / "legacy"
-sys.path.insert(0, str(ROOT))
-spec = importlib.util.spec_from_file_location('_host312_legacy_guard', ROOT/'modules/temporary/real_align_recovery/chain.py')
-guard = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(guard)
-guard.protect_legacy(OLD)
-sys.path.insert(0, str(OLD))
-import tests.test_real_chain_bind as bind
-from tests.test_real_chain_bind import Binder, completion
+ISO_SITE = ROOT / 'module-registry/real_chain_runner/resources/json-repair-0.58.3/site-packages'
+for p in (str(ISO_SITE), str(ROOT)):
+    if p in sys.path:
+        sys.path.remove(p)
+    sys.path.insert(0, p)
+
+
+def _ensure_isolated_json_repair():
+    import importlib
+    iso_str = str(ISO_SITE)
+    if iso_str in sys.path:
+        sys.path.remove(iso_str)
+    sys.path.insert(0, iso_str)
+    for k in list(sys.modules):
+        if k == 'json_repair' or k.startswith('json_repair.'):
+            sys.modules.pop(k, None)
+    importlib.invalidate_caches()
+
+
+def completion(text):
+    message = type("Message", (), {"content": text})()
+    choice = type("Choice", (), {"message": message})()
+    usage = type("Usage", (), {"prompt_tokens": 4, "completion_tokens": 2})()
+    return type("Completion", (), {"choices": [choice], "usage": usage})()
+
+
+def payload_text(payload):
+    chunks = []
+    if not isinstance(payload, dict):
+        return ""
+    system = payload.get("systemInstruction")
+    if isinstance(system, dict):
+        for part in system.get("parts") or []:
+            if isinstance(part, dict) and part.get("text"):
+                chunks.append(str(part["text"]))
+    for item in payload.get("contents") or []:
+        if not isinstance(item, dict):
+            continue
+        for part in item.get("parts") or []:
+            if isinstance(part, dict) and part.get("text"):
+                chunks.append(str(part["text"]))
+    return "\n".join(chunks)
+
+
+def fixed_gemini(text):
+    import json as _json
+    import re
+    if "Prefer merged text" in text:
+        ids = [int(item) for item in re.findall(r'"id":(\d+)', text)]
+        groups = [[item] for item in ids] or [[1]]
+        return _json.dumps({"groups": groups}, ensure_ascii=False)
+    if "待校对字幕" in text:
+        section = text.split("待校对字幕：", 1)[-1].split("后文", 1)[0]
+        ids = re.findall(r'"id":"([^"]+)"', section)
+        body = [{"id": item, "verdict": "ok"} for item in ids] or [{"id": "1", "verdict": "ok"}]
+        return _json.dumps(body, ensure_ascii=False)
+    if "<input_subtitle>{}</input_subtitle>" in text:
+        return "{}"
+    match = re.search(r"<input_subtitle>(\{.*?\})</input_subtitle>", text, re.S)
+    if match:
+        payload = _json.loads(match.group(1))
+        if isinstance(payload, dict) and payload:
+            return _json.dumps({key: "合成简体甲" for key in payload}, ensure_ascii=False)
+        return "{}"
+    return _json.dumps({"1": "合成简体甲"}, ensure_ascii=False)
+
+
+class Binder:
+    def __init__(self):
+        self.prompts = []
+        self.calls = 0
+        self.connects = []
+        self.lock = threading.Lock()
+        self._gemini = None
+        self._chat = None
+        self._connect = None
+        self._create = None
+
+    def install(self):
+        def connect(sock, address):
+            self.connects.append(repr(address))
+            raise AssertionError("network connect blocked: %s" % (address,))
+
+        self._connect = socket.socket.connect
+        self._create = socket.create_connection
+        socket.socket.connect = connect
+        socket.create_connection = lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("create_connection blocked"))
+
+    def restore(self):
+        if self._connect is not None:
+            socket.socket.connect = self._connect
+        if self._create is not None:
+            socket.create_connection = self._create
 
 
 class HostFullPath(unittest.TestCase):
     def setUp(self):
         import numpy as np
-        from qwen_asr.commands import stages
-        from qwen_asr.models import SpeechRegion, TranscriptSegment, AlignedSegment, AlignedToken
-        from qwen_asr.speaker import voiceprint
-        import qwen_asr.mimo_requests as mimo
-        self.temp = pathlib.Path(tempfile.mkdtemp(prefix='host312-input-', dir=os.environ['PI_SCRATCH_DIR']))
+        from modules.official.common.models import (
+            AlignedSegment as OffAlignedSegment,
+            AlignedToken as OffAlignedToken,
+            SpeechRegion as OffSpeechRegion,
+            TranscriptSegment as OffTranscriptSegment,
+        )
+        from modules.official.provider_text_llm import gemini_native as official_gemini_native
+        from modules.official.provider_text_llm import llm_client as official_llm_client
+        from modules.official.provider_audio_llm import mimo_requests as official_mimo
+        from modules.official.stage_align import aligner as official_align_aligner
+        from modules.official.stage_align import operations as official_align_ops
+        from modules.official.stage_prepare import prepare_runner as official_prepare_runner
+        from modules.official.stage_speaker import voiceprint as official_voiceprint
+        from modules.official.stage_transcribe import transcribe_runner as official_transcribe_runner
+        scratch = os.environ.get('PI_SCRATCH_DIR')
+        self.temp = pathlib.Path(tempfile.mkdtemp(prefix='host312-input-', dir=scratch))
         self.output = 'runs/experiments/CHAIN-READY-HOST312-TEST-' + uuid.uuid4().hex
         self.addCleanup(shutil.rmtree, ROOT / self.output, True)
         self.addCleanup(shutil.rmtree, self.temp, True)
@@ -56,37 +153,38 @@ class HostFullPath(unittest.TestCase):
             target.parent.mkdir(parents=True, exist_ok=True); shutil.copyfile(source, target); return target
         def export(source, segment):
             target = pathlib.Path(segment.audio_path); target.parent.mkdir(parents=True, exist_ok=True); shutil.copyfile(source, target)
-        class Vad:
-            def detect(self, audio): return [SpeechRegion(0.1, 3.8)]
+        class OffVad:
+            def detect(self, audio): return [OffSpeechRegion(0.1, 3.8)]
         owner = self
-        class ASR:
+        class OffASR:
             def __init__(self, **kwargs): pass
             def load(self): owner.model_calls.append('asr')
             def close(self): pass
             def run_batch(self, segments):
                 if owner.fail_asr: raise RuntimeError('synthetic ASR failure')
-                return [TranscriptSegment(s.segment_id, s.audio_path, s.global_start_time, s.global_end_time,
-                                          'こんにちは世界です', 'Japanese') for s in segments]
-        class Align:
+                return [OffTranscriptSegment(s.segment_id, s.audio_path, s.global_start_time, s.global_end_time,
+                                             'こんにちは世界です', 'Japanese') for s in segments]
+        class OffAlign:
             def __init__(self, **kwargs): pass
             def load(self): owner.model_calls.append('align')
             def close(self): pass
             def run_segment(self, s, cleanup=False):
-                return AlignedSegment(s.segment_id, s.audio_path, s.global_start_time, s.global_end_time,
-                    s.text, s.language, [AlignedToken(s.text, 0.1, 2.5)])
+                return OffAlignedSegment(s.segment_id, s.audio_path, s.global_start_time, s.global_end_time,
+                    s.text, s.language, [OffAlignedToken(s.text, 0.1, 2.5)])
         def load_speaker_model(weights, device):
             owner.model_calls.append('speaker')
             return object()
         def embeddings(samples, model, **kwargs):
             return np.tile(np.array([[1.0, 0.0]], dtype=np.float32), (20, 1))
-        replace(stages, 'extract_audio', extract)
-        replace(stages, 'create_vad_adapter', lambda *a, **kw: Vad())
-        replace(stages, 'export_segment_audio', export)
-        replace(stages, 'QwenASRTranscriber', ASR)
-        replace(stages, 'QwenForcedAligner', Align)
-        replace(voiceprint, 'load_redimnet', load_speaker_model)
-        replace(voiceprint, 'window_embeddings', embeddings)
-        default_gemini = bind.fixed_gemini
+        replace(official_prepare_runner, 'extract_audio', extract)
+        replace(official_prepare_runner, 'create_vad_adapter', lambda *a, **kw: OffVad())
+        replace(official_prepare_runner, 'export_segment_audio', export)
+        replace(official_transcribe_runner, 'QwenASRTranscriber', OffASR)
+        replace(official_align_aligner, 'QwenForcedAligner', OffAlign)
+        replace(official_align_ops, 'QwenForcedAligner', OffAlign)
+        replace(official_voiceprint, 'load_redimnet', load_speaker_model)
+        replace(official_voiceprint, 'window_embeddings', embeddings)
+        default_gemini = fixed_gemini
         def gemini_response(text):
             import re
             match = re.search(r'<input_subtitle>(\{.*?\})</input_subtitle>', text, re.S)
@@ -101,10 +199,18 @@ class HostFullPath(unittest.TestCase):
             if owner.fail_mimo:
                 raise RuntimeError('HTTP 401 Invalid API Key')
             return completion('[]')
-        replace(bind, 'fixed_gemini', gemini_response)
-        replace(mimo, 'chat_completion_create', mimo_http)
-        for key, value in {'REAL_LLM_STAGES_ONLINE':'1', 'GEMINI_API_KEY':'synthetic-key',
-                           'REAL_MIMO_ONLINE':'1', 'MIMO_API_KEY':'synthetic-key'}.items():
+        def official_gemini_http(*, model='', base_url='', api_key='', payload=None, timeout=180.0, **kwargs):
+            owner.binder.calls += 1
+            text = payload_text(payload)
+            return completion(gemini_response(text))
+        replace(sys.modules[__name__], 'fixed_gemini', gemini_response)
+        replace(official_gemini_native, 'generate_content', official_gemini_http)
+        replace(official_llm_client, 'gemini_generate_content', official_gemini_http)
+        replace(official_mimo, 'chat_completion_create', mimo_http)
+        for key, value in {'KOEAXIS_STAGE_ISOLATION':'0',
+                           'REAL_LLM_STAGES_ONLINE':'1', 'GEMINI_API_KEY':'synthetic-key',
+                           'GEMINI_BASE_URL':'https://synthetic.invalid/v1beta',
+                           'QIANWEN_API_KEY':''}.items():
             p = patch.dict(os.environ, {key:value}); p.start(); self.stack.append(p)
         audio = self.temp / 'input.wav'
         with wave.open(str(audio), 'wb') as wav:
@@ -124,6 +230,7 @@ class HostFullPath(unittest.TestCase):
                 'mfa_dictionary':str(self.temp/'dictionary'), 'mfa_acoustic':str(self.temp/'acoustic')}}
 
     def invoke(self):
+        _ensure_isolated_json_repair()
         from host.runtime import Host
         registration = json.loads((ROOT/'module-registry/real_chain_runner/plan-entry-312.json').read_text(encoding='utf-8'))
         if not hasattr(self, 'host'):
@@ -158,6 +265,11 @@ class HostFullPath(unittest.TestCase):
             'mimo_report': report['stages'][7]['report']}, ensure_ascii=True, sort_keys=True))
         self.assertEqual(self.model_calls, ['asr', 'align', 'speaker'])
 
+    def test_cpu_finish_device_through_real_host(self):
+        # Exercise the real Host union contract and runner forwarding with fake models.
+        self.config['proofread_realign_device'] = 'cpu'
+        self.test_success()
+
     def test_failure_stops_downstream(self):
         self.fail_asr = True
         result = self.invoke()
@@ -174,6 +286,8 @@ class HostFullPath(unittest.TestCase):
         self.assertEqual(result['outcome'], 'returned', result)
         report = result['returned']['report']['stages'][7]['report']
         self.assertTrue(report['business_ok'], report)
+        self.assertEqual(report['audio_provider'], 'gemini')
+        self.assertEqual(report['model_sent'], 'gemini-4-hydrogen-xhigh')
         self.assertGreater(report['suspect_count'], 0, report)
         self.assertGreater(report['batch_count'], 0, report)
         self.assertGreater(len(self.mimo_calls), 0)

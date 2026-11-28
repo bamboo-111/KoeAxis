@@ -1,0 +1,511 @@
+"""Official job queue and persistence service backing `service.jobs`."""
+from __future__ import annotations
+
+import json
+import os
+import re
+import secrets
+import shutil
+import signal
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+from modules.official.observe import progress_snapshot as ps
+from modules.official.service_jobs import jobconfig as jc
+
+MEDIA_EXT = {".wav", ".flac", ".mp3", ".m4a", ".aac", ".ogg", ".opus", ".mp4", ".mkv", ".webm"}
+LIMITS = {"media": 600 * 1024 * 1024, "enrollment": 1024 * 1024, "glossary": 2 * 1024 * 1024}
+JOB_ID = re.compile(r"\d{8}-\d{6}-[0-9a-f]{6}\Z")
+DEFAULT_GLOSSARY = "翻译对照.csv"
+RESULT_FILES = {
+    "srt": "work/export/subtitles.srt",
+    "ass": "work/export/subtitles.ass",
+    "normalized_srt": "work/subtitles.normalized.srt",
+}
+AUDIO_EXT = MEDIA_EXT
+FINISHED = ("completed", "failed", "cancelled")
+
+
+class App:
+    def __init__(
+        self,
+        root,
+        token,
+        ttl_hours=24,
+        keep=5,
+        python=None,
+        launch=None,
+        extra_args=None,
+        *,
+        host_runner=None,
+        start_worker=True,
+    ):
+        self.root = Path(root)
+        self.token = token
+        self.ttl = ttl_hours * 3600
+        self.keep = keep
+        self.python = python or sys.executable
+        self.launch = launch or "modules/official/workflow_job/launch.py"
+        self.extra_args = extra_args or []
+        self.host_runner = host_runner
+        self.web = self.root / "webui"
+        self.jobs_dir = self.web / "jobs"
+        self.uploads = self.web / "uploads"
+        self.cache = self.web / "asr-cache"
+        self.lib = self.root / "library"
+        for d in (
+            self.jobs_dir,
+            self.uploads,
+            self.cache,
+            self.lib / "enrollment",
+            self.lib / "glossary",
+        ):
+            d.mkdir(parents=True, exist_ok=True)
+        self.lock = threading.RLock()
+        self.wake = threading.Event()
+        self.procs = {}
+        self.media_probe_cache = {}
+        self.recover()
+        if start_worker:
+            threading.Thread(target=self.worker, daemon=True).start()
+
+    def path(self, job_id):
+        if not JOB_ID.fullmatch(job_id):
+            raise jc.OptionError("invalid_job_id")
+        return self.jobs_dir / (job_id + ".json")
+
+    def load(self, job_id):
+        path = self.path(job_id)
+        with self.lock:
+            try:
+                return json.loads(path.read_text(encoding="utf-8"))
+            except OSError:
+                return None
+
+    def save(self, job):
+        with self.lock:
+            tmp = self.jobs_dir / (job["id"] + ".tmp")
+            tmp.write_text(
+                json.dumps(job, ensure_ascii=False, indent=1) + "\n",
+                encoding="utf-8",
+                newline="\n",
+            )
+            os.replace(tmp, self.path(job["id"]))
+
+    def all_jobs(self):
+        out = []
+        with self.lock:
+            for p in sorted(self.jobs_dir.glob("*.json")):
+                if not JOB_ID.fullmatch(p.stem):
+                    continue
+                try:
+                    out.append(json.loads(p.read_text(encoding="utf-8")))
+                except (OSError, ValueError):
+                    pass
+        return out
+
+    def recover(self):
+        for job in self.all_jobs():
+            if job["state"] == "running":
+                job.update(state="failed", error="service_restarted", finished=time.time())
+                self.save(job)
+
+    def template(self):
+        return jc.load_json(self.root / "job-config.json")
+
+    def default_enrollment(self):
+        return jc.load_json(self.template()["config"]["enrollment"])
+
+    def options(self):
+        default = self.default_enrollment()
+        enrolls = [
+            {
+                "name": "default",
+                "label": "当前配置",
+                "members": sorted(default["members"]),
+                "model": default.get("model"),
+                "hop": default.get("hop"),
+                "default": True,
+            }
+        ]
+        for p in sorted((self.lib / "enrollment").glob("*.json")):
+            try:
+                info = jc.validate_enrollment(jc.load_json(p), default)
+                enrolls.append({"name": p.name, "label": p.name, **info, "default": False})
+            except (OSError, ValueError):
+                continue
+        glossaries = [{"name": "none", "label": "不使用", "default": False}]
+        for p in sorted((self.lib / "glossary").glob("*.csv")):
+            glossaries.append({"name": p.name, "label": p.name, "default": p.name == DEFAULT_GLOSSARY})
+        has_default = (self.lib / "glossary" / DEFAULT_GLOSSARY).is_file()
+        if not has_default:
+            glossaries[0]["default"] = True
+        return {
+            "enrollments": enrolls,
+            "glossaries": glossaries,
+            "prompt_versions": [
+                {"name": "v1", "label": "标准 v1", "default": False},
+                {"name": "v2", "label": "标准 v2", "default": True},
+            ],
+            "contexts": [
+                {"name": "", "label": "无", "default": True},
+                {"name": "togeradi-v1", "label": "节目上下文 togeradi-v1", "default": False},
+            ],
+            "max_custom_prompt": jc.MAX_CUSTOM_PROMPT,
+            "limits": LIMITS,
+            "media_ext": sorted(MEDIA_EXT),
+        }
+
+    def upload(self, kind, name, length, stream):
+        if kind not in LIMITS:
+            raise jc.OptionError("unknown_kind")
+        if not 0 < length <= LIMITS[kind]:
+            raise jc.OptionError("bad_size")
+        if shutil.disk_usage(self.root).free < length + 3 * 1024**3:
+            raise jc.OptionError("disk_space_low")
+        if kind == "media":
+            ext = Path(name).suffix.lower()
+            if ext not in MEDIA_EXT:
+                raise jc.OptionError("bad_extension")
+            uid = time.strftime("%Y%m%d-%H%M%S-") + secrets.token_hex(3)
+            dest_dir = self.uploads / uid
+            dest = dest_dir / ("media" + ext)
+            dest_dir.mkdir()
+            tmp = dest_dir / "part"
+        else:
+            safe = jc.safe_name(name)
+            if safe.lower().endswith(".json" if kind == "enrollment" else ".csv") is False:
+                raise jc.OptionError("bad_extension")
+            dest = self.lib / kind / safe
+            tmp = dest.with_name(secrets.token_hex(4) + ".part")
+            if dest.exists():
+                raise jc.OptionError("name_exists")
+        got = 0
+        try:
+            with open(tmp, "wb") as f:
+                while got < length:
+                    chunk = stream.read(min(1 << 20, length - got))
+                    if not chunk:
+                        raise jc.OptionError("truncated_upload")
+                    f.write(chunk)
+                    got += len(chunk)
+            if kind == "enrollment":
+                jc.validate_enrollment(jc.load_json(tmp), self.default_enrollment())
+            elif kind == "glossary":
+                jc.validate_glossary(tmp)
+            os.replace(tmp, dest)
+        except (ValueError, OSError):
+            tmp.unlink(missing_ok=True)
+            if kind == "media":
+                shutil.rmtree(dest_dir, ignore_errors=True)
+            raise
+        return {"upload_id": dest_dir.name, "name": name} if kind == "media" else {"name": dest.name}
+
+    def create_job(self, body):
+        template = self.template()
+        upload_id = body.get("media_upload")
+        if not isinstance(upload_id, str) or not JOB_ID.fullmatch(upload_id):
+            raise jc.OptionError("bad_media_upload")
+        media = (
+            next((self.uploads / upload_id).glob("media.*"), None)
+            if (self.uploads / upload_id).is_dir()
+            else None
+        )
+        if media is None:
+            raise jc.OptionError("media_upload_not_found")
+        if body.get("confirm_cost") is not True:
+            raise jc.OptionError("cost_not_confirmed")
+        enroll = body.get("enrollment", "default")
+        enroll_path = None
+        if enroll != "default":
+            enroll_path = self.lib / "enrollment" / jc.safe_name(enroll)
+            jc.validate_enrollment(jc.load_json(enroll_path), self.default_enrollment())
+        glossary = body.get("glossary", "default")
+        if glossary == "default":
+            glossary = DEFAULT_GLOSSARY if (self.lib / "glossary" / DEFAULT_GLOSSARY).is_file() else "none"
+        gpath = None
+        if glossary != "none":
+            gpath = self.lib / "glossary" / jc.safe_name(glossary)
+            if not gpath.is_file():
+                raise jc.OptionError("glossary_not_found")
+        version = body.get("prompt_version", "v2")
+        context = body.get("content_context", "")
+        custom = body.get("custom_prompt", "")
+        jc.validate_prompt(version, context, custom)
+        job_id = time.strftime("%Y%m%d-%H%M%S-") + secrets.token_hex(3)
+        cfg = jc.build_config(template, media, enroll_path)
+        jc.check_against_template(template, cfg)
+        (self.jobs_dir / (job_id + ".config.json")).write_text(
+            json.dumps(cfg, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
+            newline="\n",
+        )
+        job = {
+            "id": job_id,
+            "state": "queued",
+            "created": time.time(),
+            "started": None,
+            "finished": None,
+            "media_upload": upload_id,
+            "media_name": str(body.get("media_name", media.name))[:120],
+            "options": {
+                "enrollment": enroll,
+                "glossary": glossary,
+                "prompt_version": version,
+                "content_context": context,
+                "custom_prompt": custom,
+            },
+            "env": jc.job_environment(gpath, version, context, custom),
+            "run_dir": "runs/experiments/WEBUI-" + job_id,
+            "attempts": 0,
+            "error": None,
+        }
+        self.save(job)
+        self.wake.set()
+        return job
+
+    def cancel(self, job_id):
+        with self.lock:
+            job = self.load(job_id)
+            if job is None:
+                return None
+            if job["state"] == "queued":
+                job.update(state="cancelled", finished=time.time())
+                self.save(job)
+            elif job["state"] == "running" and job_id in self.procs:
+                job["cancel_requested"] = True
+                self.save(job)
+                self.kill(self.procs[job_id])
+            return job
+
+    def retry(self, job_id):
+        with self.lock:
+            job = self.load(job_id)
+            if job is None:
+                return None
+            if job["state"] not in ("failed", "cancelled"):
+                raise jc.OptionError("not_retryable")
+            if not (self.uploads / job["media_upload"]).is_dir():
+                raise jc.OptionError("audio_expired")
+            shutil.rmtree(self.root / job["run_dir"], ignore_errors=True)
+            job.update(state="queued", error=None, finished=None, started=None, cancel_requested=False)
+            self.save(job)
+            self.wake.set()
+            return job
+
+    def delete(self, job_id):
+        with self.lock:
+            job = self.load(job_id)
+            if job is None:
+                return False
+            if job["state"] in ("queued", "running"):
+                raise jc.OptionError("job_active")
+            self.remove_job(job)
+            return True
+
+    def remove_job(self, job):
+        shutil.rmtree(self.root / job["run_dir"], ignore_errors=True)
+        shutil.rmtree(self.uploads / job["media_upload"], ignore_errors=True)
+        for suffix in (".json", ".config.json", ".log"):
+            (self.jobs_dir / (job["id"] + suffix)).unlink(missing_ok=True)
+
+    @staticmethod
+    def kill(proc):
+        try:
+            os.killpg(proc.pid, signal.SIGTERM)
+        except (OSError, AttributeError):
+            proc.terminate()
+
+    def worker(self):
+        last_cleanup = 0
+        while True:
+            self.wake.wait(30)
+            self.wake.clear()
+            try:
+                while True:
+                    queued = [j for j in self.all_jobs() if j["state"] == "queued"]
+                    if not queued:
+                        break
+                    self.run(min(queued, key=lambda j: j["created"]))
+                if time.time() - last_cleanup > 600:
+                    last_cleanup = time.time()
+                    self.cleanup()
+            except Exception as exc:
+                print("worker error:", type(exc).__name__, file=sys.stderr, flush=True)
+
+    def seed_args(self):
+        files = list(self.cache.glob("*.json"))
+        if not files:
+            seed = self.root / "runs/experiments/seed-cache-run3"
+            if seed.is_dir():
+                for f in seed.glob("*.json"):
+                    shutil.copy2(f, self.cache / f.name)
+        return ["--seed-cloud-cache", str(self.cache)] if any(self.cache.glob("*.json")) else []
+
+    def run(self, job):
+        out = self.root / job["run_dir"]
+        shutil.rmtree(out, ignore_errors=True)
+        config_path = self.jobs_dir / (job["id"] + ".config.json")
+        with self.lock:
+            if (self.load(job["id"]) or {}).get("state") != "queued":
+                return
+            job.update(state="running", started=time.time(), attempts=job["attempts"] + 1, error=None)
+            self.save(job)
+        if self.host_runner is not None:
+            code = int(self.host_runner(job, config_path, out))
+        else:
+            cmd = [
+                self.python,
+                "-B",
+                self.launch,
+                "--config",
+                str(config_path),
+                "--output",
+                job["run_dir"],
+                "--execute",
+                *self.seed_args(),
+                *self.extra_args,
+            ]
+            env = dict(os.environ, **job["env"])
+            with open(self.jobs_dir / (job["id"] + ".log"), "ab") as log:
+                proc = subprocess.Popen(
+                    cmd,
+                    cwd=self.root,
+                    env=env,
+                    stdout=log,
+                    stderr=subprocess.STDOUT,
+                    start_new_session=True,
+                )
+                self.procs[job["id"]] = proc
+                code = proc.wait()
+            self.procs.pop(job["id"], None)
+        self.harvest_cache(out)
+        job = self.load(job["id"])
+        state = "completed" if code == 0 and (out / RESULT_FILES["srt"]).is_file() else "failed"
+        if job.get("cancel_requested"):
+            state = "cancelled"
+        job.update(
+            state=state,
+            finished=time.time(),
+            exit_code=code,
+            error=None if state == "completed" else (job.get("error") or "exit_%s" % code),
+        )
+        self.save(job)
+
+    def harvest_cache(self, out):
+        src = out / "work" / "cloud-asr-cache"
+        if src.is_dir():
+            for f in src.glob("*.json"):
+                if re.fullmatch(r"[0-9a-f]{64}\.json", f.name) and not (self.cache / f.name).exists():
+                    shutil.copy2(f, self.cache / f.name)
+
+    def cleanup(self):
+        now = time.time()
+        jobs = sorted(
+            (j for j in self.all_jobs() if j["state"] in FINISHED),
+            key=lambda j: j["finished"] or 0,
+        )
+        for job in jobs[: -self.keep] if self.keep else jobs:
+            self.remove_job(job)
+        for job in jobs[-self.keep :] if self.keep else []:
+            if (job["finished"] or now) + self.ttl < now:
+                run = self.root / job["run_dir"]
+                if run.is_dir():
+                    for p in run.rglob("*"):
+                        if p.is_file() and not p.is_symlink() and p.suffix.lower() in AUDIO_EXT:
+                            p.unlink(missing_ok=True)
+                shutil.rmtree(self.uploads / job["media_upload"], ignore_errors=True)
+
+    def view(self, job):
+        view = {
+            k: job.get(k)
+            for k in (
+                "id",
+                "state",
+                "created",
+                "started",
+                "finished",
+                "media_name",
+                "options",
+                "attempts",
+                "error",
+            )
+        }
+        view["audio_available"] = (self.uploads / job["media_upload"]).is_dir()
+        if job["state"] == "queued":
+            queue = sorted((j for j in self.all_jobs() if j["state"] == "queued"), key=lambda j: j["created"])
+            view["queue_position"] = [j["id"] for j in queue].index(job["id"]) + 1
+        if job["state"] == "completed":
+            q = self.root / job["run_dir"] / "work" / "final_quality.json"
+            try:
+                data = json.loads(q.read_text(encoding="utf-8"))
+                view["quality"] = {k: data[k] for k in ("status", "overall", "verdict") if k in data} or None
+            except (OSError, ValueError):
+                view["quality"] = None
+        return view
+
+    def media_duration(self, config):
+        media = config.get("config", {}).get("media")
+        if not isinstance(media, str) or not media:
+            return None
+        path = Path(media)
+        if not path.is_absolute():
+            path = self.root / path
+        try:
+            stat = path.stat()
+            key = (str(path), stat.st_size, stat.st_mtime_ns)
+        except OSError:
+            return None
+        with self.lock:
+            if key not in self.media_probe_cache:
+                try:
+                    result = subprocess.run(
+                        [
+                            "ffprobe",
+                            "-v",
+                            "error",
+                            "-show_entries",
+                            "format=duration",
+                            "-of",
+                            "default=noprint_wrappers=1:nokey=1",
+                            str(path),
+                        ],
+                        capture_output=True,
+                        text=True,
+                        timeout=10,
+                        check=True,
+                    )
+                    duration = ps.positive(result.stdout.strip())
+                except (OSError, subprocess.SubprocessError, ValueError):
+                    duration = None
+                if len(self.media_probe_cache) >= 128:
+                    self.media_probe_cache.clear()
+                self.media_probe_cache[key] = duration
+            return self.media_probe_cache[key]
+
+    def progress(self, job):
+        if job["state"] == "queued":
+            return {"run_status": "queued", **self.view(job)}
+        run = self.root / job["run_dir"]
+        try:
+            progress = json.loads((run / "work" / "progress.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            progress = None
+        marker = run / "launch-options.json"
+        started = marker.stat().st_mtime if marker.exists() else (job["started"] or time.time())
+        state = job["state"] if job["state"] in FINISHED else None
+        now = job["finished"] if job["state"] in FINISHED and job.get("finished") else time.time()
+        config = ps.read_json(self.jobs_dir / (job["id"] + ".config.json"))
+        duration, _ = ps.media_info(run, config)
+        if duration is None:
+            duration = self.media_duration(config)
+        expected, estimate = ps.historical_baseline(run, started, duration=duration, config=config)
+        snap = ps.build_snapshot(progress, expected, started, now, state, estimate)
+        cur = snap.get("current")
+        snap["cloud_upload"] = bool(
+            cur and cur["name"] == "transcribe" and job["state"] == "running" and cur["elapsed_s"] > 20
+        )
+        return snap

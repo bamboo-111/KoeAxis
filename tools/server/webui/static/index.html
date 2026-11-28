@@ -1,0 +1,213 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>KoeAxis 字幕流水线</title>
+<style>
+  :root { color-scheme: light dark; --bd: #8884; --muted: #888; --ok: #2a8f4e; --bad: #c0392b; --acc: #2d6cdf; }
+  body { font: 15px/1.5 system-ui, "Microsoft YaHei", sans-serif; max-width: 860px; margin: 0 auto; padding: 16px; }
+  h1 { font-size: 20px; } h2 { font-size: 16px; margin: 0 0 8px; }
+  section { border: 1px solid var(--bd); border-radius: 8px; padding: 12px 14px; margin: 14px 0; }
+  label { display: block; margin: 8px 0 2px; font-weight: 600; }
+  select, input[type=text], input[type=password], textarea { width: 100%; box-sizing: border-box; padding: 6px; font: inherit; }
+  textarea { min-height: 64px; }
+  button { font: inherit; padding: 6px 14px; cursor: pointer; }
+  button.primary { background: var(--acc); color: #fff; border: 0; border-radius: 6px; }
+  button:disabled { opacity: .5; cursor: default; }
+  .muted { color: var(--muted); font-size: 13px; }
+  .drop { border: 2px dashed var(--bd); border-radius: 8px; padding: 22px; text-align: center; }
+  .drop.over { border-color: var(--acc); }
+  .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .tag { padding: 1px 8px; border-radius: 10px; border: 1px solid var(--bd); font-size: 12px; }
+  .completed { color: var(--ok); } .failed { color: var(--bad); }
+  .warn { background: #f5a62322; border: 1px solid #f5a62366; border-radius: 6px; padding: 8px 10px; }
+  .job { border-top: 1px solid var(--bd); padding: 10px 0; }
+  #err { color: var(--bad); min-height: 1.4em; }
+  details > summary { cursor: pointer; }
+</style>
+</head>
+<body>
+<h1>KoeAxis 字幕流水线</h1>
+
+<section id="login" hidden>
+  <h2>访问令牌</h2>
+  <div class="row"><input type="password" id="tok" placeholder="/etc/koeaxis/webui.token 的内容" style="flex:1">
+  <button class="primary" id="tokOk">确定</button></div>
+</section>
+
+<div id="app" hidden>
+<section>
+  <h2>1. 上传音频</h2>
+  <div class="drop" id="drop">拖入音频文件，或 <input type="file" id="file" accept="audio/*,video/*"><div class="muted" id="fileInfo"></div></div>
+  <div class="muted" id="upState"></div>
+</section>
+
+<section>
+  <h2>2. 配置</h2>
+  <div class="muted">每一项默认就是当前服务器配置；不改动即与命令行跑法一致。</div>
+  <label for="enr">说话人声纹</label><select id="enr"></select>
+  <div class="muted" id="enrInfo"></div>
+  <label for="glo">翻译对照表</label><select id="glo"></select>
+  <label for="pv">提示词版本</label><select id="pv"></select>
+  <label for="ctx">节目上下文</label><select id="ctx"></select>
+  <label for="cp">追加提示词（可选，<span id="cpMax"></span> 字以内）</label><textarea id="cp"></textarea>
+  <details><summary class="muted">上传新的声纹 / 翻译对照表到选项库</summary>
+    <div class="row" style="margin-top:6px">声纹 json：<input type="file" id="libEnr" accept=".json"><button id="libEnrBtn">上传</button></div>
+    <div class="row" style="margin-top:6px">对照表 csv（UTF-8，列 group,source,target,note）：<input type="file" id="libGlo" accept=".csv"><button id="libGloBtn">上传</button></div>
+    <div class="muted">声纹须与当前部署的模型、权重文件一致，上传时会校验。</div>
+  </details>
+</section>
+
+<section>
+  <h2>3. 运行</h2>
+  <button class="primary" id="run" disabled>开始运行</button>
+  <span id="err"></span>
+</section>
+
+<section>
+  <h2>任务</h2>
+  <div id="jobs" class="muted">加载中...</div>
+</section>
+</div>
+
+<script src="/koeaxis-progress.js"></script>
+<script>
+const $ = (id) => document.getElementById(id);
+let TOKEN = localStorage.getItem("koeaxis_token") || "", OPTS = null, UPLOAD = null;
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const STATE = { queued: "排队中", running: "运行中", completed: "已完成", failed: "失败", cancelled: "已取消" };
+
+async function api(path, opt = {}) {
+  const r = await fetch("/api" + path, { ...opt, headers: { ...(opt.headers || {}), Authorization: "Bearer " + TOKEN }, cache: "no-store" });
+  if (r.status === 401) { showLogin(); throw new Error("未授权"); }
+  return r;
+}
+async function json(path, opt) {
+  const r = await api(path, opt), d = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(d.error || ("HTTP " + r.status));
+  return d;
+}
+function showLogin() { $("login").hidden = false; $("app").hidden = true; }
+$("tokOk").onclick = () => { TOKEN = $("tok").value.trim(); localStorage.setItem("koeaxis_token", TOKEN); init(); };
+
+function fill(sel, items, fmt) {
+  sel.innerHTML = items.map((o) => `<option value="${esc(o.name)}"${o.default ? " selected" : ""}>${esc(fmt(o))}${o.default ? "（当前配置）" : ""}</option>`).join("");
+}
+async function loadOptions() {
+  OPTS = await json("/options");
+  fill($("enr"), OPTS.enrollments, (o) => o.label);
+  fill($("glo"), OPTS.glossaries, (o) => o.label);
+  fill($("pv"), OPTS.prompt_versions, (o) => o.label);
+  fill($("ctx"), OPTS.contexts, (o) => o.label);
+  $("cpMax").textContent = OPTS.max_custom_prompt;
+  showEnr();
+}
+function showEnr() {
+  const o = OPTS.enrollments.find((x) => x.name === $("enr").value);
+  $("enrInfo").textContent = o ? `成员：${o.members.join("、")}；模型 ${o.model}；hop ${o.hop}` : "";
+}
+$("enr").onchange = showEnr;
+
+async function putFile(kind, file, name) {
+  const r = await api(`/upload?kind=${kind}&name=${encodeURIComponent(name || file.name)}`, { method: "PUT", body: file });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(d.error || ("HTTP " + r.status));
+  return d;
+}
+async function chooseMedia(file) {
+  if (!file) return;
+  UPLOAD = null; refreshRun();
+  $("fileInfo").textContent = `${file.name}  (${(file.size / 1048576).toFixed(1)} MB)`;
+  $("upState").textContent = "上传中...";
+  try { UPLOAD = await putFile("media", file); $("upState").textContent = "上传完成"; }
+  catch (e) { $("upState").textContent = "上传失败：" + e.message; }
+  refreshRun();
+}
+$("file").onchange = (e) => chooseMedia(e.target.files[0]);
+const drop = $("drop");
+drop.ondragover = (e) => { e.preventDefault(); drop.classList.add("over"); };
+drop.ondragleave = () => drop.classList.remove("over");
+drop.ondrop = (e) => { e.preventDefault(); drop.classList.remove("over"); chooseMedia(e.dataTransfer.files[0]); };
+for (const [kind, inp, btn] of [["enrollment", "libEnr", "libEnrBtn"], ["glossary", "libGlo", "libGloBtn"]]) {
+  $(btn).onclick = async () => {
+    const f = $(inp).files[0]; if (!f) return;
+    try { await putFile(kind, f); await loadOptions(); $("err").textContent = ""; }
+    catch (e) { $("err").textContent = "上传失败：" + e.message; }
+  };
+}
+function refreshRun() { $("run").disabled = !UPLOAD; }
+$("run").onclick = async () => {
+  $("err").textContent = "";
+  try {
+    await json("/jobs", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({
+      media_upload: UPLOAD.upload_id, media_name: UPLOAD.name, confirm_cost: true, enrollment: $("enr").value, glossary: $("glo").value,
+      prompt_version: $("pv").value, content_context: $("ctx").value, custom_prompt: $("cp").value }) });
+    UPLOAD = null; $("fileInfo").textContent = ""; $("upState").textContent = ""; refreshRun(); refreshJobs();
+  } catch (e) { $("err").textContent = "提交失败：" + e.message; }
+};
+
+const cards = new Map();
+function optText(o) {
+  const g = OPTS?.glossaries.find((x) => x.name === o.glossary);
+  return `声纹 ${o.enrollment === "default" ? "当前配置" : o.enrollment} · 对照表 ${g ? g.label : o.glossary} · 提示词 ${o.prompt_version}` +
+    (o.content_context ? ` · 上下文 ${o.content_context}` : "") + (o.custom_prompt ? " · 含追加提示词" : "");
+}
+async function dl(id, file, ext) {
+  const r = await api(`/jobs/${id}/result?file=${file}`);
+  if (!r.ok) { alert("下载失败"); return; }
+  const a = document.createElement("a"); a.href = URL.createObjectURL(await r.blob()); a.download = `subtitles-${id}.${ext}`; a.click();
+}
+async function act(id, what) {
+  try { await json(`/jobs/${id}${what === "delete" ? "" : "/" + what}`, { method: what === "delete" ? "DELETE" : "POST" }); } catch (e) { alert(e.message); }
+  refreshJobs();
+}
+async function refreshJobs() {
+  let list;
+  try { list = (await json("/jobs")).jobs; } catch (e) { return; }
+  const box = $("jobs");
+  if (!list.length) { box.textContent = "暂无任务"; cards.clear(); return; }
+  if (box.classList.contains("muted")) { box.classList.remove("muted"); box.innerHTML = ""; }
+  const ids = new Set(list.map((j) => j.id));
+  for (const [id, el] of cards) if (!ids.has(id)) { el.remove(); cards.delete(id); }
+  for (const j of list) {
+    let el = cards.get(j.id);
+    if (!el) { el = document.createElement("div"); el.className = "job"; cards.set(j.id, el); box.appendChild(el); el.dataset.state = ""; }
+    if (el.dataset.state !== j.state) {
+      el.dataset.state = j.state;
+      const q = j.quality ? `质量：${esc(j.quality.status ?? JSON.stringify(j.quality))}` : "";
+      el.innerHTML = `<div class="row"><b>${esc(j.media_name)}</b><span class="tag ${j.state}">${STATE[j.state] || j.state}${j.queue_position ? " #" + j.queue_position : ""}</span>
+        <span class="muted">${new Date(j.created * 1000).toLocaleString()}</span></div>
+        <div class="muted">${esc(optText(j.options))} ${q}${j.error ? " · 错误：" + esc(j.error) : ""}</div>
+        <div class="slot"></div><div class="note muted"></div>
+        <div class="row" style="margin-top:6px">
+          ${j.state === "completed" ? `<button data-a="srt">下载 SRT</button><button data-a="ass">下载 ASS</button>` : ""}
+          ${["queued", "running"].includes(j.state) ? `<button data-a="cancel">取消</button>` : ""}
+          ${["failed", "cancelled"].includes(j.state) && j.audio_available ? `<button data-a="retry">重试</button>` : ""}
+          ${["completed", "failed", "cancelled"].includes(j.state) ? `<button data-a="delete">删除</button>` : ""}</div>`;
+      el.querySelectorAll("button").forEach((b) => b.onclick = () => (b.dataset.a === "srt" || b.dataset.a === "ass") ? dl(j.id, b.dataset.a, b.dataset.a) : act(j.id, b.dataset.a));
+      if (["running", "completed", "failed", "cancelled"].includes(j.state)) {
+        const p = document.createElement("koeaxis-progress"); el.querySelector(".slot").appendChild(p);
+      }
+    }
+    const p = el.querySelector("koeaxis-progress");
+    if (p && (j.state === "running" || !p._loaded)) {
+      try {
+        const s = await json(`/jobs/${j.id}/progress`);
+        p.snapshot = s; p._loaded = true;
+        el.querySelector(".note").textContent = s.cloud_upload ? "云端转写中（首次处理的音频需要上传，耗时不按阶段估算，可能持续数十分钟）" : "";
+      } catch (e) { /* keep last */ }
+    }
+  }
+}
+async function init() {
+  if (!TOKEN) return showLogin();
+  try { await loadOptions(); } catch (e) { return; }
+  $("login").hidden = true; $("app").hidden = false;
+  refreshJobs();
+  if (!window._poll) window._poll = setInterval(refreshJobs, 5000);
+}
+init();
+</script>
+</body>
+</html>

@@ -1,0 +1,19 @@
+# Host-native example, not enabled or production-ready. Replace every path,
+# user and job ID; install and validate a Python 3.12 environment separately.
+# External read-only resources must match modules/official/workflow_job/config.server.cloud.cpu.json.
+# MFA is separately provisioned; its compatible version is unknown. Requires network.
+[Unit]
+Description=KoeAxis example one-shot job
+
+[Service]
+Type=oneshot
+User=koeaxis
+Group=koeaxis
+WorkingDirectory=/opt/koeaxis
+EnvironmentFile=/etc/koeaxis/server.env
+Environment=PATH=/opt/koeaxis/mamba/envs/chain/bin:/usr/local/bin:/usr/bin:/bin KOEAXIS_ALIGN_BF16_STORAGE=2 OMP_NUM_THREADS=4 MKL_NUM_THREADS=4 MALLOC_ARENA_MAX=2 PYTHONDONTWRITEBYTECODE=1 PYTHONUTF8=1
+CPUQuota=400%
+MemoryMax=5G
+MemorySwapMax=1G
+# Use a fresh output ID on every invocation; output parent must be writable.
+ExecStart=/opt/koeaxis/mamba/envs/chain/bin/python -B -m modules.official.workflow_job.job_runner --config modules/official/workflow_job/config.server.cloud.cpu.json --output runs/experiments/replace-with-new-job-id

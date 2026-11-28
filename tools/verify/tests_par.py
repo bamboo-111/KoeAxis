@@ -27,10 +27,6 @@ env = dict(os.environ); env.pop('PYTHONIOENCODING', None); env.pop('PYTHONPYCACH
 def run(m):
     t=time.time()
     r = subprocess.run([sys.executable,'-B','-m','unittest',m], env=env, capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=2800)
-    if ARGS.out:
-        logs = pathlib.Path(ARGS.out).parent / 'logs'
-        logs.mkdir(parents=True, exist_ok=True)
-        (logs / (m + '.log')).write_text(r.stdout + '\n--- STDERR ---\n' + r.stderr, encoding='utf-8', newline='\n')
     tail = r.stderr.strip().splitlines()[-6:]
     ran = re.search(r'Ran (\d+) test', r.stderr)
     out = (m, r.returncode, int(ran.group(1)) if ran else None, round(time.time()-t), tail[-1] if tail else '')

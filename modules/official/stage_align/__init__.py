@@ -1,0 +1,1 @@
+"""Official `stage.align` package."""

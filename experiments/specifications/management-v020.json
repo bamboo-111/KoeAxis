@@ -1,0 +1,8 @@
+{
+  "id": "MANAGEMENT-V020-001",
+  "version": "1",
+  "purpose": "Controlled Host 0.2.0 management base entry specification",
+  "entry": {"module_id": "assembly", "operation_id": "query_active", "interface_version": "0.2.0-mgmt"},
+  "profile": "management-v020",
+  "owner": "assembly"
+}

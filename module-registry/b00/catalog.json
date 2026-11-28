@@ -1,0 +1,325 @@
+{
+  "profile": "b00-minimal-v1",
+  "admission": "temporary",
+  "exemptions": [],
+  "bootstrap": [
+    [
+      "b00-registry",
+      "0.1.4"
+    ],
+    [
+      "b00-assembly",
+      "0.1.4"
+    ],
+    [
+      "b00-artifacts",
+      "0.1.4"
+    ],
+    [
+      "b00-verification",
+      "0.1.4"
+    ],
+    [
+      "b00-suite",
+      "0.1.4"
+    ],
+    [
+      "b00-integrity",
+      "0.1.4"
+    ]
+  ],
+  "trusted_bootstrap": {
+    "path": "host/__init__.py",
+    "sha256": "18d90bb032b6eedde69e2eb5158f3452fc0c3ea4ba928a0c56de206b260bed22",
+    "scope": "trusted interpreter entry; audit hash, not a self-attested module source"
+  },
+  "implementations": [
+    {
+      "module_id": "module.registry",
+      "implementation_id": "b00-registry",
+      "version": "0.1.4",
+      "admission": "temporary",
+      "source": "modules/temporary/b00/registry.py",
+      "content_files": [
+        {
+          "path": "host/__main__.py",
+          "sha256": "e0e3fe0679860f02a1270a3811048ad096764ed2f4bea01dd4ba87a516a57999"
+        },
+        {
+          "path": "host/contracts.py",
+          "sha256": "aa7d87f348a492f19c7f795f051f8992a8d55235b5016128d9a5a245c027d0f5"
+        },
+        {
+          "path": "host/runtime.py",
+          "sha256": "003895756aeead85587dbe7fc0662947f00d7d15a47fed64e38dfac5c8c23d72"
+        },
+        {
+          "path": "module-registry/b00/contracts.json",
+          "sha256": "c613fd3cb874d52c506465cd4fb0fb32b53fc2d2d8f6228b96dd7175f5021127"
+        },
+        {
+          "path": "modules/temporary/b00/registry.py",
+          "sha256": "cd380b211dfb021a9398896f9c19c142a2da298daaf77011243287570c9cee8b"
+        }
+      ],
+      "settings": {},
+      "content_digest": "f8a8153f2477dcd67ca129e6a58d62d69a8646f1905874070179f6dea5dce46f"
+    },
+    {
+      "module_id": "assembly",
+      "implementation_id": "b00-assembly",
+      "version": "0.1.4",
+      "admission": "temporary",
+      "source": "modules/temporary/b00/assembly.py",
+      "content_files": [
+        {
+          "path": "host/__main__.py",
+          "sha256": "e0e3fe0679860f02a1270a3811048ad096764ed2f4bea01dd4ba87a516a57999"
+        },
+        {
+          "path": "host/contracts.py",
+          "sha256": "aa7d87f348a492f19c7f795f051f8992a8d55235b5016128d9a5a245c027d0f5"
+        },
+        {
+          "path": "host/runtime.py",
+          "sha256": "003895756aeead85587dbe7fc0662947f00d7d15a47fed64e38dfac5c8c23d72"
+        },
+        {
+          "path": "module-registry/b00/contracts.json",
+          "sha256": "c613fd3cb874d52c506465cd4fb0fb32b53fc2d2d8f6228b96dd7175f5021127"
+        },
+        {
+          "path": "modules/temporary/b00/assembly.py",
+          "sha256": "17001df5ecaf7de2f954a9f5fc67f90938dc74a4efee482d8373ce1de5d36e7e"
+        }
+      ],
+      "settings": {},
+      "content_digest": "483fa35136d5f40b9b667e20f28cf5d41583656c4352cc6c84f65dbd9194e218"
+    },
+    {
+      "module_id": "storage.artifacts",
+      "implementation_id": "b00-artifacts",
+      "version": "0.1.4",
+      "admission": "temporary",
+      "source": "modules/temporary/b00/artifacts.py",
+      "content_files": [
+        {
+          "path": "host/__main__.py",
+          "sha256": "e0e3fe0679860f02a1270a3811048ad096764ed2f4bea01dd4ba87a516a57999"
+        },
+        {
+          "path": "host/contracts.py",
+          "sha256": "aa7d87f348a492f19c7f795f051f8992a8d55235b5016128d9a5a245c027d0f5"
+        },
+        {
+          "path": "host/runtime.py",
+          "sha256": "003895756aeead85587dbe7fc0662947f00d7d15a47fed64e38dfac5c8c23d72"
+        },
+        {
+          "path": "module-registry/b00/contracts.json",
+          "sha256": "c613fd3cb874d52c506465cd4fb0fb32b53fc2d2d8f6228b96dd7175f5021127"
+        },
+        {
+          "path": "modules/temporary/b00/artifacts.py",
+          "sha256": "853bea599a7c9507af2764ea1458baf8b28ee4322791318dad1e287c2ab7b985"
+        }
+      ],
+      "settings": {},
+      "content_digest": "a3fe80105318a9152aebec861cac6328990ce8c69f302330a36adc4db9f48429"
+    },
+    {
+      "module_id": "verification",
+      "implementation_id": "b00-verification",
+      "version": "0.1.4",
+      "admission": "temporary",
+      "source": "modules/temporary/b00/verification.py",
+      "content_files": [
+        {
+          "path": "host/__main__.py",
+          "sha256": "e0e3fe0679860f02a1270a3811048ad096764ed2f4bea01dd4ba87a516a57999"
+        },
+        {
+          "path": "host/contracts.py",
+          "sha256": "aa7d87f348a492f19c7f795f051f8992a8d55235b5016128d9a5a245c027d0f5"
+        },
+        {
+          "path": "host/runtime.py",
+          "sha256": "003895756aeead85587dbe7fc0662947f00d7d15a47fed64e38dfac5c8c23d72"
+        },
+        {
+          "path": "module-registry/b00/contracts.json",
+          "sha256": "c613fd3cb874d52c506465cd4fb0fb32b53fc2d2d8f6228b96dd7175f5021127"
+        },
+        {
+          "path": "modules/temporary/b00/verification.py",
+          "sha256": "28f5483fd0925a82595ed408c606005e7fe0d4b39000a190b1e4f5cd8a3b7dc2"
+        }
+      ],
+      "settings": {},
+      "content_digest": "9beaa957ad80118fae35546e395f55df8fc6773b060854dbecb94b2030d6bff4"
+    },
+    {
+      "module_id": "test.b00",
+      "implementation_id": "b00-suite",
+      "version": "0.1.4",
+      "admission": "temporary",
+      "source": "modules/temporary/b00/suite.py",
+      "content_files": [
+        {
+          "path": "host/__main__.py",
+          "sha256": "e0e3fe0679860f02a1270a3811048ad096764ed2f4bea01dd4ba87a516a57999"
+        },
+        {
+          "path": "host/contracts.py",
+          "sha256": "aa7d87f348a492f19c7f795f051f8992a8d55235b5016128d9a5a245c027d0f5"
+        },
+        {
+          "path": "host/runtime.py",
+          "sha256": "003895756aeead85587dbe7fc0662947f00d7d15a47fed64e38dfac5c8c23d72"
+        },
+        {
+          "path": "module-registry/b00/contracts.json",
+          "sha256": "c613fd3cb874d52c506465cd4fb0fb32b53fc2d2d8f6228b96dd7175f5021127"
+        },
+        {
+          "path": "modules/temporary/b00/suite.py",
+          "sha256": "d339135554d83c26ccbacdb68afe36d387aeb76e6daf2dca354fde9ad8219f55"
+        },
+        {
+          "path": "experiments/specifications/b00-minimal.json",
+          "sha256": "2fd766f96448a05198395c32d328093b95cd748683e6a15cbe08642cb5835871"
+        }
+      ],
+      "settings": {},
+      "content_digest": "66cd89758ca9cd1ddf13e778cbdb96c638fff49ec097c68dd682b08142904a4a"
+    },
+    {
+      "module_id": "test.b00.driver",
+      "implementation_id": "b00-driver",
+      "version": "0.1.4",
+      "admission": "temporary",
+      "source": "modules/temporary/b00/driver.py",
+      "content_files": [
+        {
+          "path": "host/__main__.py",
+          "sha256": "e0e3fe0679860f02a1270a3811048ad096764ed2f4bea01dd4ba87a516a57999"
+        },
+        {
+          "path": "host/contracts.py",
+          "sha256": "aa7d87f348a492f19c7f795f051f8992a8d55235b5016128d9a5a245c027d0f5"
+        },
+        {
+          "path": "host/runtime.py",
+          "sha256": "003895756aeead85587dbe7fc0662947f00d7d15a47fed64e38dfac5c8c23d72"
+        },
+        {
+          "path": "module-registry/b00/contracts.json",
+          "sha256": "c613fd3cb874d52c506465cd4fb0fb32b53fc2d2d8f6228b96dd7175f5021127"
+        },
+        {
+          "path": "modules/temporary/b00/driver.py",
+          "sha256": "51e2f0d92c947fec5c06475c13c93f5a4171669256ed2b35b7f7767838b30ad9"
+        }
+      ],
+      "settings": {},
+      "content_digest": "4eacb509bc56257a3024bcb4e7d50c6873b95a9d41e45420ec136044f707ba3d"
+    },
+    {
+      "module_id": "test.b00.worker",
+      "implementation_id": "b00-worker-v1",
+      "version": "0.1.4",
+      "admission": "temporary",
+      "source": "modules/temporary/b00/worker.py",
+      "content_files": [
+        {
+          "path": "host/__main__.py",
+          "sha256": "e0e3fe0679860f02a1270a3811048ad096764ed2f4bea01dd4ba87a516a57999"
+        },
+        {
+          "path": "host/contracts.py",
+          "sha256": "aa7d87f348a492f19c7f795f051f8992a8d55235b5016128d9a5a245c027d0f5"
+        },
+        {
+          "path": "host/runtime.py",
+          "sha256": "003895756aeead85587dbe7fc0662947f00d7d15a47fed64e38dfac5c8c23d72"
+        },
+        {
+          "path": "module-registry/b00/contracts.json",
+          "sha256": "c613fd3cb874d52c506465cd4fb0fb32b53fc2d2d8f6228b96dd7175f5021127"
+        },
+        {
+          "path": "modules/temporary/b00/worker.py",
+          "sha256": "2574c157b14726aa27df10a02482037f617160262a380bbdcd95c29a61ae106a"
+        }
+      ],
+      "settings": {
+        "label": "v1"
+      },
+      "content_digest": "d21301eb553c4980a1402189fd850f076681c782212997b3b2f5aec0afac3cae"
+    },
+    {
+      "module_id": "test.b00.worker",
+      "implementation_id": "b00-worker-v2",
+      "version": "0.1.4",
+      "admission": "temporary",
+      "source": "modules/temporary/b00/worker.py",
+      "content_files": [
+        {
+          "path": "host/__main__.py",
+          "sha256": "e0e3fe0679860f02a1270a3811048ad096764ed2f4bea01dd4ba87a516a57999"
+        },
+        {
+          "path": "host/contracts.py",
+          "sha256": "aa7d87f348a492f19c7f795f051f8992a8d55235b5016128d9a5a245c027d0f5"
+        },
+        {
+          "path": "host/runtime.py",
+          "sha256": "003895756aeead85587dbe7fc0662947f00d7d15a47fed64e38dfac5c8c23d72"
+        },
+        {
+          "path": "module-registry/b00/contracts.json",
+          "sha256": "c613fd3cb874d52c506465cd4fb0fb32b53fc2d2d8f6228b96dd7175f5021127"
+        },
+        {
+          "path": "modules/temporary/b00/worker.py",
+          "sha256": "2574c157b14726aa27df10a02482037f617160262a380bbdcd95c29a61ae106a"
+        }
+      ],
+      "settings": {
+        "label": "v2"
+      },
+      "content_digest": "4a8a733ebad6117f0e1cb18305460f2c8f1cbc7d2353930a91a0e79f70249c91"
+    },
+    {
+      "module_id": "test.b00.integrity",
+      "implementation_id": "b00-integrity",
+      "version": "0.1.4",
+      "admission": "temporary",
+      "source": "modules/temporary/b00/integrity.py",
+      "content_files": [
+        {
+          "path": "host/__main__.py",
+          "sha256": "e0e3fe0679860f02a1270a3811048ad096764ed2f4bea01dd4ba87a516a57999"
+        },
+        {
+          "path": "host/contracts.py",
+          "sha256": "aa7d87f348a492f19c7f795f051f8992a8d55235b5016128d9a5a245c027d0f5"
+        },
+        {
+          "path": "host/runtime.py",
+          "sha256": "003895756aeead85587dbe7fc0662947f00d7d15a47fed64e38dfac5c8c23d72"
+        },
+        {
+          "path": "module-registry/b00/contracts.json",
+          "sha256": "c613fd3cb874d52c506465cd4fb0fb32b53fc2d2d8f6228b96dd7175f5021127"
+        },
+        {
+          "path": "modules/temporary/b00/integrity.py",
+          "sha256": "9706467ae4a9827105ec1b78bae00238adb2d6a36a3b316f247ee5f58cb92857"
+        }
+      ],
+      "settings": {},
+      "content_digest": "c03484996f08c0914ff337c105249c2dcd69d6c927c0e56eda3efb8c7c9854e8"
+    }
+  ]
+}

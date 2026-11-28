@@ -1,0 +1,19 @@
+# Placeholder template only, not validated or production-ready.
+# Build separately with Dockerfile and a verified manifest-only staging context.
+# Provision compatible MFA separately (version unknown) and mount it read-only.
+services:
+  job:
+    image: koeaxis-server:replace-me
+    cpus: 4.0
+    mem_limit: 5g
+    memswap_limit: 6g
+    env_file:
+      - ./server.env # private operator-created file, not committed
+    volumes:
+      - /srv/koeaxis/input:/opt/koeaxis/input:ro
+      - /srv/koeaxis/models:/opt/koeaxis/models:ro
+      - /srv/koeaxis/mfa:/opt/koeaxis/mfa:ro
+      - /srv/koeaxis/jobs:/opt/koeaxis/runs/experiments:rw
+    # Each invocation needs a new ID; retries create sibling IDs with -a2, -a3.
+    # Host output directory must be writable by container UID 10001.
+    command: ["--config", "modules/official/workflow_job/config.server.cloud.cpu.json", "--output", "runs/experiments/replace-with-new-job-id"]

@@ -1,0 +1,276 @@
+"""WebUI: config template diff, option validation, queue/recovery, token, end-to-end with a stub launcher."""
+import http.client
+import json
+import sys
+import tempfile
+import textwrap
+import time
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tools/server/webui"))
+sys.path.insert(0, str(ROOT / "tools/server"))
+import jobconfig as jc  # noqa: E402
+import server  # noqa: E402
+
+TOKEN = "t" * 32
+STUB = textwrap.dedent('''
+    import json, os, sys
+    from pathlib import Path
+    a = sys.argv[1:]
+    out = Path(a[a.index("--output") + 1])
+    cfg = json.load(open(a[a.index("--config") + 1], encoding="utf-8"))
+    (out / "work/export").mkdir(parents=True)
+    (out / "work/cloud-asr-cache").mkdir()
+    (out / "work/cloud-asr-cache" / ("a" * 64 + ".json")).write_text("{}")
+    (out / "launch-options.json").write_text("{}")
+    (out / "work/progress.json").write_text(json.dumps({"status": "completed", "done": 12, "updated_at": "2026-01-01T00:00:00+00:00"}))
+    (out / "work/export/subtitles.srt").write_text("1\\n00:00:00,000 --> 00:00:01,000\\nhi\\n", encoding="utf-8")
+    (out / "work/final_quality.json").write_text(json.dumps({"status": "WARN"}))
+    (out / "seen.json").write_text(json.dumps({"cfg": cfg, "args": a, "env": {k: v for k, v in os.environ.items() if k.startswith(("KOEAXIS_", "OPT54_"))}}))
+    if os.environ.get("STUB_FAIL"):
+        sys.exit(1)
+''')
+STUB_SLOW = "import time\ntime.sleep(60)\n"
+
+
+def enrollment(hop=0.4, dim=4, weights="w.pt"):
+    return {"model": "redimnet_m", "weights": weights, "win": 0.75, "hop": hop,
+            "members": {"a": [0.1] * dim, "b": [0.2] * dim}}
+
+
+def xlsx(path):
+    path.write_text("group,source,target,note\nnames,a,b,\n", encoding="utf-8", newline="")
+
+
+class Env:
+    def __init__(self, stub=STUB):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        (self.root / "input").mkdir()
+        (self.root / "input/enrollment.json").write_text(json.dumps(enrollment()), encoding="utf-8")
+        self.template = {"plan_id": "P", "required_environment": ["X"], "config": {
+            "media": "/m", "enrollment": str(self.root / "input/enrollment.json"), "device": "cpu",
+            "cloud_asr": {"post_retry_limit": 0, "concurrency": 1}}}
+        (self.root / "job-config.json").write_text(json.dumps(self.template), encoding="utf-8")
+        self.stub = self.root / "stub.py"
+        self.stub.write_text(stub, encoding="utf-8")
+        self.app = server.App(self.root, TOKEN, launch=str(self.stub))
+        self.httpd = server.make_server(self.app, "127.0.0.1", 0)
+        import threading
+        threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
+        self.port = self.httpd.server_address[1]
+
+    def close(self):
+        self.httpd.shutdown()
+        self.httpd.server_close()
+        self.tmp.cleanup()
+
+    def call(self, method, path, body=None, token=TOKEN, raw=None):
+        c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        headers = {"Authorization": "Bearer " + token} if token is not None else {}
+        data = raw if raw is not None else (json.dumps(body).encode() if body is not None else None)
+        if data is not None:
+            headers["Content-Length"] = str(len(data))
+        c.request(method, path, body=data, headers=headers)
+        r = c.getresponse()
+        payload = r.read()
+        c.close()
+        return r.status, payload
+
+    def jcall(self, *a, **k):
+        status, payload = self.call(*a, **k)
+        return status, json.loads(payload)
+
+    def upload_media(self, name="ep.mp3", data=b"abc"):
+        status, d = self.jcall("PUT", "/api/upload?kind=media&name=" + name, raw=data)
+        assert status == 200, d
+        return d["upload_id"]
+
+    def wait(self, job_id, states, timeout=20):
+        end = time.time() + timeout
+        while time.time() < end:
+            _, job = self.jcall("GET", "/api/jobs/" + job_id)
+            if job["state"] in states:
+                return job
+            time.sleep(0.1)
+        raise AssertionError("timeout " + job["state"])
+
+
+class ConfigTests(unittest.TestCase):
+    def test_default_config_differs_only_in_media(self):
+        template = {"config": {"media": "/m", "enrollment": "/e", "cloud_asr": {"concurrency": 1}}, "plan_id": "P"}
+        cfg = jc.build_config(template, "/up/media.mp3")
+        self.assertEqual(jc.diff_paths(template, cfg), ["/config/media"])
+        jc.check_against_template(template, cfg)
+
+    def test_other_difference_rejected(self):
+        template = {"config": {"media": "/m", "retry": False}}
+        cfg = jc.build_config(template, "/x")
+        cfg["config"]["retry"] = True
+        with self.assertRaises(jc.OptionError):
+            jc.check_against_template(template, cfg)
+
+    def test_enrollment_validation(self):
+        d = enrollment()
+        jc.validate_enrollment(enrollment(0.2), d)
+        for bad in (enrollment(weights="other.pt"), enrollment(dim=5), {"members": {}}, {"members": {"a": ["x"]}},
+                    enrollment(hop=99), []):
+            with self.assertRaises(jc.OptionError):
+                jc.validate_enrollment(bad, d)
+
+    def test_prompt_validation(self):
+        jc.validate_prompt("v2", "togeradi-v1", "x")
+        for args in (("v9", "", ""), ("v1", "other", ""), ("v1", "", "x" * 2001), ("v1", "", 5)):
+            with self.assertRaises(jc.OptionError):
+                jc.validate_prompt(*args)
+
+    def test_name_traversal(self):
+        for bad in ("../x", "a/b", "a\\b", "..", ".hidden", "", "a" * 90):
+            with self.assertRaises(jc.OptionError):
+                jc.safe_name(bad)
+        jc.safe_name("翻译对照.csv")
+
+    def test_job_environment_defaults(self):
+        env = jc.job_environment(None, "v1", "", "")
+        self.assertEqual(env, {"KOEAXIS_GLOSSARY": "none", "KOEAXIS_PROMPT_VERSION": "v1", "KOEAXIS_CUSTOM_PROMPT": ""})
+
+
+class ServerTests(unittest.TestCase):
+    def setUp(self):
+        self.e = Env()
+
+    def tearDown(self):
+        self.e.close()
+
+    def test_media_probe_cached_and_cancelled(self):
+        from unittest.mock import patch
+        media = self.e.root / "sample.mp3"
+        media.write_bytes(b"audio")
+        cfg = {"config": {"media": str(media), "device": "cpu"}}
+        with patch.object(server.subprocess, "run") as probe:
+            probe.return_value.stdout = "12.5\n"
+            self.assertEqual(self.e.app.media_duration(cfg), 12.5)
+            self.assertEqual(self.e.app.media_duration(cfg), 12.5)
+            self.assertEqual(probe.call_count, 1)
+        job = {"id": "20260101-000000-abcdef", "state": "cancelled", "run_dir": "runs/experiments/test",
+               "started": 100, "finished": 200}
+        snap = self.e.app.progress(job)
+        self.assertEqual(snap["run_status"], "cancelled")
+        self.assertIsNone(snap["overall"]["remaining_s"])
+
+    def test_token_required(self):
+        self.assertEqual(self.e.call("GET", "/api/options", token=None)[0], 401)
+        self.assertEqual(self.e.call("GET", "/api/options", token="wrong")[0], 401)
+        self.assertEqual(self.e.call("GET", "/api/jobs", token="")[0], 401)
+        self.assertEqual(self.e.call("GET", "/", token=None)[0], 200)
+
+    def test_default_run_end_to_end(self):
+        up = self.e.upload_media()
+        status, job = self.e.jcall("POST", "/api/jobs", {"media_upload": up, "confirm_cost": True})
+        self.assertEqual(status, 200, job)
+        done = self.e.wait(job["id"], ("completed", "failed"))
+        self.assertEqual(done["state"], "completed")
+        self.assertEqual(done["quality"], {"status": "WARN"})
+        seen = json.loads((self.e.root / "runs/experiments" / ("WEBUI-" + job["id"]) / "seen.json").read_text())
+        self.assertEqual(jc.diff_paths(self.e.template, seen["cfg"]), ["/config/media"])
+        self.assertEqual(seen["env"], {"KOEAXIS_GLOSSARY": "none", "KOEAXIS_PROMPT_VERSION": "v2", "KOEAXIS_CUSTOM_PROMPT": ""})
+        self.assertIn("--execute", seen["args"])
+        s, srt = self.e.call("GET", "/api/jobs/%s/result?file=srt" % job["id"])
+        self.assertEqual(s, 200)
+        self.assertIn(b"hi", srt)
+        s, snap = self.e.jcall("GET", "/api/jobs/%s/progress" % job["id"])
+        self.assertEqual(snap["run_status"], "completed")
+        self.assertTrue((self.e.app.cache / ("a" * 64 + ".json")).is_file())  # cache harvested
+
+    def test_custom_options_reach_the_job(self):
+        self.assertEqual(self.e.call("PUT", "/api/upload?kind=enrollment&name=alt.json", raw=json.dumps(enrollment(0.2)).encode())[0], 200)
+        gl = self.e.root / "g.csv"
+        xlsx(gl)
+        self.assertEqual(self.e.call("PUT", "/api/upload?kind=glossary&name=%E7%BF%BB%E8%AF%91%E5%AF%B9%E7%85%A7.csv", raw=gl.read_bytes())[0], 200)
+        opts = self.e.jcall("GET", "/api/options")[1]
+        self.assertEqual([o["name"] for o in opts["enrollments"]], ["default", "alt.json"])
+        self.assertTrue([g for g in opts["glossaries"] if g["default"]][0]["name"] == "翻译对照.csv")
+        up = self.e.upload_media()
+        _, job = self.e.jcall("POST", "/api/jobs", {"media_upload": up, "confirm_cost": True, "enrollment": "alt.json",
+                                                    "glossary": "default", "prompt_version": "v2",
+                                                    "content_context": "togeradi-v1", "custom_prompt": "Be brief."})
+        self.e.wait(job["id"], ("completed", "failed"))
+        seen = json.loads((self.e.root / "runs/experiments" / ("WEBUI-" + job["id"]) / "seen.json").read_text())
+        self.assertTrue(seen["cfg"]["config"]["enrollment"].replace("\\", "/").endswith("library/enrollment/alt.json"))
+        self.assertTrue(seen["env"]["KOEAXIS_GLOSSARY"].endswith("翻译对照.csv"))
+        self.assertEqual((seen["env"]["KOEAXIS_PROMPT_VERSION"], seen["env"]["OPT54_CONTENT_CONTEXT"], seen["env"]["KOEAXIS_CUSTOM_PROMPT"]),
+                         ("v2", "togeradi-v1", "Be brief."))
+
+    def test_bad_uploads_and_requests(self):
+        c = self.e.call
+        self.assertEqual(c("PUT", "/api/upload?kind=enrollment&name=bad.json", raw=b"not json")[0], 400)
+        self.assertEqual(c("PUT", "/api/upload?kind=enrollment&name=w.json", raw=json.dumps(enrollment(weights="x")).encode())[0], 400)
+        self.assertEqual(c("PUT", "/api/upload?kind=glossary&name=g.csv", raw=b"notzip")[0], 400)
+        self.assertEqual(c("PUT", "/api/upload?kind=glossary&name=..%2Fg.csv", raw=b"x")[0], 400)
+        self.assertEqual(c("PUT", "/api/upload?kind=media&name=x.exe", raw=b"x")[0], 400)
+        self.assertEqual(c("PUT", "/api/upload?kind=media&name=x.mp3", raw=b"")[0], 400)
+        self.assertEqual(list((self.e.root / "library/enrollment").iterdir()), [])
+        up = self.e.upload_media()
+        self.assertEqual(c("POST", "/api/jobs", {"media_upload": up})[0], 400)  # no cost confirmation
+        self.assertEqual(c("POST", "/api/jobs", {"media_upload": "../../etc", "confirm_cost": True})[0], 400)
+        self.assertEqual(c("POST", "/api/jobs", {"media_upload": up, "confirm_cost": True, "enrollment": "../x"})[0], 400)
+        self.assertEqual(c("POST", "/api/jobs", {"media_upload": up, "confirm_cost": True, "prompt_version": "v9"})[0], 400)
+        self.assertEqual(c("GET", "/api/jobs/not-an-id")[0], 400)
+        self.assertEqual(c("GET", "/api/jobs/20260101-000000-abcdef")[0], 404)
+
+    def test_failure_retry_and_restart_recovery(self):
+        import os
+        os.environ["STUB_FAIL"] = "1"
+        try:
+            up = self.e.upload_media()
+            _, job = self.e.jcall("POST", "/api/jobs", {"media_upload": up, "confirm_cost": True})
+            self.assertEqual(self.e.wait(job["id"], ("failed", "completed"))["state"], "failed")
+        finally:
+            del os.environ["STUB_FAIL"]
+        self.assertEqual(self.e.jcall("POST", "/api/jobs/%s/retry" % job["id"])[0], 200)
+        self.assertEqual(self.e.wait(job["id"], ("completed", "failed"))["state"], "completed")
+        self.assertEqual(self.e.jcall("GET", "/api/jobs/" + job["id"])[1]["attempts"], 2)
+        # a job left "running" by a dead service becomes failed on restart
+        j = self.e.app.load(job["id"])
+        j["state"] = "running"
+        self.e.app.save(j)
+        server.App(self.e.root, TOKEN, launch=str(self.e.stub))
+        self.assertEqual(self.e.app.load(job["id"])["state"], "failed")
+
+    def test_queue_and_cancel(self):
+        self.e.stub.write_text(STUB_SLOW, encoding="utf-8")
+        up1, up2 = self.e.upload_media(), self.e.upload_media()
+        _, j1 = self.e.jcall("POST", "/api/jobs", {"media_upload": up1, "confirm_cost": True})
+        self.e.wait(j1["id"], ("running",))
+        _, j2 = self.e.jcall("POST", "/api/jobs", {"media_upload": up2, "confirm_cost": True})
+        self.assertEqual(self.e.jcall("GET", "/api/jobs/" + j2["id"])[1]["queue_position"], 1)
+        self.assertEqual(self.e.jcall("DELETE", "/api/jobs/" + j2["id"])[0], 400)  # active
+        self.e.jcall("POST", "/api/jobs/%s/cancel" % j2["id"])
+        self.assertEqual(self.e.jcall("GET", "/api/jobs/" + j2["id"])[1]["state"], "cancelled")
+        self.e.jcall("POST", "/api/jobs/%s/cancel" % j1["id"])
+        self.assertEqual(self.e.wait(j1["id"], ("cancelled", "failed", "completed"))["state"], "cancelled")
+        self.assertEqual(self.e.jcall("DELETE", "/api/jobs/" + j1["id"])[0], 200)
+
+    def test_cleanup_keeps_latest_and_expires_audio(self):
+        a = self.e.app
+        a.keep = 1
+        ids = []
+        for n in range(2):
+            up = self.e.upload_media()
+            _, job = self.e.jcall("POST", "/api/jobs", {"media_upload": up, "confirm_cost": True})
+            self.e.wait(job["id"], ("completed", "failed"))
+            ids.append(job["id"])
+            time.sleep(1.1)
+        a.cleanup()
+        self.assertIsNone(a.load(ids[0]))
+        self.assertIsNotNone(a.load(ids[1]))
+        a.ttl = -1
+        a.cleanup()
+        self.assertFalse((a.uploads / a.load(ids[1])["media_upload"]).exists())
+        self.assertEqual(self.e.jcall("GET", "/api/jobs/%s" % ids[1])[1]["audio_available"], False)
+
+
+if __name__ == "__main__":
+    unittest.main()

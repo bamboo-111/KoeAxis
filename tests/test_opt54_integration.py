@@ -6,13 +6,12 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from modules.temporary.real_chain_runner import operations, performance
+from modules.official.workflow_pipeline import operations, performance
 
 
 class Integration(unittest.TestCase):
     def setUp(self):
-        environment = patch.dict(os.environ, {'GEMINI_BASE_URL': 'https://example.invalid/v1beta',
-                                               'MIMO_BASE_URL': 'https://example.invalid/v1'})
+        environment = patch.dict(os.environ, {'GEMINI_BASE_URL': 'https://example.invalid/v1beta'})
         environment.start()
         self.addCleanup(environment.stop)
 

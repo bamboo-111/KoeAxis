@@ -1,0 +1,10 @@
+{
+  "plan": "module-registry/ops/plan-ops-v020.json",
+  "profile": "module-registry/ops/contracts-ops.json",
+  "catalog": "module-registry/ops/catalog-ops.json",
+  "entry": {
+    "module_id": "entry.web_api",
+    "operation_id": "status",
+    "interface_version": "0.2.0-ops"
+  }
+}

@@ -1,0 +1,217 @@
+"""Official split stage runner using official common/ and stage_split/ components."""
+from __future__ import annotations
+
+import logging
+from pathlib import Path
+from typing import Any
+
+from modules.official.common.align_validation import (
+    _new_asr_data_seg,
+    _normalize_content,
+    aligned_manifest_to_asr_data,
+)
+from modules.official.common.asr_data import ASRData, ASRDataSeg
+from modules.official.common.models import WorkPaths
+from modules.official.common.speaker_assign import SpeakerAssigner, load_cached_speaker_track
+from modules.official.common.storage import write_json_atomic
+from modules.official.stage_split import bridge_guards
+from modules.official.stage_split.repeat_chains import (
+    char_spans,
+    merge_repeat_chains,
+    move_degenerate_copies,
+    rejoin_split_copies,
+)
+from modules.official.stage_split.semantic_boundary_merge import merge_adjacent_boundaries
+from modules.official.stage_split.splitter import SubtitleSplitter
+from modules.official.stage_split.splitter_display import extend_protected_short_display_durations
+
+LOGGER = logging.getLogger(__name__)
+
+
+def run_split_stage(
+    work_paths: WorkPaths,
+    llm_model: str | None = None,
+    base_url: str | None = None,
+    api_key: str | None = None,
+    thread_num: int = 4,
+    max_word_count_cjk: int = 18,
+    max_word_count_english: int = 18,
+    prompt_limit_ratio: float = 0.8,
+    disable_thinking: bool = False,
+    llm_extra_body: dict[str, Any] | None = None,
+    timeout: float = 120.0,
+    split_mode: str = "rule",
+    split_boundaries: str = "bunsetsu",
+    speaker_enroll: Path | str | None = None,
+    speakers: list[str] | None = None,
+    speaker_min_margin: float = 0.1,
+    speaker_weights: Path | str | None = None,
+    speaker_device: str = "auto",
+    max_merge_chars: int | None = None,
+    max_merge_gap_ms: int = 1000,
+) -> None:
+    del prompt_limit_ratio, speaker_weights, speaker_device
+    if split_mode != "rule":
+        raise ValueError(f"Unsupported split mode: {split_mode}. Only 'rule' is available.")
+    source = aligned_manifest_to_asr_data(work_paths, ASRData, ASRDataSeg)
+    if not source.segments:
+        raise RuntimeError("No aligned token data available for split stage.")
+
+    LOGGER.info("Using the production rule split implementation.")
+    splitter = SubtitleSplitter(
+        thread_num=1,
+        model="",
+        base_url="",
+        api_key="",
+        max_word_count_cjk=max_word_count_cjk,
+        max_word_count_english=max_word_count_english,
+        timeout=timeout,
+        bunsetsu_boundaries=split_boundaries != "off",
+    )
+    try:
+        processed = splitter._process_by_rules(source.segments)
+        processed = postprocess_split_segments(splitter, processed)
+        assigner = None
+        if speaker_enroll:
+            assigner = load_speaker_assigner(
+                work_paths,
+                source.segments,
+                speaker_enroll=speaker_enroll,
+                speakers=speakers,
+                min_margin=speaker_min_margin,
+            )
+        if assigner is not None:
+            processed, cuts = assigner.split_cues(
+                processed,
+                lambda text, start, end: _new_asr_data_seg(
+                    ASRDataSeg, text=text, translated_text="", start_time=start, end_time=end
+                ),
+            )
+            attach_speakers(assigner, processed)
+            LOGGER.info("Speaker split: %d cuts at confident speaker changes (%s)", cuts, ", ".join(assigner.members))
+        resolved_api_key = str(api_key or "").strip()
+        if llm_model and base_url and resolved_api_key:
+            processed = merge_adjacent_boundaries(
+                processed,
+                model=llm_model,
+                base_url=base_url,
+                api_key=resolved_api_key,
+                workers=thread_num,
+                max_chars=max_merge_chars if max_merge_chars is not None else max(32, max_word_count_cjk * 2),
+                disable_thinking=disable_thinking,
+                llm_extra_body=llm_extra_body,
+                timeout=timeout,
+                speaker_min_margin=speaker_min_margin,
+                max_gap_ms=max_merge_gap_ms,
+            )
+        processed = tidy_repeat_chains(
+            processed,
+            source.segments,
+            lambda text, start, end: _new_asr_data_seg(
+                ASRDataSeg, text=text, translated_text="", start_time=start, end_time=end
+            ),
+            assigner=assigner,
+            min_margin=speaker_min_margin,
+        )
+        result = ASRData(processed)
+    finally:
+        splitter.stop()
+
+    result.segments = bridge_guards.extract_protected_short_responses(
+        source.segments,
+        result.segments,
+        normalize_content=_normalize_content,
+        new_asr_data_seg=_new_asr_data_seg,
+    )
+    result.segments = extend_protected_short_display_durations(result.segments)
+    result.segments = bridge_guards.extract_protected_short_responses(
+        source.segments,
+        result.segments,
+        normalize_content=_normalize_content,
+        new_asr_data_seg=_new_asr_data_seg,
+    )
+    bridge_guards.validate_split_content_preserved(
+        source.segments,
+        result.segments,
+        normalize_content=_normalize_content,
+    )
+    bridge_guards.validate_split_short_responses_preserved(
+        source.segments,
+        result.segments,
+        normalize_content=_normalize_content,
+    )
+    payload = result.to_json()
+    if assigner is not None:
+        for index, label in enumerate(assigner.label_cues(result.segments), 1):
+            item = payload.get(str(index))
+            if isinstance(item, dict):
+                item["speaker"] = label.speaker if label.margin >= speaker_min_margin else ""
+                item["speaker_margin"] = round(min(label.margin, 1.0), 3)
+    write_json_atomic(work_paths.split_manifest, payload)
+    work_paths.split_srt.write_text(result.to_srt(), encoding="utf-8")
+
+
+def load_speaker_assigner(
+    work_paths: WorkPaths,
+    tokens: list[Any],
+    *,
+    speaker_enroll: Path | str,
+    speakers: list[str] | None,
+    min_margin: float,
+) -> SpeakerAssigner | None:
+    """Speaker decisions strictly from cached speaker_scores.npz; None when absent."""
+    try:
+        track = load_cached_speaker_track(
+            work_paths.audio_path,
+            work_paths.aligned_manifest.parent,
+            speaker_enroll,
+            speakers=speakers,
+        )
+        if track is None:
+            LOGGER.warning("Cached speaker track unavailable, splitting without speaker labels")
+            return None
+    except Exception as exc:
+        LOGGER.warning("Speaker identification unavailable, splitting without it: %s", exc)
+        return None
+    return SpeakerAssigner.from_track(track, tokens, min_margin=min_margin)
+
+
+def attach_speakers(assigner: Any, segments: list[Any]) -> None:
+    for segment, label in zip(segments, assigner.label_cues(segments), strict=True):
+        segment.speaker = label.speaker
+        segment.speaker_margin = label.margin
+
+
+def tidy_repeat_chains(
+    segments: list[Any],
+    tokens: list[Any],
+    new_cue: Any,
+    *,
+    assigner: Any = None,
+    min_margin: float = 0.1,
+) -> list[Any]:
+    segments, rejoined = rejoin_split_copies(segments, new_cue)
+    segments, moved = move_degenerate_copies(segments, char_spans(tokens, segments), new_cue)
+    labels = assigner.label_cues(segments) if assigner is not None else None
+    segments, joins = merge_repeat_chains(segments, new_cue, labels=labels, min_margin=min_margin)
+    cuts = 0
+    if assigner is not None:
+        segments, cuts = assigner.split_cues(segments, new_cue, voice_runs=False)
+    if rejoined or moved or joins or cuts:
+        LOGGER.info(
+            "Repeated phrases: %d cuts inside a copy undone, %d squeezed copies moved back, %d repeat cues joined, "
+            "%d cuts between copies said by different members", rejoined, moved, joins, cuts,
+        )
+    if assigner is not None:
+        attach_speakers(assigner, segments)
+    return segments
+
+
+def postprocess_split_segments(splitter: Any, segments: list[Any]) -> list[Any]:
+    processed = splitter._smooth_short_fillers(segments)
+    processed = splitter._smooth_readability_segments(processed)
+    merge_tail = getattr(splitter, "_merge_tail_fragments", None)
+    if callable(merge_tail):
+        processed = merge_tail(processed)
+    processed = splitter._smooth_readability_segments(processed)
+    return extend_protected_short_display_durations(processed)

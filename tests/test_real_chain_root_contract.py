@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 
 from host.contracts import ModuleError
-from modules.temporary.real_chain_runner.operations import Implementation
+from modules.official.workflow_pipeline.operations import Implementation
 
 STAGES = ('stage.prepare', 'stage.transcribe', 'stage.correct', 'stage.align', 'stage.speaker',
           'stage.split', 'stage.translate', 'stage.audio_review', 'stage.proofread_realign',

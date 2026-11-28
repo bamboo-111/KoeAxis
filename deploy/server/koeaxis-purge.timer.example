@@ -1,0 +1,12 @@
+# Example only: install neither unit until the deployment is reviewed.
+# The paired service is dry-run only; it does not establish exclusivity.
+[Unit]
+Description=Hourly KoeAxis audio purge preview
+
+[Timer]
+OnCalendar=hourly
+Persistent=true
+Unit=koeaxis-purge.service
+
+[Install]
+WantedBy=timers.target

@@ -1,9 +1,24 @@
+# Store all files byte-for-byte by default; explicit LF rules follow.
 * -text
-*.py text eol=lf
-*.md text eol=lf
-*.json text eol=lf
-*.toml text eol=lf
-*.txt text eol=lf
+
+# Core repository source, host, module registries, tests, tools, and deployment assets (LF)
+host/** text eol=lf
+modules/** text eol=lf
+module-registry/** text eol=lf
+module-registry/real_chain_runner/resources/json-repair-0.58.3/** -text -whitespace
+tools/** text eol=lf
+tests/*.py text eol=lf
+deploy/** text eol=lf
+
+# Reference data and active host specifications
+experiments/specifications/*.json text eol=lf
+experiments/references/**/*.json text eol=lf
+experiments/references/**/*.md text eol=lf
+experiments/references/**/*.txt text eol=lf
+experiments/references/**/*.csv text eol=lf
+
+# Documentation and root config
+docs/*.md text eol=lf
+README.md text eol=lf
 .gitignore text eol=lf
 .gitattributes text eol=lf
-*.js text eol=lf

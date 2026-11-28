@@ -1,0 +1,28 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>koeaxis-progress demo</title>
+<body style="max-width:520px;margin:24px auto;font-family:system-ui">
+<h3>Running</h3>
+<koeaxis-progress id="a"></koeaxis-progress>
+<h3>Overrun</h3>
+<koeaxis-progress id="b"></koeaxis-progress>
+<h3>Completed</h3>
+<koeaxis-progress id="c"></koeaxis-progress>
+<script src="koeaxis-progress.js"></script>
+<script>
+  const names = ["prepare","transcribe","correct","align","speaker","split","translate","audio_review","proofread_realign","quality","normalize","export"];
+  const labels = ["音频准备","云端转写","文本校正","强制对齐","说话人识别","断句","翻译","音频复核","校对重对齐","质量检查","规范化","导出"];
+  function snap(done, status, overrun) {
+    const stages = names.map((n, i) => ({ name: n, label: labels[i],
+      state: i < done ? "done" : i === done && status === "running" ? "running" : "pending" }));
+    const cur = status === "completed" ? null : { name: names[done], label: labels[done], index: done + 1, total: 12,
+      percent: overrun ? 99 : 35, elapsed_s: overrun ? 900 : 270, expected_s: 766, remaining_s: overrun ? 0 : 496, overrun };
+    return { schema: 1, run_status: status, stages, stage_done: done, stage_total: 12, current: cur,
+      overall: { percent: status === "completed" ? 100 : 41.5, elapsed_s: status === "completed" ? 1711 : 850,
+                 remaining_s: status === "completed" ? 0 : 1100 },
+      estimate: { speed_factor: 1.0 } };
+  }
+  a.snapshot = snap(4, "running", false);
+  b.snapshot = snap(4, "running", true);
+  c.snapshot = snap(12, "completed", false);
+</script>

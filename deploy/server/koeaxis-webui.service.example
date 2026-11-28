@@ -1,0 +1,26 @@
+# KoeAxis WebUI (loopback only). Reach it through an SSH tunnel:
+#   ssh -L 8787:127.0.0.1:8787 root@<server>   then open http://127.0.0.1:8787/
+# Access token: /etc/koeaxis/webui.token (mode 600, owner koeaxis, >= 24 characters).
+# The jobs started by the WebUI inherit the limits below (same as the manual runs).
+[Unit]
+Description=KoeAxis WebUI
+After=network-online.target
+
+[Service]
+Type=simple
+User=koeaxis
+Group=koeaxis
+WorkingDirectory=/opt/koeaxis
+EnvironmentFile=/etc/koeaxis/server.env
+Environment=PATH=/opt/koeaxis/mamba/envs/chain/bin:/opt/koeaxis/mfa/bin:/usr/bin:/bin
+Environment=KOEAXIS_PLAN_ENTRY=module-registry/real_chain_runner/plan-entry-312-linux.json
+Environment=KOEAXIS_ALIGN_BF16_STORAGE=2 PYTHONUTF8=1 PYTHONDONTWRITEBYTECODE=1
+Environment=OMP_NUM_THREADS=4 MKL_NUM_THREADS=4 MALLOC_ARENA_MAX=2
+CPUQuota=400%
+MemoryMax=5G
+MemorySwapMax=1G
+NoNewPrivileges=true
+PrivateTmp=true
+Restart=on-failure
+RestartSec=5
+ExecStart=/opt/koeaxis/mamba/envs/chain/bin/python -B -m modules.official.service_jobs.web_server --root /opt/koeaxis --port 8787 --token-file /etc/koeaxis/webui.token

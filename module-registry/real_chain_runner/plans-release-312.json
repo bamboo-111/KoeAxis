@@ -1,0 +1,37 @@
+{
+  "registry": "host-plan-registry-v1",
+  "since_host": "0.1.4",
+  "rule": "python -B -m host --plan <plan> dispatches only plans listed here; each catalog must agree on host source identities; profile/catalog under module-registry/<pkg>/; entry is the only bootstrap root grant.",
+  "plans": [
+    {
+      "plan": "module-registry/real_chain_runner/plan-real-chain-runner.json",
+      "profile": "module-registry/real_chain_runner/contracts-real-chain-runner-312.json",
+      "catalog": "module-registry/real_chain_runner/catalog-real-chain-runner-312.json",
+      "entry": {
+        "module_id": "workflow.pipeline",
+        "operation_id": "run",
+        "interface_version": "0.1.0-real-chain-runner"
+      }
+    },
+    {
+      "plan": "module-registry/real_chain_runner/plan-real-chain-runner.json",
+      "profile": "module-registry/real_chain_runner/contracts-real-chain-runner-312-linux.json",
+      "catalog": "module-registry/real_chain_runner/catalog-real-chain-runner-312-linux.json",
+      "entry": {
+        "module_id": "workflow.pipeline",
+        "operation_id": "run",
+        "interface_version": "0.1.0-real-chain-runner"
+      }
+    },
+    {
+      "plan": "module-registry/ops/plan-ops-v020.json",
+      "profile": "module-registry/ops/contracts-ops.json",
+      "catalog": "module-registry/ops/catalog-ops.json",
+      "entry": {
+        "module_id": "entry.web_api",
+        "operation_id": "status",
+        "interface_version": "0.2.0-ops"
+      }
+    }
+  ]
+}

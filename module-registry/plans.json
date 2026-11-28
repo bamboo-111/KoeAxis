@@ -1,0 +1,37 @@
+{
+  "registry": "host-plan-registry-v1",
+  "since_host": "0.1.4",
+  "rule": "python -B -m host --plan <plan> dispatches only plans listed here; each catalog must agree on host source identities; profile/catalog under module-registry/<pkg>/; entry is the only bootstrap root grant.",
+  "plans": [
+    {
+      "plan": "experiments/specifications/b00-minimal.json",
+      "profile": "module-registry/b00/contracts.json",
+      "catalog": "module-registry/b00/catalog.json",
+      "entry": {
+        "module_id": "test.b00",
+        "operation_id": "run",
+        "interface_version": "0.1.0-b00"
+      }
+    },
+    {
+      "plan": "experiments/specifications/management-v020.json",
+      "profile": "module-registry/management/contracts-management.json",
+      "catalog": "module-registry/management/catalog-management.json",
+      "entry": {
+        "module_id": "assembly",
+        "operation_id": "query_active",
+        "interface_version": "0.2.0-mgmt"
+      }
+    },
+    {
+      "plan": "module-registry/ops/plan-ops-v020.json",
+      "profile": "module-registry/ops/contracts-ops.json",
+      "catalog": "module-registry/ops/catalog-ops.json",
+      "entry": {
+        "module_id": "entry.web_api",
+        "operation_id": "status",
+        "interface_version": "0.2.0-ops"
+      }
+    }
+  ]
+}

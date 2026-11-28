@@ -2,8 +2,8 @@
   "description": "トゲラジ节目记忆 v2：原有规则保留，邮箱规则增加完整地址边界。跨 cue 地址保护由 finish 适配器提供。",
   "protect_cross_cue_addresses": true,
   "rules": [
-    {"id": "station-name-source", "field": "source", "pattern": "(?<!アット)(?<![@A-Za-z0-9.])(?:interfm\\.jp|インター?フ[ェー]?ー?ム|インタ\\s?FM|インターFM)[\\s、]*(?=トゲ|とげ|や)", "replace": "InterFM"},
-    {"id": "station-name-source-alone", "field": "source", "pattern": "^(?:インター?フ[ェー]?ー?ム|インタ\\s?FM|インターFM)$", "replace": "InterFM"},
+    {"id": "station-name-source", "field": "source", "pattern": "(?<!アット)(?<![@A-Za-z0-9.])(?:(?i:interfm(?:\\.jp)?)|インター?フ[ェー]?ー?ム|インタ\\s?FM|インターFM)[\\s、]*(?=トゲ|とげ|や)", "replace": "InterFM"},
+    {"id": "station-name-source-alone", "field": "source", "pattern": "^(?:(?i:interfm(?:\\.jp)?)|インター?フ[ェー]?ー?ム|インタ\\s?FM|インターFM)$", "replace": "InterFM"},
     {"id": "station-name-translation", "field": "translation", "pattern": "(?<![@A-Za-z0-9.])(?i:interfm\\.jp|inter\\s?fm)(?=\\s*(?:无刺|以及|带来|的|刺刺|$))", "replace": "InterFM", "when_source": "InterFM"},
     {"id": "live-title-source", "field": "source", "pattern": "赤色の\\s*(?:共済|共催|競賽|共鳴|狂祭|教祭|共祭)", "replace": "赤色の響祭"},
     {"id": "live-title-translation", "field": "translation", "pattern": "(?<!《)(?:红色的?|赤色的?)\\s*[“「]?(?:共济|竞赛|响祭|共鸣|共同主办(?:的演出)?)[”」]?", "replace": "《赤色响祭》", "when_source": "赤色の響祭"},

@@ -1,0 +1,532 @@
+{
+  "profile": "ops-v020",
+  "admission": "official",
+  "exemptions": [],
+  "bootstrap": [
+    [
+      "official-entry-web-api",
+      "0.2.0-ops"
+    ],
+    [
+      "official-service-jobs",
+      "0.2.0-ops"
+    ],
+    [
+      "official-observe",
+      "0.2.0-ops"
+    ],
+    [
+      "official-storage-retention",
+      "0.2.0-ops"
+    ],
+    [
+      "official-control-retry",
+      "0.2.0-ops"
+    ],
+    [
+      "official-workflow-job",
+      "0.2.0-ops"
+    ],
+    [
+      "official-distribution",
+      "0.2.0-ops"
+    ]
+  ],
+  "trusted_bootstrap": {
+    "path": "host/__init__.py",
+    "sha256": "18d90bb032b6eedde69e2eb5158f3452fc0c3ea4ba928a0c56de206b260bed22",
+    "scope": "trusted interpreter entry"
+  },
+  "implementations": [
+    {
+      "module_id": "entry.web_api",
+      "implementation_id": "official-entry-web-api",
+      "version": "0.2.0-ops",
+      "admission": "official",
+      "source": "modules/official/service_jobs/operations.py",
+      "content_files": [
+        {
+          "path": "host/__main__.py",
+          "sha256": "e0e3fe0679860f02a1270a3811048ad096764ed2f4bea01dd4ba87a516a57999"
+        },
+        {
+          "path": "host/contracts.py",
+          "sha256": "aa7d87f348a492f19c7f795f051f8992a8d55235b5016128d9a5a245c027d0f5"
+        },
+        {
+          "path": "host/runtime.py",
+          "sha256": "003895756aeead85587dbe7fc0662947f00d7d15a47fed64e38dfac5c8c23d72"
+        },
+        {
+          "path": "module-registry/ops/contracts-ops.json",
+          "sha256": "f5f53a66e7a430f7a149ee984447c41730181348e09ee93da56474f5e2c6cfa9"
+        },
+        {
+          "path": "module-registry/ops/plan-ops-v020.json",
+          "sha256": "ec4163305530297878506561b3426f69cdf5ae7c26711166e00a942d7fdd6d46"
+        },
+        {
+          "path": "modules/official/__init__.py",
+          "sha256": "8c51f3c10aff79de3189f35d43afe727bb4f24b9faf09b9c279ab7b6404e36c8"
+        },
+        {
+          "path": "modules/official/common/__init__.py",
+          "sha256": "655fe70bf43a2daa619afad7653e268d892f6723c7a71d6a653e4e1fd6e53c43"
+        },
+        {
+          "path": "modules/official/common/stage_runtime.py",
+          "sha256": "8f66a5eb5e5e67120fe4f93b692636aa021762074dbbaccb63bbec31aa36c9c5"
+        },
+        {
+          "path": "modules/official/observe/__init__.py",
+          "sha256": "093e4f62b006de399c74978b17b7df9fda0ab55fab4e22dfa9dda58f6c307aa7"
+        },
+        {
+          "path": "modules/official/observe/mem_sampler.py",
+          "sha256": "9d62fbe3111a9bc1932c7bb85cd4c58c560aea94f0de3717bb0a019fe18954f8"
+        },
+        {
+          "path": "modules/official/observe/operations.py",
+          "sha256": "3ca2d8b53ef4dcfd13f69b77074c9c5ea29f16f58e4f4d7a0b6f31cc6747a1f0"
+        },
+        {
+          "path": "modules/official/observe/progress_snapshot.py",
+          "sha256": "e8ff8b9e4c19ea470be28f567aba0081bda86fc49282a234e3640e7be4bcd152"
+        },
+        {
+          "path": "modules/official/service_jobs/__init__.py",
+          "sha256": "34275c18963199d7178894b8fddf8f93d2e9547fc86aef117b876ccee73077ca"
+        },
+        {
+          "path": "modules/official/service_jobs/hot_update.py",
+          "sha256": "5370bebdaddb197143565011a8f55a0b135f2faf6220ea93e7143d63cf976481"
+        },
+        {
+          "path": "modules/official/service_jobs/index.html",
+          "sha256": "e2b0dc686afed79a593d57cf90bb1006e9e64d744c5fbc0eebf5ae2dca916479"
+        },
+        {
+          "path": "modules/official/service_jobs/jobconfig.py",
+          "sha256": "01ac18d99f89015533d11852a025441d8e5529f0fda226b3df0cb9e8c51b2967"
+        },
+        {
+          "path": "modules/official/service_jobs/jobs_service.py",
+          "sha256": "bde40629cf3161c600c052ef4a1d0661d720b5f29a5b0dbc2b14dd3393b5e41b"
+        },
+        {
+          "path": "modules/official/service_jobs/koeaxis-progress.js",
+          "sha256": "64d5658b4924740e27021dd8a2d12106ff61fdcffcba37c3e1cf8cfbe5127e94"
+        },
+        {
+          "path": "modules/official/service_jobs/operations.py",
+          "sha256": "e297bb1fa62eb20d4f7d419eb06bcdd58dabac8d0df1bd092efdd5ecb69a07df"
+        },
+        {
+          "path": "modules/official/service_jobs/web_server.py",
+          "sha256": "976e13840b117c83618f98f03d60a85a280498b423816020dc5497fca04bdeac"
+        }
+      ],
+      "settings": {
+        "role": "entry_web_api",
+        "interface_version": "0.2.0-ops"
+      },
+      "content_digest": "317ad80e1980d508f09f3cc4f810b9597f6a4dfa20d2a78212fa5eb0f0f9cfba"
+    },
+    {
+      "module_id": "service.jobs",
+      "implementation_id": "official-service-jobs",
+      "version": "0.2.0-ops",
+      "admission": "official",
+      "source": "modules/official/service_jobs/operations.py",
+      "content_files": [
+        {
+          "path": "host/__main__.py",
+          "sha256": "e0e3fe0679860f02a1270a3811048ad096764ed2f4bea01dd4ba87a516a57999"
+        },
+        {
+          "path": "host/contracts.py",
+          "sha256": "aa7d87f348a492f19c7f795f051f8992a8d55235b5016128d9a5a245c027d0f5"
+        },
+        {
+          "path": "host/runtime.py",
+          "sha256": "003895756aeead85587dbe7fc0662947f00d7d15a47fed64e38dfac5c8c23d72"
+        },
+        {
+          "path": "module-registry/ops/contracts-ops.json",
+          "sha256": "f5f53a66e7a430f7a149ee984447c41730181348e09ee93da56474f5e2c6cfa9"
+        },
+        {
+          "path": "modules/official/__init__.py",
+          "sha256": "8c51f3c10aff79de3189f35d43afe727bb4f24b9faf09b9c279ab7b6404e36c8"
+        },
+        {
+          "path": "modules/official/common/__init__.py",
+          "sha256": "655fe70bf43a2daa619afad7653e268d892f6723c7a71d6a653e4e1fd6e53c43"
+        },
+        {
+          "path": "modules/official/common/stage_runtime.py",
+          "sha256": "8f66a5eb5e5e67120fe4f93b692636aa021762074dbbaccb63bbec31aa36c9c5"
+        },
+        {
+          "path": "modules/official/observe/__init__.py",
+          "sha256": "093e4f62b006de399c74978b17b7df9fda0ab55fab4e22dfa9dda58f6c307aa7"
+        },
+        {
+          "path": "modules/official/observe/mem_sampler.py",
+          "sha256": "9d62fbe3111a9bc1932c7bb85cd4c58c560aea94f0de3717bb0a019fe18954f8"
+        },
+        {
+          "path": "modules/official/observe/operations.py",
+          "sha256": "3ca2d8b53ef4dcfd13f69b77074c9c5ea29f16f58e4f4d7a0b6f31cc6747a1f0"
+        },
+        {
+          "path": "modules/official/observe/progress_snapshot.py",
+          "sha256": "e8ff8b9e4c19ea470be28f567aba0081bda86fc49282a234e3640e7be4bcd152"
+        },
+        {
+          "path": "modules/official/service_jobs/__init__.py",
+          "sha256": "34275c18963199d7178894b8fddf8f93d2e9547fc86aef117b876ccee73077ca"
+        },
+        {
+          "path": "modules/official/service_jobs/hot_update.py",
+          "sha256": "5370bebdaddb197143565011a8f55a0b135f2faf6220ea93e7143d63cf976481"
+        },
+        {
+          "path": "modules/official/service_jobs/index.html",
+          "sha256": "e2b0dc686afed79a593d57cf90bb1006e9e64d744c5fbc0eebf5ae2dca916479"
+        },
+        {
+          "path": "modules/official/service_jobs/jobconfig.py",
+          "sha256": "01ac18d99f89015533d11852a025441d8e5529f0fda226b3df0cb9e8c51b2967"
+        },
+        {
+          "path": "modules/official/service_jobs/jobs_service.py",
+          "sha256": "bde40629cf3161c600c052ef4a1d0661d720b5f29a5b0dbc2b14dd3393b5e41b"
+        },
+        {
+          "path": "modules/official/service_jobs/koeaxis-progress.js",
+          "sha256": "64d5658b4924740e27021dd8a2d12106ff61fdcffcba37c3e1cf8cfbe5127e94"
+        },
+        {
+          "path": "modules/official/service_jobs/operations.py",
+          "sha256": "e297bb1fa62eb20d4f7d419eb06bcdd58dabac8d0df1bd092efdd5ecb69a07df"
+        },
+        {
+          "path": "modules/official/service_jobs/web_server.py",
+          "sha256": "976e13840b117c83618f98f03d60a85a280498b423816020dc5497fca04bdeac"
+        }
+      ],
+      "settings": {
+        "role": "service_jobs",
+        "interface_version": "0.2.0-ops"
+      },
+      "content_digest": "98d575b91f179c2d3758475e1b38268237cd1ed890bf0f946877c04abd623270"
+    },
+    {
+      "module_id": "observe",
+      "implementation_id": "official-observe",
+      "version": "0.2.0-ops",
+      "admission": "official",
+      "source": "modules/official/observe/operations.py",
+      "content_files": [
+        {
+          "path": "host/__main__.py",
+          "sha256": "e0e3fe0679860f02a1270a3811048ad096764ed2f4bea01dd4ba87a516a57999"
+        },
+        {
+          "path": "host/contracts.py",
+          "sha256": "aa7d87f348a492f19c7f795f051f8992a8d55235b5016128d9a5a245c027d0f5"
+        },
+        {
+          "path": "host/runtime.py",
+          "sha256": "003895756aeead85587dbe7fc0662947f00d7d15a47fed64e38dfac5c8c23d72"
+        },
+        {
+          "path": "module-registry/ops/contracts-ops.json",
+          "sha256": "f5f53a66e7a430f7a149ee984447c41730181348e09ee93da56474f5e2c6cfa9"
+        },
+        {
+          "path": "modules/official/__init__.py",
+          "sha256": "8c51f3c10aff79de3189f35d43afe727bb4f24b9faf09b9c279ab7b6404e36c8"
+        },
+        {
+          "path": "modules/official/common/__init__.py",
+          "sha256": "655fe70bf43a2daa619afad7653e268d892f6723c7a71d6a653e4e1fd6e53c43"
+        },
+        {
+          "path": "modules/official/common/stage_runtime.py",
+          "sha256": "8f66a5eb5e5e67120fe4f93b692636aa021762074dbbaccb63bbec31aa36c9c5"
+        },
+        {
+          "path": "modules/official/observe/__init__.py",
+          "sha256": "093e4f62b006de399c74978b17b7df9fda0ab55fab4e22dfa9dda58f6c307aa7"
+        },
+        {
+          "path": "modules/official/observe/mem_sampler.py",
+          "sha256": "9d62fbe3111a9bc1932c7bb85cd4c58c560aea94f0de3717bb0a019fe18954f8"
+        },
+        {
+          "path": "modules/official/observe/operations.py",
+          "sha256": "3ca2d8b53ef4dcfd13f69b77074c9c5ea29f16f58e4f4d7a0b6f31cc6747a1f0"
+        },
+        {
+          "path": "modules/official/observe/progress_snapshot.py",
+          "sha256": "e8ff8b9e4c19ea470be28f567aba0081bda86fc49282a234e3640e7be4bcd152"
+        }
+      ],
+      "settings": {
+        "role": "observe",
+        "interface_version": "0.2.0-ops"
+      },
+      "content_digest": "bbd49c0e714d4073fd6ac3bd2be95460db5ff51ad10e68df6b18845891484d9e"
+    },
+    {
+      "module_id": "storage.retention",
+      "implementation_id": "official-storage-retention",
+      "version": "0.2.0-ops",
+      "admission": "official",
+      "source": "modules/official/storage_retention/operations.py",
+      "content_files": [
+        {
+          "path": "host/__main__.py",
+          "sha256": "e0e3fe0679860f02a1270a3811048ad096764ed2f4bea01dd4ba87a516a57999"
+        },
+        {
+          "path": "host/contracts.py",
+          "sha256": "aa7d87f348a492f19c7f795f051f8992a8d55235b5016128d9a5a245c027d0f5"
+        },
+        {
+          "path": "host/runtime.py",
+          "sha256": "003895756aeead85587dbe7fc0662947f00d7d15a47fed64e38dfac5c8c23d72"
+        },
+        {
+          "path": "module-registry/ops/contracts-ops.json",
+          "sha256": "f5f53a66e7a430f7a149ee984447c41730181348e09ee93da56474f5e2c6cfa9"
+        },
+        {
+          "path": "modules/official/__init__.py",
+          "sha256": "8c51f3c10aff79de3189f35d43afe727bb4f24b9faf09b9c279ab7b6404e36c8"
+        },
+        {
+          "path": "modules/official/common/__init__.py",
+          "sha256": "655fe70bf43a2daa619afad7653e268d892f6723c7a71d6a653e4e1fd6e53c43"
+        },
+        {
+          "path": "modules/official/common/stage_runtime.py",
+          "sha256": "8f66a5eb5e5e67120fe4f93b692636aa021762074dbbaccb63bbec31aa36c9c5"
+        },
+        {
+          "path": "modules/official/storage_retention/__init__.py",
+          "sha256": "3f1d865550ffbdeec19afc520ab7aea089f4c1583bb3ef8b8fe2cdb9839b32d4"
+        },
+        {
+          "path": "modules/official/storage_retention/operations.py",
+          "sha256": "e91eca9e760679e3ba8111954a5bc265767b6f338375aece6d2ab0dac9fb63ec"
+        },
+        {
+          "path": "modules/official/storage_retention/purge_audio.py",
+          "sha256": "a3c02900c8ceed5b2695bfb73a09df1624d263868637c9cdd92fb0f7de5b466c"
+        }
+      ],
+      "settings": {
+        "role": "storage_retention",
+        "interface_version": "0.2.0-ops"
+      },
+      "content_digest": "5d222b8fd4ce89097eea63e96c617322f1edbdae79570e857f9d9be093484c4e"
+    },
+    {
+      "module_id": "control.retry",
+      "implementation_id": "official-control-retry",
+      "version": "0.2.0-ops",
+      "admission": "official",
+      "source": "modules/official/workflow_job/operations.py",
+      "content_files": [
+        {
+          "path": "host/__main__.py",
+          "sha256": "e0e3fe0679860f02a1270a3811048ad096764ed2f4bea01dd4ba87a516a57999"
+        },
+        {
+          "path": "host/contracts.py",
+          "sha256": "aa7d87f348a492f19c7f795f051f8992a8d55235b5016128d9a5a245c027d0f5"
+        },
+        {
+          "path": "host/runtime.py",
+          "sha256": "003895756aeead85587dbe7fc0662947f00d7d15a47fed64e38dfac5c8c23d72"
+        },
+        {
+          "path": "module-registry/ops/contracts-ops.json",
+          "sha256": "f5f53a66e7a430f7a149ee984447c41730181348e09ee93da56474f5e2c6cfa9"
+        },
+        {
+          "path": "modules/official/__init__.py",
+          "sha256": "8c51f3c10aff79de3189f35d43afe727bb4f24b9faf09b9c279ab7b6404e36c8"
+        },
+        {
+          "path": "modules/official/common/__init__.py",
+          "sha256": "655fe70bf43a2daa619afad7653e268d892f6723c7a71d6a653e4e1fd6e53c43"
+        },
+        {
+          "path": "modules/official/common/stage_runtime.py",
+          "sha256": "8f66a5eb5e5e67120fe4f93b692636aa021762074dbbaccb63bbec31aa36c9c5"
+        },
+        {
+          "path": "modules/official/workflow_job/__init__.py",
+          "sha256": "768f5b49a2bd9e6a2096d0680fbfbcd7fda4cb9419f69c462a3e688a8a2cd076"
+        },
+        {
+          "path": "modules/official/workflow_job/config.server.cloud.cpu.json",
+          "sha256": "d0243ec0f320b38e85f86e1305ab8fac3b9a499d55fd12b7a322e0da0e409afa"
+        },
+        {
+          "path": "modules/official/workflow_job/job_runner.py",
+          "sha256": "c71c09dbf1045c7869e55acb46a0083d0b99f2405e07513a2476783d07ac7f32"
+        },
+        {
+          "path": "modules/official/workflow_job/launch.py",
+          "sha256": "dfe2949fe60d428a2c6397f3c329506435f7105eefb62b5de30a8d4ff2469b2f"
+        },
+        {
+          "path": "modules/official/workflow_job/operations.py",
+          "sha256": "b46ef18c5e9e55201f397a3e5861824f7aae30a1a6535ed19894af0549d68b8b"
+        },
+        {
+          "path": "modules/official/workflow_job/retry_policy.py",
+          "sha256": "87dfd18a8621a8ec0fdf22855233ae82090aff36ee13147e7739d4b84b20cf99"
+        }
+      ],
+      "settings": {
+        "role": "control_retry",
+        "interface_version": "0.2.0-ops"
+      },
+      "content_digest": "2d766c0e8820d88a40de20a31cff0fc05d877d231a9ce93d40531caccf01b547"
+    },
+    {
+      "module_id": "workflow.job",
+      "implementation_id": "official-workflow-job",
+      "version": "0.2.0-ops",
+      "admission": "official",
+      "source": "modules/official/workflow_job/operations.py",
+      "content_files": [
+        {
+          "path": "host/__main__.py",
+          "sha256": "e0e3fe0679860f02a1270a3811048ad096764ed2f4bea01dd4ba87a516a57999"
+        },
+        {
+          "path": "host/contracts.py",
+          "sha256": "aa7d87f348a492f19c7f795f051f8992a8d55235b5016128d9a5a245c027d0f5"
+        },
+        {
+          "path": "host/runtime.py",
+          "sha256": "003895756aeead85587dbe7fc0662947f00d7d15a47fed64e38dfac5c8c23d72"
+        },
+        {
+          "path": "module-registry/ops/contracts-ops.json",
+          "sha256": "f5f53a66e7a430f7a149ee984447c41730181348e09ee93da56474f5e2c6cfa9"
+        },
+        {
+          "path": "modules/official/__init__.py",
+          "sha256": "8c51f3c10aff79de3189f35d43afe727bb4f24b9faf09b9c279ab7b6404e36c8"
+        },
+        {
+          "path": "modules/official/common/__init__.py",
+          "sha256": "655fe70bf43a2daa619afad7653e268d892f6723c7a71d6a653e4e1fd6e53c43"
+        },
+        {
+          "path": "modules/official/common/stage_runtime.py",
+          "sha256": "8f66a5eb5e5e67120fe4f93b692636aa021762074dbbaccb63bbec31aa36c9c5"
+        },
+        {
+          "path": "modules/official/workflow_job/__init__.py",
+          "sha256": "768f5b49a2bd9e6a2096d0680fbfbcd7fda4cb9419f69c462a3e688a8a2cd076"
+        },
+        {
+          "path": "modules/official/workflow_job/config.server.cloud.cpu.json",
+          "sha256": "d0243ec0f320b38e85f86e1305ab8fac3b9a499d55fd12b7a322e0da0e409afa"
+        },
+        {
+          "path": "modules/official/workflow_job/job_runner.py",
+          "sha256": "c71c09dbf1045c7869e55acb46a0083d0b99f2405e07513a2476783d07ac7f32"
+        },
+        {
+          "path": "modules/official/workflow_job/launch.py",
+          "sha256": "dfe2949fe60d428a2c6397f3c329506435f7105eefb62b5de30a8d4ff2469b2f"
+        },
+        {
+          "path": "modules/official/workflow_job/operations.py",
+          "sha256": "b46ef18c5e9e55201f397a3e5861824f7aae30a1a6535ed19894af0549d68b8b"
+        },
+        {
+          "path": "modules/official/workflow_job/retry_policy.py",
+          "sha256": "87dfd18a8621a8ec0fdf22855233ae82090aff36ee13147e7739d4b84b20cf99"
+        }
+      ],
+      "settings": {
+        "role": "workflow_job",
+        "interface_version": "0.2.0-ops"
+      },
+      "content_digest": "73ef1a552d6a99b5c42c73401f51ff97d87a0c3a8b6b678e7fbb9adfdca485fb"
+    },
+    {
+      "module_id": "distribution",
+      "implementation_id": "official-distribution",
+      "version": "0.2.0-ops",
+      "admission": "official",
+      "source": "modules/official/distribution/operations.py",
+      "content_files": [
+        {
+          "path": "host/__main__.py",
+          "sha256": "e0e3fe0679860f02a1270a3811048ad096764ed2f4bea01dd4ba87a516a57999"
+        },
+        {
+          "path": "host/contracts.py",
+          "sha256": "aa7d87f348a492f19c7f795f051f8992a8d55235b5016128d9a5a245c027d0f5"
+        },
+        {
+          "path": "host/runtime.py",
+          "sha256": "003895756aeead85587dbe7fc0662947f00d7d15a47fed64e38dfac5c8c23d72"
+        },
+        {
+          "path": "module-registry/ops/contracts-ops.json",
+          "sha256": "f5f53a66e7a430f7a149ee984447c41730181348e09ee93da56474f5e2c6cfa9"
+        },
+        {
+          "path": "modules/official/__init__.py",
+          "sha256": "8c51f3c10aff79de3189f35d43afe727bb4f24b9faf09b9c279ab7b6404e36c8"
+        },
+        {
+          "path": "modules/official/common/__init__.py",
+          "sha256": "655fe70bf43a2daa619afad7653e268d892f6723c7a71d6a653e4e1fd6e53c43"
+        },
+        {
+          "path": "modules/official/common/stage_runtime.py",
+          "sha256": "8f66a5eb5e5e67120fe4f93b692636aa021762074dbbaccb63bbec31aa36c9c5"
+        },
+        {
+          "path": "modules/official/distribution/__init__.py",
+          "sha256": "5304bcf3072287be80d4dbea73a94e97eeecbd3ed26aef94d176e3352a2b63dd"
+        },
+        {
+          "path": "modules/official/distribution/build_ops_catalog.py",
+          "sha256": "dc64ffa92d11a50eb4dbeb9766ea9a937c1005751838fbad8cdaa9ee56e4953b"
+        },
+        {
+          "path": "modules/official/distribution/linux_profile.py",
+          "sha256": "d481ccd659b5618b848ae84a4b4c22e6bb7997ee9cd4ed2a475e21e19069bac7"
+        },
+        {
+          "path": "modules/official/distribution/operations.py",
+          "sha256": "a1cd3caef51e19fc9ee184c9b0c44b04b3510ab2e4bd5f5315c4c5b84e7ecaf2"
+        },
+        {
+          "path": "modules/official/distribution/release_builder.py",
+          "sha256": "7c0a866156fed253654f4f4d912e6afc578331e8ddaadefa87529bc056d9f5cf"
+        }
+      ],
+      "settings": {
+        "role": "distribution",
+        "interface_version": "0.2.0-ops"
+      },
+      "content_digest": "d2dde65551711c516025d4454d7e6b21062ff156718ace5d330ee1cd0cd086e8"
+    }
+  ]
+}

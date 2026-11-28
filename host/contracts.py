@@ -5,6 +5,8 @@ import math
 import re
 
 VERSION = "0.1.0-b00"
+ADMISSION_STATES = ("management", "temporary", "official", "retired")
+UPDATE_LEVELS = ("version_coexist", "drain_then_switch", "replace_worker", "restart_required")
 EMPTY_CONFIG = {"entries": {}, "provenance": [], "evaluation_records": []}
 
 
