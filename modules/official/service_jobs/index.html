@@ -736,6 +736,7 @@ const ERR_TEXT = {
   weak_password: "密码长度至少 8 位",
   too_many_attempts: "失败次数过多，请 5 分钟后再试",
   forbidden: "需要管理员权限",
+  no_speech_detected: "未检测到可识别语音（请确认音视频含有效对白）",
 };
 const errMsg = (code) => ERR_TEXT[code] || code || "请求失败";
 
@@ -1484,7 +1485,7 @@ function renderJobsDom(rawList) {
           </div>
           <span class="muted">${new Date(j.created * 1000).toLocaleString()}${who}</span>
         </div>
-        <div class="job-meta">${esc(optText(j.options))}${j.error ? ` · <span style="color:var(--bad)">错误：${esc(j.error)}</span>` : ""}</div>
+        <div class="job-meta">${esc(optText(j.options))}${j.error ? ` · <span style="color:var(--bad)">错误：${esc(errMsg(j.error))}</span>` : ""}</div>
         <div class="job-slot"></div>
         <div class="note muted" style="margin-top:6px"></div>
         <div class="job-foot">

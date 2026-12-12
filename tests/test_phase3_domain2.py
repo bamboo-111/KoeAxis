@@ -994,6 +994,137 @@ class Domain2ZeroLegacyHostExecutionTests(unittest.TestCase):
             self.assertEqual(out["2"]["original_subtitle"], "メールは togeradi@interfm.jp まで")
             self.assertEqual(out["2"]["translated_subtitle"], "邮件请发到 togeradi@interfm.jp")
 
+        # 5. Phonetic kana-equivalence & glossary-grounded no-ASS audio review fixes, plus togeradi-v2 ITN.
+        from modules.official.stage_audio_review.mimo_guards import (
+            extract_glossary_term_signals,
+            kana_reading_signal,
+        )
+        from modules.official.stage_normalize.program_memory import apply_to_work_paths
+
+        glossary_terms = extract_glossary_term_signals(
+            [
+                {"group": "广播用", "source": "声ログ", "target": "「声log」"},
+                {"group": "通用日语", "source": "おつトゲさま", "target": "辛苦了刺"},
+                {"group": "剧中成员名（日文）", "source": "井芹仁菜", "target": "井芹仁菜"},
+                {"group": "声优/乐手名（中文）", "source": "りな", "target": "理名"},
+                {"group": "声优/乐手名（中文）", "source": "しゅり", "target": "朱李"},
+            ]
+        )
+        # Kana-reading equivalent cases (when fugashi is available, kanji/kana match; always exact for kana-only script changes).
+        for cur_orig, sug_orig in (
+            ("とげなしとげありのトゲラジ", "トゲナシトゲアリのトゲラジ"),
+            *(
+                [
+                    ("さおたいがこたつに入ってのインスト演奏など", "竿隊がこたつに入ってのインスト演奏など"),
+                    ("壮劇の叫びのライブブルーレイが", "奏檄の叫びのライブブルーレイが"),
+                ]
+                if kana_reading_signal("竿隊") == "サオタイ"
+                else []
+            ),
+        ):
+            res = evaluate_stage2_suggestion(
+                subtitle_id="10",
+                normalized={
+                    "id": "10",
+                    "asr_suspect": True,
+                    "needs_audio_review": False,
+                    "suggested_original": sug_orig,
+                    "suggested_translation": "译文",
+                    "confidence": 0.96,
+                    "reason": "kana equivalent",
+                },
+                current_item={"original_subtitle": cur_orig, "translated_subtitle": "译文"},
+                apply_confidence_threshold=0.9,
+                glossary_terms=glossary_terms,
+            )
+            self.assertIsNone(res.rejection, (cur_orig, res.rejection))
+            self.assertEqual(res.updates.get("original_subtitle"), sug_orig)
+
+        # Glossary-term-grounded local replacements.
+        for cur_orig, sug_orig in (
+            ("伊勢里ニナの仮装で", "井芹仁菜の仮装で。"),
+            ("どうも伊勢里ニナかによるよ", "どの井芹仁菜かによるよ。"),
+            ("よくわかんない攻略でしたけど", "よくわかんない声ログでしたけど。"),
+            ("皆さんの地元ですね", "理名さんの地元ですね。"),
+            ("オーストゲ", "おつトゲ！"),
+        ):
+            res = evaluate_stage2_suggestion(
+                subtitle_id="11",
+                normalized={
+                    "id": "11",
+                    "asr_suspect": True,
+                    "needs_audio_review": False,
+                    "suggested_original": sug_orig,
+                    "suggested_translation": "译文",
+                    "confidence": 0.96,
+                    "reason": "glossary term",
+                },
+                current_item={"original_subtitle": cur_orig, "translated_subtitle": "译文"},
+                apply_confidence_threshold=0.9,
+                glossary_terms=glossary_terms,
+            )
+            self.assertIsNone(res.rejection, (cur_orig, res.rejection))
+            self.assertEqual(res.updates.get("original_subtitle"), sug_orig)
+
+        # Ungrounded deletions or non-glossary rewrites must still be blocked.
+        for cur_orig, sug_orig in (
+            ("ミニオンだから結構", "ミニオンだから"),
+            ("でもそれならさミニオンやりたくない", "でもそれならさみんなでやりたくない"),
+        ):
+            blocked = evaluate_stage2_suggestion(
+                subtitle_id="12",
+                normalized={
+                    "id": "12",
+                    "asr_suspect": True,
+                    "needs_audio_review": False,
+                    "suggested_original": sug_orig,
+                    "suggested_translation": "译文",
+                    "confidence": 0.96,
+                    "reason": "ungrounded",
+                },
+                current_item={"original_subtitle": cur_orig, "translated_subtitle": "译文"},
+                apply_confidence_threshold=0.9,
+                glossary_terms=glossary_terms,
+            )
+            self.assertIsNotNone(blocked.rejection, (cur_orig, sug_orig))
+
+        with tempfile.TemporaryDirectory(dir=os.environ.get("PI_SCRATCH_DIR")) as td:
+            wp = WorkPaths.from_workdir(Path(td))
+            payload = {
+                "1": {
+                    "start_time": 1000,
+                    "end_time": 2000,
+                    "original_subtitle": "INTER FM トゲナシトゲアリのトゲラジ",
+                    "translated_subtitle": "INTER FM 无刺有刺的刺刺广播",
+                },
+                "2": {
+                    "start_time": 2000,
+                    "end_time": 3000,
+                    "original_subtitle": "こんばんとげ おつとげさま",
+                    "translated_subtitle": "刺刺晚上好 辛苦了",
+                },
+                "81": {
+                    "start_time": 176020,
+                    "end_time": 178610,
+                    "original_subtitle": "トゲラジアットインターFMドットJP",
+                    "translated_subtitle": "togeradi@interfm.jp",
+                },
+                "82": {
+                    "start_time": 178610,
+                    "end_time": 181000,
+                    "original_subtitle": "TOGERADIアットインターFMドットJP",
+                    "translated_subtitle": "togeradi@interfm.jp",
+                },
+            }
+            _write_json(wp.normalized_manifest, payload)
+            report = apply_to_work_paths(wp, ROOT / "experiments/references/togeradi-memory/togeradi-v2.json")
+            out = json.loads(wp.normalized_manifest.read_text(encoding="utf-8"))
+            self.assertEqual(out["1"]["original_subtitle"], "InterFMトゲナシトゲアリのトゲラジ")
+            self.assertEqual(out["2"]["original_subtitle"], "こんばんトゲ おつトゲさま")
+            self.assertEqual(out["81"]["original_subtitle"], "togeradi@interfm.jp")
+            self.assertEqual(out["82"]["original_subtitle"], "togeradi@interfm.jp")
+            self.assertEqual(report["flagged_cue_count"], 0)
+
 
 class Domain2FixedReplayEquivalenceTests(unittest.TestCase):
     @unittest.skip("legacy repo removed; Domain 2 replay equivalence archived")
@@ -1207,6 +1338,146 @@ class Domain2ReleaseAuditTests(unittest.TestCase):
         for asset in (ROOT / "modules/official/resources_llm").glob("*"):
             if asset.is_file() and asset.suffix != ".pyc":
                 self.assertIn(asset.relative_to(ROOT).as_posix(), included)
+
+
+class RinaFlashAndGuardRegressionTests(unittest.TestCase):
+    def test_boundary_dedup_preserves_reduplicated_word_after_sentence_end(self):
+        from modules.official.common.align_validation import _remove_exact_boundary_duplicate
+
+        pieces = [
+            {"text": "バイバイ", "start_ms": 48118, "end_ms": 48400},
+            {"text": "バイバイ", "start_ms": 49398, "end_ms": 49718},
+            {"text": "し", "start_ms": 49718, "end_ms": 49878},
+            {"text": "て", "start_ms": 49878, "end_ms": 49958},
+            {"text": "ます", "start_ms": 49958, "end_ms": 50118},
+        ]
+        deduped = _remove_exact_boundary_duplicate("バイバイ。バイバイ。", pieces)
+        self.assertEqual("".join(p["text"] for p in deduped), "バイバイバイバイしてます")
+
+        # Partial unpunctuated overlap still strips only the complete sentence-ending prefix if matched
+        pieces_with_punc = [
+            {"text": "バイバイ。", "start_ms": 48118, "end_ms": 48400},
+            {"text": "バイバイ", "start_ms": 49398, "end_ms": 49718},
+            {"text": "してます。", "start_ms": 49718, "end_ms": 50118},
+        ]
+        deduped2 = _remove_exact_boundary_duplicate("バイバイ。バイバイ。", pieces_with_punc)
+        self.assertEqual("".join(p["text"] for p in deduped2), "バイバイしてます。")
+
+    def test_translate_schema_and_sanitizer_block_suspect_types_explosion(self):
+        from modules.official.provider_audio_llm.mimo_requests import _prompt_nearby_entries
+        from modules.official.stage_translate.translator import (
+            ALLOWED_LLM_SUSPECT_TYPES,
+            MAX_LLM_SUSPECT_TYPES,
+            SubtitleTranslator,
+            _normalize_translation_payload,
+        )
+
+        tr = SubtitleTranslator(
+            thread_num=1,
+            batch_num=5,
+            model="gemini-4-hydrogen-xhigh",
+            base_url="https://example.invalid/v1beta",
+            api_key="k",
+            target_language="Simplified Chinese",
+            prompt_version="v2",
+        )
+        schema = tr._build_chunk_response_schema({"1": "テスト"})
+        st_schema = schema["properties"]["1"]["properties"]["suspect_types"]
+        self.assertEqual(st_schema["maxItems"], MAX_LLM_SUSPECT_TYPES)
+        self.assertEqual(st_schema["items"]["enum"], list(ALLOWED_LLM_SUSPECT_TYPES))
+
+        junk = ["name"] + [f"junk_{i}" for i in range(1588)] + ["semantic_contradiction", "entity", "question", "time", "fragment"]
+        text, meta = _normalize_translation_payload({
+            "translation": "测试",
+            "confidence": 0.7,
+            "asr_suspect": True,
+            "needs_audio_review": True,
+            "suspect_types": junk,
+            "reason": "x" * 400,
+        })
+        self.assertEqual(text, "测试")
+        self.assertEqual(meta["suspect_types"], ["name", "semantic_contradiction", "entity", "question", "time"])
+        self.assertLessEqual(len(meta["suspect_reason"]), 240)
+
+        compact = _prompt_nearby_entries(
+            {
+                "2": {"start_time": 1000, "end_time": 2000, "original_subtitle": "A", "translated_subtitle": "甲", "suspect_types": junk, "suspect_reason": "ctx"},
+                "3": {"start_time": 2000, "end_time": 3000, "original_subtitle": "B", "translated_subtitle": "乙", "suspect_types": junk, "suspect_reason": "y" * 300},
+            },
+            {"3": {"start_time": 2000, "end_time": 3000, "original_subtitle": "B", "translated_subtitle": "乙", "suspect_types": junk, "suspect_reason": "y" * 300}},
+        )
+        self.assertNotIn("suspect_types", compact["2"])
+        self.assertEqual(len(compact["3"]["suspect_types"]), 5)
+        self.assertLessEqual(len(compact["3"]["suspect_reason"]), 160)
+
+    def test_no_ass_guards_accept_reduplication_and_local_phonetic_fixes_and_keep_blocks(self):
+        from modules.official.stage_audio_review.mimo_application import evaluate_stage2_suggestion
+        from modules.official.stage_audio_review.mimo_candidates import build_manifest_suspect_report
+
+        allowed_cases = [
+            ("バイしてます。でもこっちには誰もいないんです。", "バイバイしてます。でもこっちには誰もいないんです。"),
+            ("楽しい。", "悲しい。"),
+            ("行こうかな。", "撮ろうかな。"),
+            ("カメラマンのしゅうりさん。", "カメラマンの朱李さん。"),
+            ("いいじゃん、き、イメージから黄色だからね、", "いいじゃん、き、イメージカラー黄色だからね、"),
+            ("でもトゲでユニオンやるか。結構喜びそう、しゅり。", "でもトゲでミニオンやるか。結構喜びそう、しゅり。"),
+            ("じゃあ私ボボやるわ、一番ちっちゃい", "じゃあ私ボブやるわ、一番ちっちゃい"),
+            ("トランムに乗ったね。", "トラムに乗ったね。"),
+        ]
+        for cur, sug in allowed_cases:
+            res = evaluate_stage2_suggestion(
+                subtitle_id="1",
+                normalized={
+                    "id": "1",
+                    "asr_suspect": True,
+                    "needs_audio_review": False,
+                    "suggested_original": sug,
+                    "suggested_translation": "译文",
+                    "confidence": 0.96,
+                    "reason": "audio",
+                },
+                current_item={"original_subtitle": cur, "translated_subtitle": "原译文"},
+                apply_confidence_threshold=0.9,
+                glossary_terms=set(),
+            )
+            self.assertIsNone(res.rejection, (cur, sug, res.rejection))
+            self.assertEqual(res.updates.get("original_subtitle"), sug)
+
+        for cur, sug in (
+            ("ミニオンだから。結構", "ミニオンだから。"),
+            ("でもそれならさ、ミニオンやりたくない。", "でもそれならさ、みんなでやりたくない？"),
+            ("あの日じゃないか。あ、今回の旅、ずっと話して。", "あの日じゃないか。あ、今回の旅、通して。"),
+        ):
+            blocked = evaluate_stage2_suggestion(
+                subtitle_id="2",
+                normalized={
+                    "id": "2",
+                    "asr_suspect": True,
+                    "needs_audio_review": False,
+                    "suggested_original": sug,
+                    "suggested_translation": "译文",
+                    "confidence": 0.96,
+                    "reason": "hallucination",
+                },
+                current_item={"original_subtitle": cur, "translated_subtitle": "原译文"},
+                apply_confidence_threshold=0.9,
+                glossary_terms=set(),
+            )
+            self.assertIsNotNone(blocked.rejection, (cur, sug))
+
+        manifest = {
+            "1": {
+                "original_subtitle": "楽しい。",
+                "translated_subtitle": "好开心。",
+                "asr_suspect": True,
+                "needs_audio_review": True,
+                "suspect_types": ["semantic_contradiction"],
+                "suspect_reason": "前句无人却说开心，疑为悲しい",
+                "suspect_confidence": 0.72,
+            }
+        }
+        report = build_manifest_suspect_report(manifest, confidence_threshold=0.75, filter_rule_only_entities=True)
+        self.assertEqual(report[0]["suspect_ids"], ["1"])
 
 
 if __name__ == "__main__":

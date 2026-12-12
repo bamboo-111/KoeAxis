@@ -595,5 +595,296 @@ class Domain3BVerificationTests(unittest.TestCase):
                     self.assertEqual(hits, [], f"Catalog workspace file {rel} statically imports forbidden {hits}")
 
 
+class StageAlignDPDecoderTests(unittest.TestCase):
+    def test_dp_monotonic_decode_bins_global_monotonic_and_penalty_rules(self):
+        import numpy as np
+
+        # Independent argmax picks [1, 8, 2, 9] (backjumps at slot 2).
+        # Global monotonic DP picks the second-best monotonic peak at [1, 2, 2, 9]
+        # instead of hard-copying slot 2 to 8.
+        logits = np.full((4, 12), -20.0, dtype=np.float32)
+        logits[0, 1] = 8.0
+        logits[1, 8] = 5.0
+        logits[1, 2] = 4.5
+        logits[2, 2] = 8.0
+        logits[3, 9] = 8.0
+
+        bins_p0 = aligner.dp_monotonic_decode_bins(logits, zero_dur_penalty=0.0)
+        self.assertEqual(bins_p0, [1, 2, 2, 9])
+        self.assertTrue(all(a <= b for a, b in zip(bins_p0, bins_p0[1:])))
+        self.assertTrue(all(0 <= b < 12 for b in bins_p0))
+
+        # Word 0 has overwhelming zero-duration peak at bin 3 (margin > penalty),
+        # while word 1 has close bins (3 vs 4, margin 0.2 < penalty 0.5) and adjacent touching (3 == 3) is NEVER penalized.
+        logits2 = np.full((4, 8), -20.0, dtype=np.float32)
+        logits2[0, 3] = 10.0
+        logits2[1, 3] = 10.0
+        logits2[1, 4] = 2.0
+        logits2[2, 3] = 9.0
+        logits2[3, 3] = 6.0
+        logits2[3, 4] = 5.8
+
+        self.assertEqual(aligner.dp_monotonic_decode_bins(logits2, zero_dur_penalty=0.0), [3, 3, 3, 3])
+        self.assertEqual(aligner.dp_monotonic_decode_bins(logits2, zero_dur_penalty=0.5), [3, 3, 3, 4])
+
+    def test_run_segment_decoder_dispatch_and_inference_mode(self):
+        import numpy as np
+        import torch
+        from modules.official.common.models import TranscriptSegment
+
+        class _Inputs(dict):
+            def to(self, *_args, **_kwargs):
+                return self
+
+        class _FakeThinker:
+            def __init__(self, logits_tensor):
+                self.logits_tensor = logits_tensor
+                self.saw_inference_mode = False
+
+            def __call__(self, **_inputs):
+                self.saw_inference_mode = torch.is_inference_mode_enabled()
+                return SimpleNamespace(logits=self.logits_tensor)
+
+        class _FakeInnerModel:
+            def __init__(self, logits_tensor):
+                self.thinker = _FakeThinker(logits_tensor)
+                self.device = torch.device("cpu")
+                self.dtype = torch.float32
+
+        class _FakeProcessor:
+            def __call__(self, *, text, audio, return_tensors="pt", padding=True):
+                del text, audio, return_tensors, padding
+                return _Inputs(input_ids=torch.tensor([[10, 99, 99, 11, 99, 99]], dtype=torch.long))
+
+        class _FakeAlignerProcessor:
+            def encode_timestamp(self, text, language):
+                del text, language
+                return ["はい", "世界"], "encoded"
+
+        # 1.6s audio -> max_bin = min(T-1, ceil(1600/80)+1) = 21; put an out-of-range trap peak at bin 40
+        logits_arr = torch.full((1, 6, 50), -20.0, dtype=torch.float32)
+        logits_arr[0, 1, 2] = 9.0
+        logits_arr[0, 2, 6] = 9.0
+        logits_arr[0, 4, 7] = 9.0
+        logits_arr[0, 5, 40] = 20.0
+        logits_arr[0, 5, 18] = 8.0
+
+        class _FakeQwenModel:
+            def __init__(self):
+                self.model = _FakeInnerModel(logits_arr)
+                self.processor = _FakeProcessor()
+                self.aligner_processor = _FakeAlignerProcessor()
+                self.timestamp_token_id = 99
+                self.timestamp_segment_time = 80.0
+                self.align_called = 0
+
+            def align(self, *, audio, text, language):
+                del audio, text, language
+                self.align_called += 1
+                return {"tokens": [{"text": "はい", "start": 0.1, "end": 0.5}, {"text": "世界", "start": 0.5, "end": 1.2}]}
+
+        # Attach normalize_audios on the module of _FakeQwenModel
+        fake_mod = sys.modules[_FakeQwenModel.__module__]
+        fake_wav = np.zeros(25600, dtype=np.float32)  # 1.6s @ 16kHz
+        seg = TranscriptSegment("seg_001", "ignored.wav", 10.0, 11.6, "はい世界", "Japanese")
+
+        with mock.patch.object(fake_mod, "normalize_audios", return_value=[fake_wav], create=True):
+            # Default DP mode uses thinker inside inference_mode and clips bins beyond audio duration
+            wrapper = aligner.QwenForcedAligner("m", dtype="fp16", device="cpu")
+            wrapper._model = _FakeQwenModel()
+            with mock.patch.dict(os.environ, {}, clear=False):
+                os.environ.pop("KOEAXIS_ALIGN_DECODER", None)
+                os.environ.pop("KOEAXIS_ALIGN_DP_ZERO_PENALTY", None)
+                os.environ.pop("KOEAXIS_ALIGN_SHIFT_ENSEMBLE", None)
+                os.environ.pop("KOEAXIS_ALIGN_SUBBIN", None)
+                res_dp = wrapper.run_segment(seg, cleanup=False)
+            self.assertEqual(res_dp.status, "completed")
+            self.assertTrue(wrapper._model.model.thinker.saw_inference_mode)
+            self.assertEqual(wrapper._model.align_called, 0)
+            self.assertEqual([(t.start_time, t.end_time) for t in res_dp.tokens], [(10.16, 10.48), (10.56, 11.44)])
+
+            # KOEAXIS_ALIGN_DECODER=argmax falls back to model.align()
+            wrapper._model.align_called = 0
+            with mock.patch.dict(os.environ, {"KOEAXIS_ALIGN_DECODER": "argmax"}):
+                res_arg = wrapper.run_segment(seg, cleanup=False)
+            self.assertEqual(res_arg.status, "completed")
+            self.assertEqual(wrapper._model.align_called, 1)
+
+        # Pure mock without model.thinker falls back cleanly to .align() even under DP default
+        class _PlainMockModel:
+            def __init__(self):
+                self.align_called = 0
+
+            def align(self, *, audio, text, language):
+                del audio, text, language
+                self.align_called += 1
+                return {"tokens": [{"text": "はい", "start": 0.1, "end": 0.5}, {"text": "世界", "start": 0.5, "end": 1.2}]}
+
+        plain_wrapper = aligner.QwenForcedAligner("m", dtype="fp16", device="cpu")
+        plain_wrapper._model = _PlainMockModel()
+        res_plain = plain_wrapper.run_segment(seg, cleanup=False)
+        self.assertEqual(res_plain.status, "completed")
+        self.assertEqual(plain_wrapper._model.align_called, 1)
+
+    def test_word_zero_penalties_interleave_and_subbin_refinement(self):
+        import numpy as np
+
+        # Per-word penalty: word 0 has penalty 0.0 (stays 0-dur [2,2]), word 1 has penalty 2.0 (pushes [2,3]).
+        logits = np.full((4, 6), -20.0, dtype=np.float32)
+        logits[0, 2] = 10.0
+        logits[1, 2] = 6.0
+        logits[1, 3] = 5.5
+        logits[2, 2] = 10.0
+        logits[3, 2] = 6.0
+        logits[3, 3] = 5.5
+        bins = aligner.dp_monotonic_decode_bins(logits, word_zero_penalties=[0.0, 2.0])
+        self.assertEqual(bins, [2, 2, 2, 3])
+
+        # interleave_shifted_log_probs interleaves base (even cols) and shifted[1:] (odd cols).
+        base = np.full((2, 4), -10.0, dtype=np.float32)
+        shifted = np.full((2, 4), -10.0, dtype=np.float32)
+        base[0, 1] = 8.0
+        shifted[0, 2] = 12.0  # odd grid col 3 -> 120ms
+        base[1, 2] = 12.0     # even grid col 4 -> 160ms
+        grid = aligner.interleave_shifted_log_probs(base, shifted)
+        self.assertEqual(grid.shape, (2, 7))
+        grid_bins = aligner.dp_monotonic_decode_bins(grid, zero_dur_penalty=0.0)
+        self.assertEqual(grid_bins, [3, 4])
+
+        # refine_subbin_times_ms(mode="zero") preserves non-zero words bit-for-bit and rescues contiguous zero-bin runs.
+        sub_logits = np.full((6, 8), -20.0, dtype=np.float64)
+        sub_logits[0, 1] = 5.0
+        sub_logits[0, 2] = 4.0  # non-zero word 0 start skew right, MUST stay untouched at 80.0ms
+        sub_logits[1, 5] = 5.0  # non-zero word 0 end MUST stay untouched at 400.0ms
+        # word 1 (slots 2,3) is zero-bin at bin 6 (480ms), slot 2 has mass at bin 5, slot 3 at bin 7
+        sub_logits[2, 5] = 4.5
+        sub_logits[2, 6] = 5.5
+        sub_logits[3, 6] = 5.5
+        sub_logits[3, 7] = 4.5
+        # word 2 (slots 4,5) is also zero-bin at bin 6 right next to word 1
+        sub_logits[4, 6] = 5.5
+        sub_logits[4, 7] = 4.5
+        sub_logits[5, 6] = 4.0
+        sub_logits[5, 7] = 4.0
+
+        test_bins = [1, 5, 6, 6, 6, 6]
+        zero_times = aligner.refine_subbin_times_ms(
+            test_bins, sub_logits, seg_time_ms=80.0, max_ms=560.0, mode="zero", radius=1
+        )
+        self.assertEqual(zero_times[0], 80.0)
+        self.assertEqual(zero_times[1], 400.0)
+        self.assertGreater(zero_times[3], zero_times[2])
+        self.assertTrue(all(a <= b for a, b in zip(zero_times, zero_times[1:])))
+        self.assertLessEqual(zero_times[-1], 560.0)
+
+        off_times = aligner.refine_subbin_times_ms(
+            test_bins, sub_logits, seg_time_ms=80.0, max_ms=560.0, mode="off", radius=1
+        )
+        self.assertEqual(off_times, [80.0, 400.0, 480.0, 480.0, 480.0, 480.0])
+
+        all_times = aligner.refine_subbin_times_ms(
+            test_bins, sub_logits, seg_time_ms=80.0, max_ms=560.0, mode="all", radius=1
+        )
+        self.assertGreater(all_times[0], 80.0)
+        self.assertTrue(all(a <= b for a, b in zip(all_times, all_times[1:])))
+
+    def test_shift_ensemble_env_and_validation(self):
+        import numpy as np
+        import torch
+        from modules.official.common.models import TranscriptSegment
+
+        class _Inputs(dict):
+            def to(self, *_args, **_kwargs):
+                return self
+
+        class _CaptureProcessor:
+            def __init__(self):
+                self.audio_lengths = []
+
+            def __call__(self, *, text, audio, return_tensors="pt", padding=True):
+                del text, return_tensors, padding
+                self.audio_lengths.append(len(audio[0]))
+                return _Inputs(input_ids=torch.tensor([[10, 99, 99, 11, 99, 99]], dtype=torch.long))
+
+        class _SeqThinker:
+            def __init__(self, logits_list):
+                self.logits_list = logits_list
+                self.calls = 0
+
+            def __call__(self, **_inputs):
+                out = self.logits_list[self.calls]
+                self.calls += 1
+                return SimpleNamespace(logits=out)
+
+        base_logits = torch.full((1, 6, 30), -20.0, dtype=torch.float32)
+        base_logits[0, 1, 2] = 9.0
+        base_logits[0, 2, 5] = 9.0
+        base_logits[0, 4, 6] = 9.0
+        base_logits[0, 5, 10] = 9.0
+
+        shift_logits = torch.full((1, 6, 30), -20.0, dtype=torch.float32)
+        shift_logits[0, 1, 3] = 10.0  # 3*80 - 40 = 200ms
+        shift_logits[0, 2, 5] = 7.0
+        shift_logits[0, 4, 7] = 10.0  # 7*80 - 40 = 520ms
+        shift_logits[0, 5, 10] = 7.0
+
+        class _FakeAlignerProcessor:
+            def encode_timestamp(self, text, language):
+                del text, language
+                return ["ん", "世界"], "encoded"
+
+        class _Model:
+            def __init__(self, device_type="cpu"):
+                self.model = SimpleNamespace(
+                    thinker=_SeqThinker([base_logits, shift_logits]),
+                    device=torch.device(device_type),
+                    dtype=torch.float32,
+                )
+                self.processor = _CaptureProcessor()
+                self.aligner_processor = _FakeAlignerProcessor()
+                self.timestamp_token_id = 99
+                self.timestamp_segment_time = 80.0
+
+        fake_wav = np.ones(25600, dtype=np.float32)  # 1.6s @ 16kHz
+        seg = TranscriptSegment("seg_002", "ignored.wav", 0.0, 1.6, "ん世界", "Japanese")
+        fake_mod = sys.modules[_Model.__module__]
+
+        with mock.patch.object(fake_mod, "normalize_audios", return_value=[fake_wav], create=True):
+            # auto on CPU -> 1 pass; auto on cuda -> shift40 enabled
+            wrapper = aligner.QwenForcedAligner("m", dtype="fp16", device="cpu")
+            wrapper._model = _Model("cpu")
+            with mock.patch.dict(os.environ, {}, clear=False):
+                os.environ.pop("KOEAXIS_ALIGN_SHIFT_ENSEMBLE", None)
+                os.environ.pop("KOEAXIS_ALIGN_DP_ZERO_PENALTY", None)
+                os.environ.pop("KOEAXIS_ALIGN_SUBBIN", None)
+                res_cpu = wrapper.run_segment(seg, cleanup=False)
+                self.assertFalse(aligner._resolve_shift_ensemble(_Model("cpu")))
+                self.assertTrue(aligner._resolve_shift_ensemble(_Model("cuda")))
+            self.assertEqual(res_cpu.status, "completed")
+            self.assertEqual(wrapper._model.model.thinker.calls, 1)
+            self.assertEqual(wrapper._model.processor.audio_lengths, [25600])
+
+            wrapper = aligner.QwenForcedAligner("m", dtype="fp16", device="cpu")
+            wrapper._model = _Model("cpu")
+            with mock.patch.dict(os.environ, {"KOEAXIS_ALIGN_SHIFT_ENSEMBLE": "1"}):
+                os.environ.pop("KOEAXIS_ALIGN_DP_ZERO_PENALTY", None)
+                os.environ.pop("KOEAXIS_ALIGN_SUBBIN", None)
+                res = wrapper.run_segment(seg, cleanup=False)
+            self.assertEqual(res.status, "completed")
+            self.assertEqual(wrapper._model.model.thinker.calls, 2)
+            self.assertEqual(wrapper._model.processor.audio_lengths, [25600, 26240])
+            self.assertGreater(res.tokens[0].start_time, 0.16)
+
+            wrapper._model = _Model("cpu")
+            with mock.patch.dict(os.environ, {"KOEAXIS_ALIGN_SHIFT_ENSEMBLE": "invalid"}):
+                res_bad = wrapper.run_segment(seg, cleanup=False)
+            self.assertEqual(res_bad.status, "failed")
+
+            wrapper._model = _Model("cpu")
+            with mock.patch.dict(os.environ, {"KOEAXIS_ALIGN_SUBBIN": "bogus"}):
+                res_bad2 = wrapper.run_segment(seg, cleanup=False)
+            self.assertEqual(res_bad2.status, "failed")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -73,6 +73,26 @@ _FRAGMENT_NORMALIZED = {
     "\u3063\u3066",
 }
 
+ALLOWED_LLM_SUSPECT_TYPES: tuple[str, ...] = (
+    "name",
+    "entity",
+    "negation",
+    "question",
+    "quantity",
+    "subject_object",
+    "fragment",
+    "semantic",
+    "semantic_contradiction",
+    "untranslated",
+    "context_linkage",
+    "short_response",
+    "time",
+    "content_conservation",
+)
+_ALLOWED_LLM_SUSPECT_TYPE_SET = frozenset(ALLOWED_LLM_SUSPECT_TYPES)
+MAX_LLM_SUSPECT_TYPES = 5
+MAX_SUSPECT_REASON_CHARS = 240
+
 
 def _is_simplified_chinese_target(value: str) -> bool:
     normalized = str(value or "").strip().lower().replace("_", "-")
@@ -281,7 +301,11 @@ class SubtitleTranslator:
                     "confidence": {"type": "NUMBER"},
                     "asr_suspect": {"type": "BOOLEAN"},
                     "needs_audio_review": {"type": "BOOLEAN"},
-                    "suspect_types": {"type": "ARRAY", "items": {"type": "STRING"}},
+                    "suspect_types": {
+                        "type": "ARRAY",
+                        "items": {"type": "STRING", "enum": list(ALLOWED_LLM_SUSPECT_TYPES)},
+                        "maxItems": MAX_LLM_SUSPECT_TYPES,
+                    },
                     "reason": {"type": "STRING"},
                 },
                 "required": ["translation", "confidence"],
@@ -643,6 +667,19 @@ def _strip_instruction_echo(text: str) -> str:
     return stripped if stripped.strip() else text
 
 
+def _sanitize_llm_suspect_types(value: Any) -> list[str]:
+    """Filter model-returned suspect_types to the allowed enum set and cap count."""
+    cleaned: list[str] = []
+    seen: set[str] = set()
+    for item in _coerce_string_list(value):
+        if item in _ALLOWED_LLM_SUSPECT_TYPE_SET and item not in seen:
+            seen.add(item)
+            cleaned.append(item)
+            if len(cleaned) >= MAX_LLM_SUSPECT_TYPES:
+                break
+    return cleaned
+
+
 def _normalize_translation_payload(value: Any) -> tuple[str | None, dict[str, Any]]:
     if isinstance(value, dict):
         translated = value.get("translation")
@@ -650,11 +687,14 @@ def _normalize_translation_payload(value: Any) -> tuple[str | None, dict[str, An
             translated = value.get("translated_text")
         if translated is None:
             translated = value.get("translated_subtitle")
+        reason = str(value.get("reason", "")).strip()
+        if len(reason) > MAX_SUSPECT_REASON_CHARS:
+            reason = reason[:MAX_SUSPECT_REASON_CHARS]
         meta = {
             "asr_suspect": _coerce_bool(value.get("asr_suspect")),
             "needs_audio_review": _coerce_bool(value.get("needs_audio_review")),
-            "suspect_types": _coerce_string_list(value.get("suspect_types")),
-            "suspect_reason": str(value.get("reason", "")).strip(),
+            "suspect_types": _sanitize_llm_suspect_types(value.get("suspect_types")),
+            "suspect_reason": reason,
             "suspect_confidence": _coerce_confidence(value.get("confidence")),
         }
         return (_strip_instruction_echo(str(translated).strip()) if translated is not None else None), meta

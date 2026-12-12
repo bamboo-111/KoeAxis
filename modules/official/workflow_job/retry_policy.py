@@ -14,6 +14,8 @@ _NONRETRYABLE_SUBSTRINGS = (
     "config",
     "validation",
     "permission",
+    "no_speech",
+    "nospeech",
 )
 _NONRETRYABLE_EXACT = frozenset({"valueerror", "typeerror", "keyerror", "securityerror"})
 

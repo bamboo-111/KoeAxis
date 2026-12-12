@@ -32,6 +32,7 @@ from modules.official.stage_audio_review.mimo_guards import (
     cjk_signal_len,
     contains_cjk,
     contains_japanese,
+    extract_glossary_term_signals,
     extract_guard_ass_text,
     is_protected_short_response_signal,
     japanese_signal,
@@ -496,6 +497,7 @@ def process_stage2_nearby_audio_batch_task(
             continue
         suggestions_by_id[reviewed_id].append(normalized)
 
+    glossary_term_signals = extract_glossary_term_signals(glossary)
     results: list[SegmentResult] = []
     for subtitle_id in target_ids:
         updates: dict[str, dict[str, Any]] = {}
@@ -513,6 +515,7 @@ def process_stage2_nearby_audio_batch_task(
                 apply_confidence_threshold=apply_confidence_threshold,
                 previous_item=_neighbor_item(translated, reviewed_id, -1, suggestions_by_id),
                 next_item=_neighbor_item(translated, reviewed_id, 1, suggestions_by_id),
+                glossary_terms=glossary_term_signals,
             )
             if application.rejection is not None:
                 rejections.append(application.rejection)
@@ -600,6 +603,7 @@ __all__ = [
     "cjk_signal_len",
     "contains_cjk",
     "contains_japanese",
+    "extract_glossary_term_signals",
     "extract_guard_ass_text",
     "is_protected_short_response_signal",
     "japanese_signal",

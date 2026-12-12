@@ -2,6 +2,9 @@
 from __future__ import annotations
 
 import re
+import unicodedata
+from collections.abc import Mapping, Sequence, Set as AbstractSet
+from functools import lru_cache
 from typing import Any, Callable
 
 from modules.official.quality.content_quality import normalize_japanese
@@ -213,6 +216,7 @@ def original_content_deletion_guard(
     ass_guard: dict[str, Any],
     min_current_units: int = 4,
     min_dropped_units: int = 3,
+    glossary_terms: AbstractSet[str] | None = None,
 ) -> dict[str, Any]:
     if not suggested_original or suggested_original == current_original:
         return {"accepted": True, "reason": "no-original-change"}
@@ -235,6 +239,13 @@ def original_content_deletion_guard(
     overlap = longest_common_substring_len(current_signal, suggested_signal)
     dropped_units = len(current_signal) - overlap
     if dropped_units >= min_dropped_units:
+        grounded, grounded_reason = is_grounded_no_ass_original_fix(
+            current_original,
+            suggested_original,
+            glossary_terms,
+        )
+        if grounded:
+            return {"accepted": True, "reason": grounded_reason, "overlap": overlap}
         return {
             "accepted": False,
             "reason": "original-content-dropped-without-ass-reference",
@@ -439,6 +450,7 @@ def original_no_ass_substantial_rewrite_guard(
     current_original: str,
     suggested_original: str,
     ass_guard: dict[str, Any],
+    glossary_terms: AbstractSet[str] | None = None,
 ) -> dict[str, Any]:
     if not suggested_original or suggested_original == current_original:
         return {"accepted": True, "reason": "no-original-change"}
@@ -451,6 +463,13 @@ def original_no_ass_substantial_rewrite_guard(
     if current_signal == suggested_signal:
         return {"accepted": True, "reason": "same-original-signal"}
     overlap = longest_common_substring_len(current_signal, suggested_signal)
+    grounded, grounded_reason = is_grounded_no_ass_original_fix(
+        current_original,
+        suggested_original,
+        glossary_terms,
+    )
+    if grounded:
+        return {"accepted": True, "reason": grounded_reason, "overlap": overlap}
     return {
         "accepted": False,
         "reason": "no-ass-reference-original-change",
@@ -554,3 +573,157 @@ def contains_japanese(text: str) -> bool:
 
 def contains_cjk(text: str) -> bool:
     return any(0x3400 <= ord(char) <= 0x9FFF for char in str(text or ""))
+
+
+_PAREN_NOTE_RE = re.compile(r"[（(][^）)]*[）)]")
+
+
+@lru_cache(maxsize=1)
+def _kana_tagger() -> Any | None:
+    try:
+        import fugashi  # type: ignore
+
+        return fugashi.Tagger()
+    except Exception:
+        return None
+
+
+def _to_katakana(text: str) -> str:
+    normalized = unicodedata.normalize("NFKC", str(text or ""))
+    return "".join(
+        chr(ord(char) + 0x60) if 0x3041 <= ord(char) <= 0x3096 else char
+        for char in normalized
+    )
+
+
+def kana_reading_signal(text: str) -> str:
+    """Convert Japanese text into a normalized katakana reading stream for phonetic equivalence checks."""
+    js = japanese_signal(unicodedata.normalize("NFKC", str(text or "")))
+    if not js:
+        return ""
+    tagger = _kana_tagger()
+    if tagger is None:
+        return _to_katakana(js)
+    parts: list[str] = []
+    for word in tagger(js):
+        feature = getattr(word, "feature", None)
+        kana = getattr(feature, "kana", None) or getattr(feature, "pron", None) if feature is not None else None
+        parts.append(_to_katakana(kana if kana and kana != "*" else word.surface))
+    return "".join(parts)
+
+
+def extract_glossary_term_signals(glossary: Sequence[Mapping[str, Any]] | None) -> set[str]:
+    """Extract normalized Japanese term signals from glossary entries and member-name targets."""
+    terms: set[str] = set()
+    for entry in glossary or ():
+        src = str(entry.get("source") or "").strip()
+        src_sig = japanese_signal(_PAREN_NOTE_RE.sub("", src))
+        if 2 <= len(src_sig) <= 20 and "xxx" not in src_sig.casefold():
+            terms.add(src_sig)
+            if src_sig.endswith("さま") and len(src_sig) >= 5:
+                terms.add(src_sig[:-2])
+        group = str(entry.get("group") or "")
+        if "名" in group:
+            tgt = str(entry.get("target") or "").strip()
+            tgt_sig = japanese_signal(_PAREN_NOTE_RE.sub("", tgt))
+            if 2 <= len(tgt_sig) <= 12:
+                terms.add(tgt_sig)
+    return terms
+
+
+_DELETABLE_ELONGATION_KANA = frozenset({"ン", "ー", "ウ", "ッ"})
+
+
+def _levenshtein_distance(left: str, right: str) -> int:
+    if left == right:
+        return 0
+    if not left:
+        return len(right)
+    if not right:
+        return len(left)
+    prev = list(range(len(right) + 1))
+    for i, lc in enumerate(left, start=1):
+        curr = [i]
+        for j, rc in enumerate(right, start=1):
+            curr.append(min(prev[j] + 1, curr[-1] + 1, prev[j - 1] + (0 if lc == rc else 1)))
+        prev = curr
+    return prev[-1]
+
+
+def is_grounded_no_ass_original_fix(
+    current_original: str,
+    suggested_original: str,
+    glossary_terms: AbstractSet[str] | None = None,
+    *,
+    max_residual_units: int = 2,
+) -> tuple[bool, str]:
+    """Allow no-ASS original edits when phonetically identical/adjacent, reduplicated, or glossary-anchored."""
+    cur = japanese_signal(current_original)
+    sug = japanese_signal(suggested_original)
+    if not cur or not sug:
+        return False, ""
+    cur_kana = kana_reading_signal(current_original)
+    sug_kana = kana_reading_signal(suggested_original)
+    if cur_kana and cur_kana == sug_kana:
+        return True, "kana-reading-equivalent"
+
+    prefix = 0
+    limit = min(len(cur), len(sug))
+    while prefix < limit and cur[prefix] == sug[prefix]:
+        prefix += 1
+    suffix = 0
+    while suffix < limit - prefix and cur[len(cur) - 1 - suffix] == sug[len(sug) - 1 - suffix]:
+        suffix += 1
+    removed = cur[prefix : len(cur) - suffix]
+    edit_end = len(sug) - suffix
+    inserted = sug[prefix:edit_end]
+
+    if removed == "" and 1 <= len(inserted) <= 4 and (
+        cur[prefix:].startswith(inserted) or cur[:prefix].endswith(inserted)
+    ):
+        return True, "reduplication-completed"
+
+    if len(cur_kana) >= 3 and len(sug_kana) >= 3:
+        kana_dist = _levenshtein_distance(cur_kana, sug_kana)
+        if kana_dist == 1:
+            if len(sug_kana) >= len(cur_kana):
+                return True, "single-kana-phonetic-fix"
+            if len(sug_kana) == len(cur_kana) - 1:
+                for del_idx in range(len(cur_kana)):
+                    if cur_kana[:del_idx] + cur_kana[del_idx + 1 :] == sug_kana:
+                        if del_idx < len(cur_kana) - 1 and cur_kana[del_idx] in _DELETABLE_ELONGATION_KANA:
+                            return True, "single-kana-phonetic-fix"
+                        break
+        if (
+            1 <= len(removed) <= 2
+            and len(inserted) == len(removed)
+            and len(cur) >= 3
+            and len(cur_kana) == len(sug_kana) >= 4
+            and kana_dist <= 2
+        ):
+            return True, "single-char-local-phonetic-fix"
+
+    if not glossary_terms:
+        return False, ""
+    if not removed or not inserted:
+        return False, ""
+    ratio = len(inserted) / len(removed)
+    if not (0.4 <= ratio <= 2.5) or removed in glossary_terms:
+        return False, ""
+
+    best_len = 0
+    for term in glossary_terms:
+        if len(term) < 2 or term in cur:
+            continue
+        start = sug.find(term)
+        while start != -1:
+            end = start + len(term)
+            if start < edit_end and end > prefix:
+                span = max(edit_end, end) - min(prefix, start)
+                if span - len(term) <= max_residual_units and len(removed) <= len(term) + max_residual_units + 1:
+                    best_len = max(best_len, len(term))
+                    break
+            start = sug.find(term, start + 1)
+    if best_len:
+        return True, "glossary-term-grounded"
+    return False, ""

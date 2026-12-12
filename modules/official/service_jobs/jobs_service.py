@@ -439,19 +439,48 @@ class App:
             state = "cancelled"
         if state == "completed":
             shutil.rmtree(prev, ignore_errors=True)
+        error_msg = None if state == "completed" else (job.get("error") or self._extract_job_error(self.jobs_dir / (job["id"] + ".log"), code))
         job.update(
             state=state,
             finished=time.time(),
             exit_code=code,
-            error=None if state == "completed" else (job.get("error") or "exit_%s" % code),
+            error=error_msg,
         )
         self.save(job)
+
+    @staticmethod
+    def _extract_job_error(log_path, code):
+        try:
+            lines = log_path.read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:
+            return "exit_%s" % code
+        for line in reversed(lines[-20:]):
+            text = line.strip()
+            if not text.startswith("{"):
+                continue
+            try:
+                obj = json.loads(text)
+            except (ValueError, TypeError):
+                continue
+            if isinstance(obj, dict) and obj.get("mode") == "execute" and obj.get("status") == "failed":
+                category = str(obj.get("category") or "").strip()
+                if category == "NoSpeechDetected":
+                    return "no_speech_detected"
+                if category:
+                    return category
+        return "exit_%s" % code
 
     def harvest_cache(self, out):
         src = out / "work" / "cloud-asr-cache"
         if src.is_dir():
             for f in src.glob("*.json"):
                 if re.fullmatch(r"[0-9a-f]{64}\.json", f.name) and not (self.cache / f.name).exists():
+                    try:
+                        cached = json.loads(f.read_text(encoding="utf-8"))
+                    except (OSError, ValueError):
+                        continue
+                    if isinstance(cached, dict) and cached.get("imputed") == "service_no_words_failure":
+                        continue
                     shutil.copy2(f, self.cache / f.name)
 
     def cleanup(self):

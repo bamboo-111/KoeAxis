@@ -119,6 +119,9 @@ def _block_rows(segments, audio_dir, cache_dir, cfg, transport, key, report, sle
         for block_index, (start, end) in enumerate(blocks):
             report['failed_block_index'] = block_index
             first, last = round(start * rate), round(end * rate)
+            # Segment manifests serialize EOF to milliseconds; read only real frames.
+            if last > frames and end == round(frames / rate, 3):
+                last = frames
             if first < 0 or last > frames or first >= last:
                 raise CloudError('audio_unavailable')
             wav.setpos(first)
@@ -185,14 +188,71 @@ def _block_rows(segments, audio_dir, cache_dir, cfg, transport, key, report, sle
             for word in words:
                 mid = start + (word['begin_time'] + word['end_time']) / 2000
                 if start <= mid < end:
-                    all_words.append((mid, word['text'] + word['punctuation']))
+                    begin_abs = start + word['begin_time'] / 1000
+                    end_abs = start + word['end_time'] / 1000
+                    all_words.append((begin_abs, end_abs, mid, word['text'], word['punctuation']))
     return _mapped_rows(segments, audio_dir, all_words, empty_blocks, key)
+
+
+def _trim_overlap_subword_boundaries(segments, seg_indices, all_words, max_gap_s=0.25):
+    """Trim unpunctuated subword fragments cut across overlapping segment boundaries."""
+    if len(segments) < 2 or not all_words:
+        return
+    order = sorted(range(len(segments)), key=lambda i: (segments[i]['global_start_time'], segments[i]['global_end_time']))
+    for pos in range(len(order) - 1):
+        i, j = order[pos], order[pos + 1]
+        if segments[i]['global_end_time'] <= segments[j]['global_start_time']:
+            continue
+        cur_set = set(seg_indices[i])
+        nxt_set = set(seg_indices[j])
+        while seg_indices[i]:
+            last_idx = seg_indices[i][-1]
+            next_idx = last_idx + 1
+            if (
+                next_idx < len(all_words)
+                and last_idx in nxt_set
+                and next_idx in nxt_set
+                and next_idx not in cur_set
+                and all_words[last_idx][4] == ''
+                and all_words[next_idx][0] - all_words[last_idx][1] <= max_gap_s
+            ):
+                cur_set.remove(seg_indices[i].pop())
+            else:
+                break
+    for pos in range(1, len(order)):
+        i, j = order[pos - 1], order[pos]
+        if segments[i]['global_end_time'] <= segments[j]['global_start_time']:
+            continue
+        prev_set = set(seg_indices[i])
+        cur_set = set(seg_indices[j])
+        while seg_indices[j]:
+            first_idx = seg_indices[j][0]
+            prev_idx = first_idx - 1
+            if (
+                prev_idx >= 0
+                and first_idx in prev_set
+                and prev_idx in prev_set
+                and prev_idx not in cur_set
+                and all_words[prev_idx][4] == ''
+                and all_words[first_idx][0] - all_words[prev_idx][1] <= max_gap_s
+            ):
+                popped_idx = seg_indices[j].pop(0)
+                cur_set.remove(popped_idx)
+                if all_words[popped_idx][4] != '':
+                    break
+            else:
+                break
 
 
 def _mapped_rows(segments, audio_dir, all_words, empty_blocks, key):
     """Project absolute word midpoints to all overlapping canonical intervals."""
-    rows = []
+    seg_indices = []
     for segment in segments:
+        start, end = segment['global_start_time'], segment['global_end_time']
+        seg_indices.append([idx for idx, (_, _, mid, _, _) in enumerate(all_words) if start <= mid < end])
+    _trim_overlap_subword_boundaries(segments, seg_indices, all_words)
+    rows = []
+    for segment, indices in zip(segments, seg_indices):
         start, end = segment['global_start_time'], segment['global_end_time']
         audio_path = Path(segment.get('audio_path') or (Path(audio_dir) / (segment['segment_id'] + '.wav'))).resolve()
         if not audio_path.is_relative_to(Path(audio_dir).resolve()):
@@ -200,7 +260,7 @@ def _mapped_rows(segments, audio_dir, all_words, empty_blocks, key):
         row = {'segment_id': segment['segment_id'], 'audio_path': str(audio_path),
                'global_start_time': start, 'global_end_time': end, 'language': None,
                'raw_model_output': None, 'error': 'service_no_words_failure' if any(start < b and end > a for a, b in empty_blocks) else None,
-               'text': ''.join(text for mid, text in all_words if start <= mid < end), 'status': 'completed'}
+               'text': ''.join(all_words[idx][3] + all_words[idx][4] for idx in indices), 'status': 'completed'}
         if key and key in json.dumps(row, ensure_ascii=False):
             raise CloudError('secret_in_response')
         rows.append(row)

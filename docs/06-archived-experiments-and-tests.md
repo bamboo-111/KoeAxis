@@ -43,6 +43,17 @@
   - `experiments/specifications/` 58 份历史实验计划（仅保留 `b00-minimal.json`、`management-v020.json`、`real-llm-stages.json`、`real-mimo.json`）；
   - `tests/` 69 个已退役迁移/一次性对比/旧结构锁定测试（`test_b01_s1.py`–`test_b26_s1.py`、`test_e2e_*.py`、`test_seam_*.py`、`test_h07.py`、`test_resource_models_h1.py`、`test_gold54_evaluation.py`、`test_real_{align_recovery,chain_align,chain_bind,chain_correct,chain_finish,chain_llm,chain_mimo_full,llm_recovery,llm_stages,mimo}.py`、`test_opt54_{content,evaluation_granularity,memory,performance,timing}.py`、`test_simplify_{config,finish,llm_content,resource_scope}.py`）。
 
+### 1.6 在线转录平台（ElevenLabs Scribe）10 分钟基准评估与后道联合实验（临时产物已清理）
+- **实验范围与清理**：基于 `gold54`（第 54 期）前 10 分钟（`0–599.6s`，`3413` 基准字、265 条人工金标），评测零热词 Scribe 输出及通过 `--seed-cloud-cache` 注入 KoeAxis 12 阶段后道（`requests=0, cache_hits=3`）的效果；实验临时产物 `samples/eval-clips/` 与 `runs/experiments/EVAL-SCRIBE-10M-001/` 已在结论沉淀后删除。
+- **四方同口径对比**：
+  - **裸 Scribe 原始**（118 段）：全流 CER **11.22%**（`383` 编辑），非重叠安全句 CER **11.74%**（完全命中 `38/120 = 31.7%`），起止中位绝对误差 `80 ms / 80 ms`；说话人聚类漏掉第 3 位成员「朱李」（26.26 s 混入夕莉），全有效时长准确率 `85.18%`，已标注纯度 `90.11%`；
+  - **Scribe + KoeAxis 12 阶段后道**（265 条，`split` 241 条）：全流 CER **11.19%**（`382` 编辑），安全句 CER **9.57%**（完全命中 `98/176 = 55.7%`），`split` 起止中位误差收紧至 `18 ms / 30 ms`；经 ReDimNet 声纹找回全部 3 位成员（朱李 `27.05 s`），全有效时长说话人准确率 `85.37%`，已标注纯度升至 **98.27%**；
+  - **Qwen3-ASR + KoeAxis 全链路（旧 ITN，`EVAL-OPT12-EXP2-TAIL`）**：全流 CER **10.75%**（`367` 编辑），安全句 CER **9.16%**（完全命中 `96/177`），已标注说话人纯度 **98.54%**；
+  - **Qwen3-ASR + KoeAxis 全链路（补充 [`togeradi-v2.json`](../experiments/references/togeradi-memory/togeradi-v2.json) 读音邮箱/问候语 ITN 后）**：全流 CER 降至 **9.87%**（`337` 编辑），安全句 CER 降至 **8.00%**（完全命中 `99/177`），假阳性告警 `2 → 0`。
+- **成本与最终裁定**：
+  - **不切换 Scribe**：百炼 `qwen-audio-3.1-asr-flash-filetrans` 按秒后付费约 **¥0.792/小时**（第 54 期 ≈ ¥0.35/期，热词免费），而 Scribe 常规/高阶 API 约 **\$0.20–\$0.40/小时**（加 Keyterm 热词再加 **+\$0.05–\$0.08/小时**，单期成本高约 **2.5～4.5 倍** 且受月度 Credits 损耗影响），且 Scribe 无法替代本地声纹、对齐与后端 Gemini 切句/翻译/听音复核，过完后道后的准确率也低于 Qwen + 新 ITN。
+  - **并入主线的零成本改进**：（1）在 [`togeradi-v2.json`](../experiments/references/togeradi-memory/togeradi-v2.json) 补充读音邮箱 ITN（`email-phonetic-source`）、呼号空格兼容及问候语规则并修复相邻完整邮箱误掩码边界；（2）在 `stage.audio_review`（[`mimo_guards.py`](../modules/official/stage_audio_review/mimo_guards.py) / [`mimo_application.py`](../modules/official/stage_audio_review/mimo_application.py) / [`mimo_proofread.py`](../modules/official/stage_audio_review/mimo_proofread.py)）对无外部 ASS 参考的高置信听音修订新增**假名读音等价（`kana-reading-equivalent`）**与**节目术语表局部锚定（`glossary-term-grounded`）**安全放行条件。
+
 ---
 
 ## 2. 当前保留的核心测试矩阵（按职责分组，共 47 个 `test_*.py`，其中 43 个核心离线回归模块）

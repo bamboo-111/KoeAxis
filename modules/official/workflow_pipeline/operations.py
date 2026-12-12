@@ -156,13 +156,27 @@ def _input_signature(config, stats=None, config_view=None):
 
 
 def _save_state(path, state):
+    payload = json.dumps(state, ensure_ascii=True, indent=2, allow_nan=False) + "\n"
     temp = path.with_suffix(".tmp")
-    with temp.open("w", encoding="utf-8", newline="\n") as stream:
-        json.dump(state, stream, ensure_ascii=True, indent=2, allow_nan=False)
-        stream.write("\n")
-        stream.flush()
-        os.fsync(stream.fileno())
-    os.replace(temp, path)
+    try:
+        with temp.open("w", encoding="utf-8", newline="\n") as stream:
+            stream.write(payload)
+            stream.flush()
+            os.fsync(stream.fileno())
+        try:
+            os.replace(temp, path)
+        except PermissionError:
+            time.sleep(0.05)
+            try:
+                os.replace(temp, path)
+            except PermissionError:
+                path.write_text(payload, encoding="utf-8", newline="\n")
+    finally:
+        try:
+            if temp.exists():
+                temp.unlink()
+        except OSError:
+            pass
 
 
 def _record_unexpected_failure(response, stage, checkpoint, state, attempt):
@@ -665,6 +679,20 @@ def _run_attempt(
             if raw != work / "transcript_segments.raw.json":
                 raise ModuleError("InvalidArtifact", "raw transcript path")
             _copy(raw, raw, output)
+            try:
+                raw_rows = json.loads(raw.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                raw_rows = None
+            if (
+                isinstance(raw_rows, list)
+                and raw_rows
+                and all(isinstance(row, dict) for row in raw_rows)
+                and not any(str(row.get("text") or "").strip() for row in raw_rows)
+            ):
+                raise ModuleError(
+                    "NoSpeechDetected",
+                    "no_speech_detected: 未检测到可识别语音（VAD 与云端 ASR 均无词输出）",
+                )
             mark("stage.transcribe", [raw])
 
         if _try_resume("stage.correct"):

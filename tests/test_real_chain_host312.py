@@ -362,4 +362,42 @@ class HostFullPath(unittest.TestCase):
         self.assertTrue((ROOT/self.output/'attempts/0002/work/export/subtitles.ass').is_file())
         print('RETRY_EVIDENCE ' + json.dumps(state, ensure_ascii=True, sort_keys=True))
 
+    def test_empty_transcript_raises_no_speech_detected_and_skips_mark(self):
+        import requests
+        from tests.test_cloud_asr import OSS_HOST, Response, Transport
+
+        self.config['cloud_asr'] = {
+            'backend': 'cloud',
+            'fallback': 'none',
+            'protocol': 'filetrans',
+            'mode': 'block',
+            'poll_interval': 0,
+            'poll_limit': 1,
+        }
+        policy = {
+            'upload_host': 'https://' + OSS_HOST,
+            'upload_dir': 'tmp',
+            'oss_access_key_id': 'id',
+            'signature': 'sig',
+            'policy': 'policy',
+            'x_oss_object_acl': 'private',
+            'x_oss_forbid_overwrite': 'true',
+        }
+        transport = Transport([
+            Response({'data': policy}),
+            Response(),
+            Response({'output': {'task_id': 'task'}}),
+            Response({'output': {'task_status': 'FAILED', 'code': 'ASR_RESPONSE_HAVE_NO_WORDS'}}),
+        ])
+        with patch.object(requests, 'request', side_effect=transport.request), patch.dict(os.environ, {'QIANWEN_API_KEY': 'fake'}):
+            result = self.invoke()
+        self.assertEqual(result['outcome'], 'raised', result)
+        self.assertEqual(result['raised']['category'], 'NoSpeechDetected')
+        self.assertIn('no_speech_detected', result['raised']['message'])
+        state_path = ROOT / self.output / 'fixed-chain-state.json'
+        state = json.loads(state_path.read_text(encoding='utf-8'))
+        self.assertEqual([x['name'] for x in state['attempts'][0]['stages']], ['stage.prepare'])
+        self.assertFalse((ROOT / self.output / 'correct').exists())
+        self.assertFalse((ROOT / self.output / 'work/alignment').exists())
+
 if __name__ == '__main__': unittest.main(verbosity=2)

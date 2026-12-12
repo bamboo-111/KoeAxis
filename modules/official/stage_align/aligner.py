@@ -1,9 +1,15 @@
 """Forced alignment wrapper and timing collapse validation/repair for official `stage.align`."""
 from __future__ import annotations
 
+import importlib
 import logging
+import math
+import os
+import sys
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Sequence
+
+import numpy as np
 
 from modules.official.common.model_runtime import (
     cleanup_torch as _cleanup_torch,
@@ -31,6 +37,15 @@ REPAIR_TARGET_CPS = 15.0
 REPAIR_NATURAL_CPS = 8.0
 REPAIR_MAX_EXPAND_TOKENS = 3
 COLLAPSED_TOKEN_MAX_DURATION = 0.04
+
+DEFAULT_ALIGN_DECODER = "dp"
+DEFAULT_DP_ZERO_PENALTY = 0.0
+DEFAULT_DP_MULTI_CHAR_ZERO_PENALTY = 2.0
+DEFAULT_ALIGN_SHIFT_ENSEMBLE = "auto"
+DEFAULT_ALIGN_SUBBIN = "auto"
+DEFAULT_ALIGN_SUBBIN_RADIUS = 1
+_VALID_ALIGN_DECODERS = frozenset({"dp", "argmax"})
+_VALID_SUBBIN_MODES = frozenset({"all", "zero", "off"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -135,11 +150,7 @@ class QwenForcedAligner:
                     3,
                 ),
             ):
-                raw_output = self._model.align(
-                    audio=transcript_segment.audio_path,
-                    text=transcript_segment.text,
-                    language=transcript_segment.language,
-                )
+                raw_output = self._run_model_align(transcript_segment)
             tokens = _extract_tokens(raw_output, transcript_segment.global_start_time)
             timing_error = validate_aligned_token_timing(
                 tokens,
@@ -202,10 +213,433 @@ class QwenForcedAligner:
                 with measure_operation("model_cleanup", component="align", full=False):
                     _cleanup_torch()
 
+    def _run_model_align(self, transcript_segment: TranscriptSegment) -> Any:
+        decoder = _resolve_align_decoder()
+        if decoder == "dp" and _supports_dp_decoder(self._model):
+            zero_penalty = _resolve_dp_zero_penalty()
+            use_shift = _resolve_shift_ensemble(self._model)
+            subbin_mode = _resolve_subbin_mode(use_shift)
+            dp_output = _align_with_dp_decoder(
+                self._model,
+                transcript_segment,
+                zero_dur_penalty=zero_penalty,
+                use_shift_ensemble=use_shift,
+                subbin_mode=subbin_mode,
+            )
+            if dp_output is not None:
+                return dp_output
+        return self._model.align(
+            audio=transcript_segment.audio_path,
+            text=transcript_segment.text,
+            language=transcript_segment.language,
+        )
+
     def close(self) -> None:
         self._model = None
         with measure_operation("model_cleanup", component="align", full=True):
             _cleanup_torch(full=True)
+
+
+def _resolve_align_decoder() -> str:
+    raw = os.environ.get("KOEAXIS_ALIGN_DECODER", DEFAULT_ALIGN_DECODER).strip().lower()
+    if raw not in _VALID_ALIGN_DECODERS:
+        raise ValueError(f"KOEAXIS_ALIGN_DECODER must be one of {sorted(_VALID_ALIGN_DECODERS)}, got {raw!r}")
+    return raw
+
+
+def _resolve_dp_zero_penalty() -> float | None:
+    raw = os.environ.get("KOEAXIS_ALIGN_DP_ZERO_PENALTY")
+    if raw is None or not raw.strip():
+        return None
+    stripped = raw.strip()
+    try:
+        value = float(stripped)
+    except ValueError as exc:
+        raise ValueError(f"KOEAXIS_ALIGN_DP_ZERO_PENALTY must be a finite number, got {stripped!r}") from exc
+    if not math.isfinite(value) or value < 0.0:
+        raise ValueError(f"KOEAXIS_ALIGN_DP_ZERO_PENALTY must be >= 0, got {stripped!r}")
+    return value
+
+
+def _resolve_shift_ensemble(model: Any) -> bool:
+    raw = os.environ.get("KOEAXIS_ALIGN_SHIFT_ENSEMBLE", DEFAULT_ALIGN_SHIFT_ENSEMBLE).strip().lower()
+    if raw in ("1", "on", "true"):
+        return True
+    if raw in ("0", "off", "false"):
+        return False
+    if raw == "auto":
+        device = getattr(getattr(model, "model", None), "device", None)
+        return getattr(device, "type", "") == "cuda"
+    raise ValueError(
+        "KOEAXIS_ALIGN_SHIFT_ENSEMBLE must be one of ['auto', '1', '0', 'on', 'off', 'true', 'false'], "
+        f"got {raw!r}"
+    )
+
+
+def _resolve_subbin_mode(use_shift: bool) -> str:
+    raw = os.environ.get("KOEAXIS_ALIGN_SUBBIN", DEFAULT_ALIGN_SUBBIN).strip().lower()
+    if raw == "auto":
+        return "all" if use_shift else "zero"
+    if raw in ("off", "0", "none"):
+        return "off"
+    if raw in ("all", "zero"):
+        return raw
+    raise ValueError(
+        "KOEAXIS_ALIGN_SUBBIN must be one of ['auto', 'all', 'zero', 'off', '0', 'none'], "
+        f"got {raw!r}"
+    )
+
+
+def _supports_dp_decoder(model: Any) -> bool:
+    return (
+        hasattr(model, "model")
+        and hasattr(model.model, "thinker")
+        and hasattr(model, "processor")
+        and hasattr(model, "aligner_processor")
+        and hasattr(model, "timestamp_token_id")
+        and hasattr(model, "timestamp_segment_time")
+    )
+
+
+def _resolve_normalize_audios(model: Any) -> Any:
+    model_module = sys.modules.get(type(model).__module__)
+    fn = getattr(model_module, "normalize_audios", None) if model_module is not None else None
+    if callable(fn):
+        return fn
+    return importlib.import_module("qwen_asr.inference.utils").normalize_audios
+
+
+def _to_numpy_2d_float64(ts_logits: Any, *, name: str = "ts_logits") -> np.ndarray:
+    if hasattr(ts_logits, "detach"):
+        tensor = ts_logits.detach()
+        if hasattr(tensor, "float"):
+            tensor = tensor.float()
+        arr = tensor.cpu().numpy()
+    else:
+        arr = np.asarray(ts_logits)
+    arr = np.asarray(arr, dtype=np.float64)
+    if arr.ndim != 2:
+        raise ValueError(f"{name} must be 2D (N, T), got shape {arr.shape}")
+    return arr
+
+
+def _log_softmax_2d(logits: np.ndarray) -> np.ndarray:
+    if logits.shape[0] == 0:
+        return np.asarray(logits, dtype=np.float64)
+    row_max = np.max(logits, axis=1, keepdims=True)
+    shifted = logits - row_max
+    return shifted - np.log(np.sum(np.exp(shifted), axis=1, keepdims=True))
+
+
+def _softmax_2d(logits_or_log_probs: np.ndarray) -> np.ndarray:
+    if logits_or_log_probs.shape[0] == 0:
+        return np.asarray(logits_or_log_probs, dtype=np.float64)
+    row_max = np.max(logits_or_log_probs, axis=1, keepdims=True)
+    exps = np.exp(logits_or_log_probs - row_max)
+    return exps / np.sum(exps, axis=1, keepdims=True)
+
+
+def interleave_shifted_log_probs(ts_logits_base: Any, ts_logits_shifted: Any) -> np.ndarray:
+    """Merge unshifted (80ms*k) and half-bin prepended (80ms*k'-40ms) logits onto a 40ms grid."""
+    arr0 = _to_numpy_2d_float64(ts_logits_base, name="ts_logits_base")
+    arr1 = _to_numpy_2d_float64(ts_logits_shifted, name="ts_logits_shifted")
+    if arr0.shape[0] != arr1.shape[0]:
+        raise ValueError(f"Slot mismatch between base {arr0.shape} and shifted {arr1.shape}")
+    slots, b0 = arr0.shape
+    b1 = arr1.shape[1]
+    if slots == 0 or b0 == 0:
+        return np.zeros((slots, 0), dtype=np.float64)
+    if b1 < 2:
+        raise ValueError(f"ts_logits_shifted must have at least 2 bins, got shape {arr1.shape}")
+
+    lp0 = _log_softmax_2d(arr0)
+    lp1 = _log_softmax_2d(arr1)
+    total_u = max(2 * b0 - 1, 2 * (b1 - 1))
+    grid = np.full((slots, total_u), -1e9, dtype=np.float64)
+    grid[:, 0 : 2 * b0 : 2] = lp0
+    grid[:, 1 : 2 * b1 - 1 : 2] = lp1[:, 1:]
+    return grid
+
+
+def dp_monotonic_decode_bins(
+    ts_logits: Any,
+    *,
+    zero_dur_penalty: float = 0.0,
+    word_zero_penalties: Sequence[float] | None = None,
+) -> list[int]:
+    """Decode monotonic timestamp bin indices globally from raw slot logits via prefix-max DP."""
+    arr = _to_numpy_2d_float64(ts_logits, name="ts_logits")
+    slots, bins = arr.shape
+    if slots == 0 or bins == 0:
+        return []
+    if word_zero_penalties is not None:
+        if len(word_zero_penalties) * 2 != slots:
+            raise ValueError(
+                f"word_zero_penalties length must be slots//2 ({slots // 2}), got {len(word_zero_penalties)}"
+            )
+        for p in word_zero_penalties:
+            if not math.isfinite(float(p)) or float(p) < 0.0:
+                raise ValueError(f"word_zero_penalties entries must be finite and >= 0, got {p!r}")
+    elif zero_dur_penalty < 0.0 or not math.isfinite(zero_dur_penalty):
+        raise ValueError(f"zero_dur_penalty must be finite and >= 0, got {zero_dur_penalty!r}")
+
+    log_probs = _log_softmax_2d(arr)
+
+    dp = np.empty((slots, bins), dtype=np.float64)
+    backptr = np.zeros((slots, bins), dtype=np.int64)
+    dp[0] = log_probs[0]
+
+    for i in range(1, slots):
+        prev = dp[i - 1]
+        prefix_val = np.empty(bins, dtype=np.float64)
+        prefix_idx = np.empty(bins, dtype=np.int64)
+        best_v = float(prev[0])
+        best_k = 0
+        prefix_val[0] = best_v
+        prefix_idx[0] = 0
+        for t in range(1, bins):
+            val = float(prev[t])
+            if val > best_v:
+                best_v = val
+                best_k = t
+            prefix_val[t] = best_v
+            prefix_idx[t] = best_k
+
+        if i % 2 == 0:
+            pen = 0.0
+        elif word_zero_penalties is not None:
+            pen = float(word_zero_penalties[(i - 1) // 2])
+        else:
+            pen = float(zero_dur_penalty)
+
+        if pen <= 0.0:
+            dp[i] = log_probs[i] + prefix_val
+            backptr[i] = prefix_idx
+        else:
+            dp[i, 0] = log_probs[i, 0] + prev[0] - pen
+            backptr[i, 0] = 0
+            for t in range(1, bins):
+                pos_score = float(prefix_val[t - 1])
+                zero_score = float(prev[t]) - pen
+                if pos_score >= zero_score:
+                    dp[i, t] = log_probs[i, t] + pos_score
+                    backptr[i, t] = prefix_idx[t - 1]
+                else:
+                    dp[i, t] = log_probs[i, t] + zero_score
+                    backptr[i, t] = t
+
+    path = [0] * slots
+    cur = int(np.argmax(dp[slots - 1]))
+    for i in range(slots - 1, -1, -1):
+        path[i] = cur
+        if i > 0:
+            cur = int(backptr[i, cur])
+    return path
+
+
+def refine_subbin_times_ms(
+    bins: Sequence[int],
+    logits_or_log_probs: Any,
+    *,
+    seg_time_ms: float,
+    max_ms: float,
+    mode: str = "all",
+    radius: int = DEFAULT_ALIGN_SUBBIN_RADIUS,
+) -> list[float]:
+    """Refine decoded integer timestamp bins to millisecond times via local probability centroids."""
+    if mode not in _VALID_SUBBIN_MODES:
+        raise ValueError(f"mode must be one of {sorted(_VALID_SUBBIN_MODES)}, got {mode!r}")
+    if radius < 0:
+        raise ValueError(f"radius must be >= 0, got {radius!r}")
+    slots = len(bins)
+    if slots == 0:
+        return []
+
+    effective_max = max(0.0, float(max_ms))
+    if mode == "off" or radius == 0:
+        out: list[float] = []
+        for b in bins:
+            val = max(0.0, min(effective_max, float(b) * seg_time_ms))
+            if out and val < out[-1]:
+                val = out[-1]
+            out.append(val)
+        return out
+
+    arr = _to_numpy_2d_float64(logits_or_log_probs, name="logits_or_log_probs")
+    if arr.shape[0] != slots:
+        raise ValueError(f"Slot count mismatch: bins={slots}, logits={arr.shape[0]}")
+    probs = _softmax_2d(arr)
+    num_bins = probs.shape[1]
+
+    centroids: list[float] = []
+    for i, b in enumerate(bins):
+        lo = max(0, int(b) - radius)
+        hi = min(num_bins - 1, int(b) + radius)
+        w = probs[i, lo : hi + 1]
+        w_sum = float(np.sum(w))
+        if w_sum > 0.0:
+            grid = np.arange(lo, hi + 1, dtype=np.float64)
+            f_bin = float(np.sum(grid * w) / w_sum)
+        else:
+            f_bin = float(b)
+        centroids.append(max(0.0, min(effective_max, f_bin * seg_time_ms)))
+
+    if mode == "all":
+        out = []
+        for val in centroids:
+            if out and val < out[-1]:
+                val = out[-1]
+            out.append(val)
+        return out
+
+    times_ms: list[float] = []
+    for b in bins:
+        val = max(0.0, min(effective_max, float(b) * seg_time_ms))
+        if times_ms and val < times_ms[-1]:
+            val = times_ms[-1]
+        times_ms.append(val)
+
+    zero_slot = [False] * slots
+    for w in range(slots // 2):
+        if bins[2 * w] == bins[2 * w + 1]:
+            zero_slot[2 * w] = True
+            zero_slot[2 * w + 1] = True
+
+    idx = 0
+    while idx < slots:
+        if not zero_slot[idx]:
+            idx += 1
+            continue
+        left = idx
+        right = idx
+        while right + 1 < slots and zero_slot[right + 1]:
+            right += 1
+        lo_bound = times_ms[left - 1] if left > 0 else 0.0
+        hi_bound = times_ms[right + 1] if right + 1 < slots else effective_max
+        for pos in range(left, right + 1):
+            val = min(hi_bound, max(lo_bound, centroids[pos]))
+            if pos > left:
+                val = max(val, times_ms[pos - 1])
+            times_ms[pos] = val
+        idx = right + 1
+    return times_ms
+
+
+def _extract_ts_logits_single_pass(
+    model: Any,
+    aligner_input_text: str,
+    audio: np.ndarray,
+    seg_time_ms: float,
+) -> np.ndarray:
+    import torch
+
+    dur_ms = len(audio) / 16.0
+    inputs = model.processor(
+        text=[aligner_input_text],
+        audio=[audio],
+        return_tensors="pt",
+        padding=True,
+    )
+    inner_model = model.model
+    inputs = inputs.to(inner_model.device).to(inner_model.dtype)
+    try:
+        with torch.inference_mode():
+            logits = inner_model.thinker(**inputs).logits
+        max_bin = min(logits.shape[-1] - 1, max(1, int(math.ceil(dur_ms / seg_time_ms)) + 1))
+        ts_mask = inputs["input_ids"][0] == int(model.timestamp_token_id)
+        return logits[0, ts_mask, : max_bin + 1].detach().to(dtype=torch.float32, device="cpu").numpy()
+    finally:
+        if "logits" in locals():
+            del logits
+        del inputs
+
+
+def _align_with_dp_decoder(
+    model: Any,
+    transcript_segment: TranscriptSegment,
+    *,
+    zero_dur_penalty: float | None = None,
+    use_shift_ensemble: bool = False,
+    subbin_mode: str = "zero",
+) -> dict[str, Any] | None:
+    normalize_audios = _resolve_normalize_audios(model)
+    audios = normalize_audios(transcript_segment.audio_path)
+    if not audios:
+        return {"tokens": []}
+    audio0 = np.asarray(audios[0], dtype=np.float32)
+    if len(audio0) == 0:
+        return {"tokens": []}
+
+    word_list, aligner_input_text = model.aligner_processor.encode_timestamp(
+        transcript_segment.text,
+        transcript_segment.language,
+    )
+    if not word_list:
+        return {"tokens": []}
+
+    seg_time_ms = float(model.timestamp_segment_time)
+    orig_dur_ms = len(audio0) / 16.0
+    ts_logits_0 = _extract_ts_logits_single_pass(model, aligner_input_text, audio0, seg_time_ms)
+    if ts_logits_0.shape[0] != 2 * len(word_list):
+        LOGGER.warning(
+            "DP decoder slot mismatch for %s (got %d slots for %d words); falling back to model.align()",
+            transcript_segment.segment_id,
+            ts_logits_0.shape[0],
+            len(word_list),
+        )
+        return None
+
+    active_shift = use_shift_ensemble
+    score_mat: Any = ts_logits_0
+    step_ms = seg_time_ms
+    if active_shift:
+        prepend_samples = max(1, int(round((seg_time_ms / 2.0) * 16.0)))
+        audio1 = np.concatenate([np.zeros(prepend_samples, dtype=audio0.dtype), audio0])
+        ts_logits_1 = _extract_ts_logits_single_pass(model, aligner_input_text, audio1, seg_time_ms)
+        if ts_logits_1.shape[0] != 2 * len(word_list) or ts_logits_1.shape[1] < 2:
+            LOGGER.warning(
+                "Shift-ensemble pass mismatch for %s (shape %s for %d words); using single-pass DP",
+                transcript_segment.segment_id,
+                ts_logits_1.shape,
+                len(word_list),
+            )
+            active_shift = False
+        else:
+            score_mat = interleave_shifted_log_probs(ts_logits_0, ts_logits_1)
+            step_ms = seg_time_ms / 2.0
+
+    if zero_dur_penalty is not None:
+        word_penalties = [float(zero_dur_penalty)] * len(word_list)
+    elif active_shift:
+        word_penalties = [0.0] * len(word_list)
+    else:
+        word_penalties = [
+            0.0 if len(word) <= 1 else DEFAULT_DP_MULTI_CHAR_ZERO_PENALTY for word in word_list
+        ]
+
+    resolved_subbin = subbin_mode
+    if not active_shift and os.environ.get("KOEAXIS_ALIGN_SUBBIN", DEFAULT_ALIGN_SUBBIN).strip().lower() == "auto":
+        resolved_subbin = "zero"
+
+    bins = dp_monotonic_decode_bins(score_mat, word_zero_penalties=word_penalties)
+    times_ms = refine_subbin_times_ms(
+        bins,
+        score_mat,
+        seg_time_ms=step_ms,
+        max_ms=orig_dur_ms,
+        mode=resolved_subbin,
+        radius=DEFAULT_ALIGN_SUBBIN_RADIUS,
+    )
+    return {
+        "tokens": [
+            {
+                "text": word,
+                "start_time": round(times_ms[2 * idx] / 1000.0, 3),
+                "end_time": round(times_ms[2 * idx + 1] / 1000.0, 3),
+            }
+            for idx, word in enumerate(word_list)
+        ]
+    }
 
 
 def _extract_tokens(raw_output: Any, global_offset: float) -> list[AlignedToken]:

@@ -5,7 +5,7 @@ from typing import Any
 
 LOW_YIELD_AUDIO_TYPES = frozenset({"short_response", "fragment", "semantic"})
 EXTENDED_LOW_YIELD_TYPES = frozenset({"short_response", "fragment", "semantic", "context_linkage"})
-HIGH_RISK_RULE_TYPES = frozenset({"untranslated", "content_conservation", "time", "alignment_repaired"})
+HIGH_RISK_RULE_TYPES = frozenset({"untranslated", "content_conservation", "time", "alignment_repaired", "semantic_contradiction"})
 RULE_SUSPECT_TYPES = frozenset({
     "short_response",
     "fragment",

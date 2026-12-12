@@ -402,14 +402,19 @@ def _remove_exact_boundary_duplicate(
     previous = _normalize_content(previous_text)
     if not previous:
         return pieces
+    prev_ends_sentence = previous_text.rstrip().endswith(("。", "！", "？", "!", "?"))
     best_count = 0
     prefix = ""
     for count, piece in enumerate(pieces[:40], 1):
-        prefix += _normalize_content(str(piece.get("text", "")))
+        piece_text = str(piece.get("text", ""))
+        prefix += _normalize_content(piece_text)
         if not prefix or len(prefix) > 80:
             break
         if previous.endswith(prefix):
-            best_count = count
+            if not prev_ends_sentence or count == len(pieces) or piece_text.rstrip().endswith(
+                ("。", "！", "？", "!", "?", "、", ",", ".")
+            ):
+                best_count = count
     return pieces[best_count:]
 
 

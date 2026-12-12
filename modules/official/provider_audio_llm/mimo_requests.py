@@ -26,11 +26,38 @@ def prompt_segment(segment: dict[str, Any]) -> dict[str, Any]:
     return slim or segment
 
 
-def _nearby_with_targets(nearby_entries: dict[str, Any], target_entries: dict[str, Any]) -> dict[str, Any]:
+def _prompt_nearby_entries(nearby_entries: dict[str, Any], target_entries: dict[str, Any]) -> dict[str, Any]:
+    """Build compact prompt entries so degenerate metadata cannot bloat audio_review context."""
     merged = dict(nearby_entries)
     for subtitle_id, entry in target_entries.items():
         merged.setdefault(subtitle_id, entry)
-    return merged
+    target_ids = set(target_entries)
+    compact: dict[str, Any] = {}
+    for subtitle_id, entry in merged.items():
+        if not isinstance(entry, dict):
+            compact[subtitle_id] = entry
+            continue
+        slim: dict[str, Any] = {
+            key: entry[key]
+            for key in ("start_time", "end_time", "original_subtitle", "translated_subtitle", "speaker")
+            if key in entry
+        }
+        if subtitle_id in target_ids:
+            for key in ("asr_suspect", "needs_audio_review", "suspect_confidence"):
+                if key in entry:
+                    slim[key] = entry[key]
+            raw_types = entry.get("suspect_types")
+            if isinstance(raw_types, list):
+                slim["suspect_types"] = [
+                    str(item).strip()[:40]
+                    for item in raw_types[:5]
+                    if str(item).strip()
+                ]
+            reason = str(entry.get("suspect_reason", "") or "").strip()
+            if reason:
+                slim["suspect_reason"] = reason[:160]
+        compact[subtitle_id] = slim
+    return compact
 
 
 def maybe_disable_thinking_text(text: str, config: Any) -> str:
@@ -271,6 +298,8 @@ def call_mimo_nearby_audio(
         "If it is incomplete or misheard and the audio is clear, put the complete corrected Japanese in suggested_original.\n"
         "3. Pay special attention to proper nouns: player names, place names, venue or stadium names, work titles, "
         "band or member names, dates, and numbers.\n"
+        "If ASR wrote a glossary member or proper name in kana (including slight long-vowel drift), "
+        "put the standard glossary form in suggested_original.\n"
         "The translation is Simplified Chinese. Japanese Hiragana or Katakana in a translated subtitle is an error, "
         "even inside a song title, listener handle, organization, or proper noun. Return a Chinese translation or "
         "Latin transliteration in suggested_translation; never put Japanese kana in suggested_translation.\n"
@@ -287,7 +316,7 @@ def call_mimo_nearby_audio(
         f"Target IDs JSON: {prompt_json(target_ids)}\n"
         f"Clip local start/end seconds JSON: {prompt_json(clip_meta)}\n"
         f"Segment JSON: {prompt_json(prompt_segment(segment))}\n"
-        f"Nearby entries JSON (includes every target ID): {prompt_json(_nearby_with_targets(nearby_entries, target_entries))}"
+        f"Nearby entries JSON (includes every target ID): {prompt_json(_prompt_nearby_entries(nearby_entries, target_entries))}"
     )
     response = chat_completion_create(
         client=client,

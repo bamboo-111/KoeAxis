@@ -25,10 +25,10 @@ ABSOLUTE REQUIREMENTS:
   - "translation": translated subtitle text in ${target_language}
   - "asr_suspect": true if the source subtitle itself looks like an ASR mistake
   - "needs_audio_review": true if audio is needed before changing source text or translation
-  - "suspect_types": an array of short strings such as ["name"], ["entity"], ["negation"], ["question"], ["quantity"], ["subject_object"], ["fragment"], ["semantic"], ["untranslated"], ["context_linkage"], ["short_response"], ["time"], ["content_conservation"]
+  - "suspect_types": an array of short strings such as ["name"], ["entity"], ["negation"], ["question"], ["quantity"], ["subject_object"], ["fragment"], ["semantic"], ["semantic_contradiction"], ["untranslated"], ["context_linkage"], ["short_response"], ["time"], ["content_conservation"]
   - "reason": a short reason, empty string when there is no issue
   - "confidence": number from 0 to 1 for the translation and ASR judgment
-- Mark as suspect when source text is fragmentary, semantically contradictory, contains likely misheard names/entities, contains uncertain negation/question/quantity/subject-object relations, leaves important text untranslated, depends on adjacent context, is a short response whose meaning depends on tone, has timing that makes the text suspicious, or the translation would depend on uncertain ASR.
+- Mark as suspect when source text is fragmentary, semantically contradictory, contains likely misheard names/entities, contains uncertain negation/question/quantity/subject-object relations, leaves important text untranslated, depends on adjacent context, is a short response whose meaning depends on tone, has timing that makes the text suspicious, or the translation would depend on uncertain ASR. When a short phrase clearly contradicts the immediate emotional/situational context and could be a near-homophone antonym or mishearing (e.g. negative situation followed by "楽しい" instead of "悲しい"), you MUST mark "asr_suspect": true, "needs_audio_review": true, "suspect_types": ["semantic_contradiction"], and note the suspected intended word in "reason".
 - Do not output a corrected source transcript; only the translation reflects the intended meaning. Audio review will handle source correction.
 </rules>
 

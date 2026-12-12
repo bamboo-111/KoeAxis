@@ -267,6 +267,18 @@ class BlockMappingTests(unittest.TestCase):
                             transport=transport, local=local, sleep=waits.append)
         return report, transport, waits
 
+    def test_millisecond_rounded_eof(self):
+        frames, rate = 1610908, 16000
+        with wave.open(str(self.root / 'audio.wav'), 'wb') as wav:
+            wav.setparams((1, 2, rate, 0, 'NONE', 'not compressed'))
+            wav.writeframes(bytes(2 * frames))
+        row = {'segment_id': 'tail', 'global_start_time': 0, 'global_end_time': 100.682}
+        report, _, _ = self.run_block([row], self.responses([]))
+        self.assertEqual(report['audio_seconds'], frames / rate)
+        row['global_end_time'] = 100.683
+        with self.assertRaisesRegex(CloudError, 'audio_unavailable'):
+            self.run_block([row], [], name='invalid.json')
+
     def test_group_gaps_overlap_no_words_and_cache(self):
         rows = [{'segment_id': 'a', 'global_start_time': 0, 'global_end_time': 101, 'logical_start_time': 0, 'logical_end_time': 100},
                 {'segment_id': 'b', 'global_start_time': 99, 'global_end_time': 200, 'logical_start_time': 100.1, 'logical_end_time': 199.9},
@@ -332,6 +344,43 @@ class BlockMappingTests(unittest.TestCase):
         self.assertEqual(boundaries[0][0], 0)
         self.assertEqual(boundaries[-1][1], 16100)
         self.assertTrue(all(a[1] == b[0] for a, b in zip(boundaries, boundaries[1:])), boundaries)
+
+    def test_block_mapping_trims_severed_subwords_at_overlap_boundaries(self):
+        from modules.official.provider_asr_cloud.operations import _mapped_rows
+        segments = [
+            {'segment_id': 's1', 'global_start_time': 0.638, 'global_end_time': 8.158},
+            {'segment_id': 's2', 'global_start_time': 7.558, 'global_end_time': 16.453},
+            {'segment_id': 's5', 'global_start_time': 38.769, 'global_end_time': 48.718},
+            {'segment_id': 's6', 'global_start_time': 48.118, 'global_end_time': 60.892},
+            {'segment_id': 's7', 'global_start_time': 60.293, 'global_end_time': 65.889},
+        ]
+        all_words = [
+            (6.78, 7.06, 6.918, '適', ''),
+            (7.06, 7.26, 7.158, '当', ''),
+            (7.26, 8.06, 7.658, 'に', '。'),
+            (8.30, 8.78, 8.538, 'あ', '、'),
+            (45.22, 45.50, 45.278, 'バイ', ''),
+            (45.50, 46.40, 45.938, 'バイ', '。'),
+            (46.46, 46.74, 46.598, 'バイ', ''),
+            (46.74, 48.06, 47.398, 'バイ', '。'),
+            (48.22, 48.50, 48.358, 'バイ', ''),
+            (48.50, 49.42, 48.958, 'バイ', '。'),
+            (49.42, 49.66, 49.538, 'バイ', ''),
+            (49.66, 49.82, 49.738, 'バイ', ''),
+            (49.82, 50.38, 50.098, 'してます', '。'),
+            (59.05, 59.65, 59.348, 'はい', '、'),
+            (59.65, 59.77, 59.708, '行', ''),
+            (59.77, 60.45, 60.108, 'け', '。'),
+            (60.45, 60.57, 60.508, '行', ''),
+            (60.57, 61.45, 61.008, 'け', '。'),
+            (61.45, 62.61, 62.028, 'ゴー', '。'),
+        ]
+        rows = _mapped_rows(segments, self.segments_dir, all_words, [], '')
+        self.assertEqual(rows[0]['text'], '適当に。')
+        self.assertEqual(rows[1]['text'], 'あ、')
+        self.assertEqual(rows[2]['text'], 'バイバイ。バイバイ。')
+        self.assertEqual(rows[3]['text'], 'バイバイ。バイバイしてます。はい、行け。')
+        self.assertEqual(rows[4]['text'], '行け。ゴー。')
 
 
 class HostCloudTests(unittest.TestCase):

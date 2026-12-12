@@ -287,6 +287,25 @@ class ServerTests(unittest.TestCase):
         self.assertFalse((a.uploads / a.load(ids[1])["media_upload"]).exists())
         self.assertEqual(self.e.jcall("GET", "/api/jobs/%s" % ids[1])[1]["audio_available"], False)
 
+    def test_harvest_cache_skips_no_words_and_extracts_no_speech_error(self):
+        a = self.e.app
+        out = self.e.root / "runs/experiments/no-speech-check"
+        cache_dir = out / "work/cloud-asr-cache"
+        cache_dir.mkdir(parents=True)
+        bad_hash = "a" * 64 + ".json"
+        good_hash = "b" * 64 + ".json"
+        (cache_dir / bad_hash).write_text(json.dumps({"text": "", "words": [], "imputed": "service_no_words_failure"}), encoding="utf-8")
+        (cache_dir / good_hash).write_text(json.dumps({"text": "ok", "words": []}), encoding="utf-8")
+        a.harvest_cache(out)
+        self.assertFalse((a.cache / bad_hash).exists())
+        self.assertTrue((a.cache / good_hash).exists())
+
+        log_path = self.e.root / "no-speech.log"
+        log_path.write_text('{"mode":"execute","status":"failed","category":"NoSpeechDetected","output":"x"}\n', encoding="utf-8")
+        self.assertEqual(a._extract_job_error(log_path, 1), "no_speech_detected")
+        log_path.write_text("plain failure line\n", encoding="utf-8")
+        self.assertEqual(a._extract_job_error(log_path, 1), "exit_1")
+
 
 if __name__ == "__main__":
     unittest.main()

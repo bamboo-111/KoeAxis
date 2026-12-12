@@ -49,7 +49,7 @@ class RunJobTests(unittest.TestCase):
         self.assertEqual(self.calls[1][self.calls[1].index("--seed-cloud-cache") + 1], str(self.root / "runs/experiments/job/work/cloud-asr-cache"))
 
     def test_nonretryable_categories_and_launch_error(self):
-        for category in ("unsafe_url", "secret_in_header", "invalid_value", "artifact_exists", "missing_api_key", "config_error", "ValidationError", "ValueError"):
+        for category in ("unsafe_url", "secret_in_header", "invalid_value", "artifact_exists", "missing_api_key", "config_error", "ValidationError", "ValueError", "NoSpeechDetected"):
             with self.subTest(category=category):
                 result = self.run_sequence([response(1, category)])
                 self.assertEqual(result["reason"], "non_retryable")

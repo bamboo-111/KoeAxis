@@ -107,7 +107,7 @@
         },
         {
           "path": "modules/official/service_jobs/index.html",
-          "sha256": "a667c3b68a5acf71ce8dfacf130603ed8594c9471677cadb1edbd0200298be72"
+          "sha256": "c4644f2a2e9c50fa6ec4c1968ae512757407c788593ceda02fa1653bd9d94678"
         },
         {
           "path": "modules/official/service_jobs/jobconfig.py",
@@ -115,7 +115,7 @@
         },
         {
           "path": "modules/official/service_jobs/jobs_service.py",
-          "sha256": "9c916e7d223af57fa2dbdc163701b2c7722351ee159964d22adb0dbf55b423e4"
+          "sha256": "3abea095ac9e6bf57b1f8cbf9d2c148aa09b39d4e97fe623b370d361ae9eba75"
         },
         {
           "path": "modules/official/service_jobs/koeaxis-progress.js",
@@ -138,7 +138,7 @@
         "role": "entry_web_api",
         "interface_version": "0.2.0-ops"
       },
-      "content_digest": "1719762e12cc98c4827e3ab3846b643c9a541dc510560533f11738c4b94a4259"
+      "content_digest": "c722310ea54ea6f339e8a512b4f66af34f4caca364ec22041843dc34ddaa218b"
     },
     {
       "module_id": "service.jobs",
@@ -205,7 +205,7 @@
         },
         {
           "path": "modules/official/service_jobs/index.html",
-          "sha256": "a667c3b68a5acf71ce8dfacf130603ed8594c9471677cadb1edbd0200298be72"
+          "sha256": "c4644f2a2e9c50fa6ec4c1968ae512757407c788593ceda02fa1653bd9d94678"
         },
         {
           "path": "modules/official/service_jobs/jobconfig.py",
@@ -213,7 +213,7 @@
         },
         {
           "path": "modules/official/service_jobs/jobs_service.py",
-          "sha256": "9c916e7d223af57fa2dbdc163701b2c7722351ee159964d22adb0dbf55b423e4"
+          "sha256": "3abea095ac9e6bf57b1f8cbf9d2c148aa09b39d4e97fe623b370d361ae9eba75"
         },
         {
           "path": "modules/official/service_jobs/koeaxis-progress.js",
@@ -236,7 +236,7 @@
         "role": "service_jobs",
         "interface_version": "0.2.0-ops"
       },
-      "content_digest": "312b1022a551ae50945aacdada0d3322d9c592019bfbd6cf9ca112b1929e7e2e"
+      "content_digest": "e9014d7be3c3f552f0add62d2cd485a1a69a7d4420a01a4dd103408c8dc28691"
     },
     {
       "module_id": "observe",
@@ -407,14 +407,14 @@
         },
         {
           "path": "modules/official/workflow_job/retry_policy.py",
-          "sha256": "87dfd18a8621a8ec0fdf22855233ae82090aff36ee13147e7739d4b84b20cf99"
+          "sha256": "686ba6f945089bff87a707d3f03d2e6d9eeae41ea6ba0d7d2299b3518bc5be80"
         }
       ],
       "settings": {
         "role": "control_retry",
         "interface_version": "0.2.0-ops"
       },
-      "content_digest": "a9e3ac427ec5b3a2801f46ff3617512514c5eb409e06d6d437624f2796d1941a"
+      "content_digest": "a572a3d2851b843c64397acd49e451c4d4e6c5cc91a9853f7b93ac46a45424b6"
     },
     {
       "module_id": "workflow.job",
@@ -473,14 +473,14 @@
         },
         {
           "path": "modules/official/workflow_job/retry_policy.py",
-          "sha256": "87dfd18a8621a8ec0fdf22855233ae82090aff36ee13147e7739d4b84b20cf99"
+          "sha256": "686ba6f945089bff87a707d3f03d2e6d9eeae41ea6ba0d7d2299b3518bc5be80"
         }
       ],
       "settings": {
         "role": "workflow_job",
         "interface_version": "0.2.0-ops"
       },
-      "content_digest": "7f7726350e65d8854638ab56c9b83d018953fafe22d60e50494b256cac6075c2"
+      "content_digest": "b4a67473fa5c3bc844d1876497b2f78953b14909038e968337cfaddbcce032ab"
     },
     {
       "module_id": "distribution",

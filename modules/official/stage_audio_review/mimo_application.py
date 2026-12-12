@@ -1,6 +1,7 @@
 """Stage 2 audio proofread suggestion evaluator for official audio review."""
 from __future__ import annotations
 
+from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -33,6 +34,7 @@ def evaluate_stage2_suggestion(
     apply_confidence_threshold: float,
     previous_item: dict[str, Any] | None = None,
     next_item: dict[str, Any] | None = None,
+    glossary_terms: AbstractSet[str] | None = None,
 ) -> SuggestionApplication:
     reviewed_id = str(normalized.get("id", "")).strip()
     if reviewed_id != subtitle_id:
@@ -77,6 +79,7 @@ def evaluate_stage2_suggestion(
         current_original=current_original,
         suggested_original=suggested_original,
         ass_guard=ass_guard,
+        glossary_terms=glossary_terms,
     )
     if not deletion_guard["accepted"]:
         return SuggestionApplication(
@@ -149,6 +152,7 @@ def evaluate_stage2_suggestion(
         current_original=current_original,
         suggested_original=suggested_original,
         ass_guard=ass_guard,
+        glossary_terms=glossary_terms,
     )
     if not no_ass_rewrite_guard["accepted"]:
         return SuggestionApplication(
