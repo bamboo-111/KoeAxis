@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import List, Union
 
@@ -73,6 +74,21 @@ PREFIX_WORD_RATIO = 0.6
 SUFFIX_WORD_RATIO = 0.4
 READABILITY_ZERO_DURATION = 200
 TAIL_FRAGMENT_MERGE_MAX_CJK = 32
+_DOMAIN_OR_DECIMAL_CONTINUATION_RE = re.compile(r"^(?:jp|com|net|org|co|io|tv|fm|\d)", re.IGNORECASE)
+_COMPOUND_JINGLE_PAIRS = frozenset(
+    {
+        ("声", "ログ"),
+        ("声", "ろぐ"),
+        ("インター", "fm"),
+        ("inter", "fm"),
+        ("インタ", "fm"),
+    }
+)
+_COMPOUND_JINGLE_MAX_GAP = 2500
+_JINGLE_EDGE_PUNCT_RE = re.compile(
+    r"^[\s\u3000。、，,！？!?.・…「」『』]+|[\s\u3000。、，,！？!?.・…「」『』]+$"
+)
+_SPELLED_AT_INTER_RE = re.compile(r"^(?:アット|@)\s*(?:インター|inter)", re.IGNORECASE)
 
 
 def preprocess_segments(segments: List[ASRDataSeg], need_lower: bool = True) -> List[ASRDataSeg]:
@@ -164,6 +180,7 @@ class SubtitleSplitter:
             final_segments = self._smooth_short_fillers(final_segments)
             final_segments = self._smooth_readability_segments(final_segments)
             final_segments = self._merge_tail_fragments(final_segments)
+            final_segments = self._merge_split_compound_jingles(final_segments)
             final_segments = self._smooth_readability_segments(final_segments)
             final_segments = _extend_protected_short_display_durations(final_segments)
             return ASRData(final_segments)
@@ -353,6 +370,10 @@ class SubtitleSplitter:
             if (
                 i > 0
                 and any(segments[i - 1].text.lower().endswith(word) for word in suffix_split_words)
+                and not (
+                    segments[i - 1].text.endswith(".")
+                    and _DOMAIN_OR_DECIMAL_CONTINUATION_RE.match(seg.text.strip())
+                )
                 and len(current_group) >= int(max_wc * SUFFIX_WORD_RATIO)
             ):
                 result.append(current_group)
@@ -497,6 +518,9 @@ class SubtitleSplitter:
                 result.append(seg)
                 continue
             previous = result[-1]
+            if _STRONG_SENTENCE_END.search(str(previous.text or "")):
+                result.append(seg)
+                continue
             gap = max(0, seg.start_time - previous.end_time)
             merged_text = f"{previous.text}{seg.text}"
             if gap <= TAIL_FRAGMENT_MERGE_MAX_GAP and count_words(merged_text) <= TAIL_FRAGMENT_MERGE_MAX_CJK:
@@ -506,4 +530,26 @@ class SubtitleSplitter:
             result.append(seg)
         if merge_count:
             logger.info("断句诊断 | 句尾残片合并数: %d", merge_count)
+        return result
+
+    def _merge_split_compound_jingles(self, segments: List[ASRDataSeg]) -> List[ASRDataSeg]:
+        if not segments:
+            return []
+        result: List[ASRDataSeg] = []
+        merge_count = 0
+        for seg in segments:
+            if result:
+                prev = result[-1]
+                left_norm = _JINGLE_EDGE_PUNCT_RE.sub("", str(prev.text or "")).casefold()
+                right_norm = _JINGLE_EDGE_PUNCT_RE.sub("", str(seg.text or "")).casefold()
+                gap = max(0, seg.start_time - prev.end_time)
+                is_pair = (left_norm, right_norm) in _COMPOUND_JINGLE_PAIRS
+                is_spelled_email = left_norm == "togeradi" and bool(_SPELLED_AT_INTER_RE.match(right_norm))
+                if (is_pair or is_spelled_email) and gap <= _COMPOUND_JINGLE_MAX_GAP:
+                    result[-1] = _merge_asr_segments(prev, seg)
+                    merge_count += 1
+                    continue
+            result.append(seg)
+        if merge_count:
+            logger.info("断句诊断 | 栏目短播报合并数: %d", merge_count)
         return result

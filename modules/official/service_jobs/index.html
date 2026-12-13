@@ -603,6 +603,11 @@
               <button type="button" data-rf="all">全部字幕</button>
             </div>
             <input type="text" id="revSearch" placeholder="搜索日/中文本" style="width:170px;min-height:30px;font-size:12.5px">
+            <select id="revExportLang" title="导出语言" style="width:auto;min-height:30px;padding:0 8px;font-size:12.5px">
+              <option value="bilingual">双语（中/日）</option>
+              <option value="zh">仅中文</option>
+              <option value="ja">仅日语</option>
+            </select>
             <button type="button" class="subtle sm" id="revDlSrt">下载 SRT</button>
             <button type="button" class="subtle sm" id="revDlAss">下载 ASS</button>
             <button type="button" class="primary sm" id="revSaveBtn" disabled>保存并重导出 (0)</button>
@@ -1255,8 +1260,8 @@ async function openReviewWorkspace(jobId, title) {
   let filterMode = (data.summary.ai_modified + data.summary.flagged > 0) ? "issues" : "all";
   let keyword = "";
   $("revSearch").value = "";
-  $("revDlSrt").onclick = () => dl(jobId, "srt", "srt");
-  $("revDlAss").onclick = () => dl(jobId, "ass", "ass");
+  $("revDlSrt").onclick = () => dl(jobId, "srt", "srt", $("revExportLang").value);
+  $("revDlAss").onclick = () => dl(jobId, "ass", "ass", $("revExportLang").value);
 
   const renderStats = () => {
     $("revStats").innerHTML = `
@@ -1402,10 +1407,12 @@ function optText(o) {
   if (o.custom_prompt) parts.push("含追加提示词");
   return parts.join(" · ");
 }
-async function dl(id, file, ext) {
-  const r = await api(`/jobs/${id}/result?file=${file}`);
+async function dl(id, file, ext, lang = "bilingual") {
+  const q = new URLSearchParams({ file, lang });
+  const r = await api(`/jobs/${id}/result?${q.toString()}`);
   if (!r.ok) { alert("下载失败"); return; }
-  const a = document.createElement("a"); a.href = URL.createObjectURL(await r.blob()); a.download = `subtitles-${id}.${ext}`; a.click();
+  const suffix = lang === "bilingual" ? `.${ext}` : `-${lang}.${ext}`;
+  const a = document.createElement("a"); a.href = URL.createObjectURL(await r.blob()); a.download = `subtitles-${id}${suffix}`; a.click();
 }
 async function act(id, what) {
   try { await json(`/jobs/${id}${what === "delete" ? "" : "/" + what}`, { method: what === "delete" ? "DELETE" : "POST" }); }
@@ -1490,7 +1497,7 @@ function renderJobsDom(rawList) {
         <div class="note muted" style="margin-top:6px"></div>
         <div class="job-foot">
           <div class="row">
-            ${j.state === "completed" ? `<button type="button" class="accent-soft sm" data-a="review">审校与微调</button><button type="button" class="subtle sm" data-a="srt">下载 SRT</button><button type="button" class="subtle sm" data-a="ass">下载 ASS</button>` : ""}
+            ${j.state === "completed" ? `<button type="button" class="accent-soft sm" data-a="review">审校与微调</button><select class="dl-lang" title="导出语言" style="width:auto;min-height:28px;padding:0 8px;font-size:12px"><option value="bilingual">双语（中/日）</option><option value="zh">仅中文</option><option value="ja">仅日语</option></select><button type="button" class="subtle sm" data-a="srt">下载 SRT</button><button type="button" class="subtle sm" data-a="ass">下载 ASS</button>` : ""}
             ${["failed", "cancelled"].includes(j.state) && j.audio_available ? `<button type="button" class="primary sm" data-a="retry">重试</button>` : ""}
           </div>
           <div class="row">
@@ -1499,7 +1506,12 @@ function renderJobsDom(rawList) {
           </div>
         </div>`;
       el.querySelectorAll("button").forEach((b) => {
-        if (b.dataset.a === "srt" || b.dataset.a === "ass") b.onclick = () => dl(j.id, b.dataset.a, b.dataset.a);
+        if (b.dataset.a === "srt" || b.dataset.a === "ass") {
+          b.onclick = () => {
+            const sel = el.querySelector(".dl-lang");
+            dl(j.id, b.dataset.a, b.dataset.a, sel ? sel.value : "bilingual");
+          };
+        }
         else if (b.dataset.a === "review") b.onclick = () => openReviewWorkspace(j.id, j.media_name);
         else b.onclick = () => act(j.id, b.dataset.a);
       });

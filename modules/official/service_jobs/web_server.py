@@ -195,15 +195,18 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send(200, app.update_job_cues(parts[2], body.get("edits"), edited_by=principal["username"]))
                 if method == "GET" and action == "result":
                     key = query.get("file", ["srt"])[0]
-                    rel = RESULT_FILES.get(key)
-                    file = app.root / job["run_dir"] / rel if rel else None
-                    if job["state"] != "completed" or file is None or not file.is_file():
+                    lang = (query.get("lang", ["bilingual"])[0] or "bilingual").strip().lower()
+                    if job["state"] != "completed" or key not in RESULT_FILES:
+                        return self.send(404, {"error": "result_not_found"})
+                    try:
+                        data, filename = app.export_result(job, key, lang=lang)
+                    except FileNotFoundError:
                         return self.send(404, {"error": "result_not_found"})
                     return self.send(
                         200,
-                        file.read_bytes(),
+                        data,
                         "application/octet-stream",
-                        {"Content-Disposition": 'attachment; filename="%s"' % ("subtitles-" + job["id"] + file.suffix)},
+                        {"Content-Disposition": f'attachment; filename="{filename}"'},
                     )
                 if method == "POST" and action == "cancel":
                     return self.send(200, app.view(app.cancel(parts[2])))

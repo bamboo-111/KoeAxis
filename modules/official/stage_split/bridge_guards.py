@@ -20,6 +20,7 @@ SPLIT_SHORT_RESPONSE_MAX_DURATION_MS = 1800
 SPLIT_SHORT_RESPONSE_MIN_DURATION_MS = 120
 SPLIT_SHORT_RESPONSE_MAX_DISTANCE_MS = 2500
 SPLIT_SHORT_RESPONSE_ISOLATION_GAP_MS = 500
+_PROTECTED_EDGE_NUDGE_TOLERANCE_MS = 500
 SPLIT_CONTEXT_SENSITIVE_SHORT_RESPONSE_NORMALIZED = {
     "\u306f\u3044",
     "\u3044\u3084",
@@ -62,12 +63,15 @@ def extract_protected_short_responses(
             output.append(segment)
             continue
         contained: list[dict[str, Any]] = []
-        while cursor < len(protected) and protected[cursor]["end_ms"] <= segment_start:
+        while cursor < len(protected) and protected[cursor]["end_ms"] <= segment_start - _PROTECTED_EDGE_NUDGE_TOLERANCE_MS:
             cursor += 1
         scan = cursor
-        while scan < len(protected) and protected[scan]["start_ms"] < segment_end:
+        while scan < len(protected) and protected[scan]["start_ms"] < segment_end + _PROTECTED_EDGE_NUDGE_TOLERANCE_MS:
             item = protected[scan]
-            if item["start_ms"] >= segment_start and item["end_ms"] <= segment_end:
+            if (
+                item["start_ms"] >= segment_start - _PROTECTED_EDGE_NUDGE_TOLERANCE_MS
+                and item["end_ms"] <= segment_end + _PROTECTED_EDGE_NUDGE_TOLERANCE_MS
+            ):
                 contained.append(item)
             scan += 1
         split_segments = split_segment_by_protected_items(
@@ -143,8 +147,10 @@ def split_text_part_by_protected_item(
     end_ms = int(part["end_ms"])
     item_start = int(item["start_ms"])
     item_end = int(item["end_ms"])
-    if item_start < start_ms or item_end > end_ms:
+    if item_start < start_ms - _PROTECTED_EDGE_NUDGE_TOLERANCE_MS or item_end > end_ms + _PROTECTED_EDGE_NUDGE_TOLERANCE_MS:
         return [part]
+    eff_start = max(start_ms, min(item_start, end_ms - 1))
+    eff_end = min(end_ms, max(item_end, eff_start + 1))
     text = str(part["text"])
     from_end = item_end >= end_ms and item_start > start_ms
     span = find_protected_text_span(
@@ -155,14 +161,28 @@ def split_text_part_by_protected_item(
     before_text = text[: span[0]]
     protected_text = text[span[0] : span[1]]
     after_text = text[span[1] :]
-    if (before_text.strip() and item_start <= start_ms) or (after_text.strip() and item_end >= end_ms):
+    has_before_content = bool(normalize_content(before_text))
+    has_after_content = bool(normalize_content(after_text))
+    if not has_before_content and before_text:
+        protected_text = before_text + protected_text
+        before_text = ""
+    if not has_after_content and after_text:
+        protected_text = protected_text + after_text
+        after_text = ""
+    if has_after_content and not has_before_content and end_ms - start_ms >= 2:
+        min_span = min(max(1, item_end - item_start), (end_ms - start_ms) // 2)
+        eff_end = min(end_ms - 1, max(eff_end, start_ms + min_span))
+    if has_before_content and not has_after_content and end_ms - start_ms >= 2:
+        min_span = min(max(1, item_end - item_start), (end_ms - start_ms) // 2)
+        eff_start = max(start_ms + 1, min(eff_start, end_ms - min_span))
+    if (has_before_content and eff_start <= start_ms) or (has_after_content and eff_end >= end_ms):
         return [part]
     pieces: list[dict[str, Any]] = []
-    if before_text.strip() and item_start > start_ms:
-        pieces.append({"text": before_text, "start_ms": start_ms, "end_ms": item_start})
-    pieces.append({"text": protected_text, "start_ms": item_start, "end_ms": max(item_start + 1, item_end)})
-    if after_text.strip() and end_ms > item_end:
-        pieces.append({"text": after_text, "start_ms": item_end, "end_ms": end_ms})
+    if has_before_content and eff_start > start_ms:
+        pieces.append({"text": before_text, "start_ms": start_ms, "end_ms": eff_start})
+    pieces.append({"text": protected_text, "start_ms": eff_start, "end_ms": max(eff_start + 1, eff_end)})
+    if has_after_content and end_ms > eff_end:
+        pieces.append({"text": after_text, "start_ms": eff_end, "end_ms": end_ms})
     return pieces
 
 
@@ -259,7 +279,7 @@ def protected_short_response_segments(
         end_ms = segment_time_ms(getattr(segment, "end_time", None))
         if start_ms is None or end_ms is None or end_ms <= start_ms:
             continue
-        if end_ms - start_ms < SPLIT_SHORT_RESPONSE_MIN_DURATION_MS:
+        if require_standalone and end_ms - start_ms < SPLIT_SHORT_RESPONSE_MIN_DURATION_MS:
             continue
         if end_ms - start_ms > SPLIT_SHORT_RESPONSE_MAX_DURATION_MS:
             continue

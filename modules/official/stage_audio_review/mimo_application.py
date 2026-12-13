@@ -80,6 +80,7 @@ def evaluate_stage2_suggestion(
         suggested_original=suggested_original,
         ass_guard=ass_guard,
         glossary_terms=glossary_terms,
+        confidence=confidence,
     )
     if not deletion_guard["accepted"]:
         return SuggestionApplication(
@@ -153,6 +154,7 @@ def evaluate_stage2_suggestion(
         suggested_original=suggested_original,
         ass_guard=ass_guard,
         glossary_terms=glossary_terms,
+        confidence=confidence,
     )
     if not no_ass_rewrite_guard["accepted"]:
         return SuggestionApplication(

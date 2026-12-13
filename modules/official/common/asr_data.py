@@ -7,7 +7,7 @@ import math
 import re
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, List, Optional
+from typing import Any, Callable, List, Optional, Sequence
 
 from modules.official.common.models import WorkPaths
 from modules.official.common.storage import read_json
@@ -22,6 +22,42 @@ except ImportError:  # pragma: no cover
     pass
 
 LOGGER = logging.getLogger(__name__)
+
+VALID_LANGUAGE_MODES = frozenset({"bilingual", "zh", "ja"})
+
+
+def format_bilingual_subtitle(
+    original: str,
+    translated: str = "",
+    *,
+    language_mode: str = "bilingual",
+) -> str:
+    """Format subtitle cue lines in `zh\\nja` bilingual order or single-language mode."""
+    if language_mode not in VALID_LANGUAGE_MODES:
+        raise ValueError(f"Unsupported subtitle language_mode: {language_mode!r}")
+    orig = clean_subtitle_text(original)
+    trans = clean_subtitle_text(translated)
+    if language_mode == "zh":
+        return trans or orig
+    if language_mode == "ja":
+        return orig
+    if trans and orig:
+        return f"{trans}\n{orig}"
+    return trans or orig
+
+
+def detect_srt_original_line_index(block_lines_list: Sequence[Sequence[str]]) -> int:
+    """Infer whether 4-line bilingual SRT blocks put Japanese first (2) or Chinese first (3)."""
+    kana_first = 0
+    kana_second = 0
+    for lines in block_lines_list:
+        if len(lines) < 4 or "-->" not in lines[1]:
+            continue
+        if any(0x3040 <= ord(ch) <= 0x30FF for ch in lines[2]):
+            kana_first += 1
+        if any(0x3040 <= ord(ch) <= 0x30FF for ch in lines[3]):
+            kana_second += 1
+    return 2 if kana_first > kana_second else 3
 
 _WORD_SPLIT_PATTERN = (
     r"[a-zA-Z\u00c0-\u00ff\u0100-\u017f']+"
@@ -145,12 +181,10 @@ class ASRData:
     def to_txt(self) -> str:
         return "\n".join(seg.text for seg in self.segments)
 
-    def to_srt(self) -> str:
+    def to_srt(self, *, language_mode: str = "bilingual") -> str:
         srt_lines: list[str] = []
         for n, seg in enumerate(self.segments, 1):
-            original = clean_subtitle_text(seg.text)
-            translated = clean_subtitle_text(seg.translated_text)
-            text = f"{original}\n{translated}" if translated else original
+            text = format_bilingual_subtitle(seg.text, seg.translated_text, language_mode=language_mode)
             srt_lines.append(f"{n}\n{seg.to_srt_ts()}\n{text}\n")
         return "\n".join(srt_lines)
 
@@ -218,6 +252,7 @@ class ASRData:
             r"(\d{2}):(\d{2}):(\d{1,2})[.,](\d{3})"
         )
         blocks = re.split(r"\n\s*\n", srt_str.strip())
+        block_lines = [b.splitlines() for b in blocks if b.strip()]
         is_bilingual = False
         if _HAS_LANGDETECT and blocks:
             def _is_different_lang(block: str) -> bool:
@@ -234,9 +269,13 @@ class ASRData:
                 if sample_size > 0:
                     diff_count = sum(_is_different_lang(b) for b in blocks[:sample_size])
                     is_bilingual = diff_count / sample_size >= 0.7
+        if not is_bilingual and block_lines and all(len(lines) == 4 for lines in block_lines):
+            kana_2 = sum(1 for lines in block_lines if any(0x3040 <= ord(c) <= 0x30FF for c in lines[2]))
+            kana_3 = sum(1 for lines in block_lines if any(0x3040 <= ord(c) <= 0x30FF for c in lines[3]))
+            is_bilingual = kana_2 != kana_3
+        orig_line_idx = detect_srt_original_line_index(block_lines) if is_bilingual else 2
 
-        for block in blocks:
-            lines = block.splitlines()
+        for lines in block_lines:
             if len(lines) < 3:
                 continue
             match = srt_time_pattern.match(lines[1])
@@ -256,7 +295,8 @@ class ASRData:
                 + time_parts[7]
             )
             if is_bilingual and len(lines) == 4:
-                segments.append(ASRDataSeg(lines[2], start_time, end_time, lines[3]))
+                trans_line_idx = 5 - orig_line_idx
+                segments.append(ASRDataSeg(lines[orig_line_idx], start_time, end_time, lines[trans_line_idx]))
             else:
                 segments.append(ASRDataSeg(" ".join(lines[2:]), start_time, end_time))
         return ASRData(segments)

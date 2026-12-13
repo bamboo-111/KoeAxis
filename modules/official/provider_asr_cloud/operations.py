@@ -1,4 +1,4 @@
-"""Official per-segment and block cloud ASR provider."""
+"""Official per-segment, block, and Dual-ASR cloud transcription provider."""
 import hashlib
 import io
 import json
@@ -9,7 +9,14 @@ import wave
 from pathlib import Path
 
 from host.contracts import ModuleError
-from modules.official.provider_asr_cloud.client import CloudError, RequestsTransport, filetrans, flash
+from modules.official.provider_asr_cloud.client import (
+    CloudError,
+    RequestsTransport,
+    elevenlabs_stt,
+    filetrans,
+    flash,
+    resolve_elevenlabs_api_key,
+)
 
 _ROOT = Path(__file__).resolve().parents[3]
 _FATAL_CLOUD_CODES = frozenset({
@@ -24,39 +31,102 @@ _FATAL_CLOUD_CODES = frozenset({
     'block_too_long',
 })
 
-MODELS = {'flash': 'qwen-audio-3.1-asr-flash', 'filetrans': 'qwen-audio-3.1-asr-flash-filetrans'}
+MODELS = {
+    'flash': 'qwen-audio-3.1-asr-flash',
+    'filetrans': 'qwen-audio-3.1-asr-flash-filetrans',
+    'elevenlabs': 'scribe_v3',
+}
 
 
-def configuration(values=None):
-    """Validate and freeze cloud ASR configuration, keeping post_retry_limit=0 and concurrency=1."""
+def _validate_config(values, *, allow_secondary=True):
     values = dict(values or {})
-    allowed = {'backend', 'fallback', 'protocol', 'model', 'parameters', 'context', 'timeout', 'retries', 'retry_delay', 'poll_limit', 'poll_interval', 'mode', 'get_retry_limit', 'get_retry_backoff_seconds', 'post_retry_limit', 'concurrency'}
+    allowed = {
+        'backend', 'fallback', 'protocol', 'model', 'parameters', 'context', 'keyterms',
+        'secondary', 'timeout', 'retries', 'retry_delay', 'poll_limit', 'poll_interval',
+        'mode', 'get_retry_limit', 'get_retry_backoff_seconds', 'post_retry_limit', 'concurrency',
+    }
+    if not allow_secondary:
+        allowed.discard('secondary')
     if set(values) - allowed:
         raise CloudError('invalid_config')
     protocol = values.get('protocol', 'filetrans')
     if protocol not in MODELS:
         raise CloudError('invalid_config')
-    cfg = {'backend': 'cloud', 'fallback': 'local', 'protocol': protocol, 'model': MODELS[protocol],
-           'parameters': {'format': 'wav', 'sample_rate': '16000'} if protocol == 'flash' else {},
-           'context': [], 'timeout': 240, 'retries': 2, 'retry_delay': 1, 'poll_limit': 150, 'poll_interval': 2,
-           'mode': 'segment', 'get_retry_limit': 0, 'get_retry_backoff_seconds': [], 'post_retry_limit': 0, 'concurrency': 1}
+    if protocol == 'flash':
+        default_params = {'format': 'wav', 'sample_rate': '16000'}
+    elif protocol == 'elevenlabs':
+        default_params = {'language_code': 'jpn', 'timestamps_granularity': 'word', 'tag_audio_events': False, 'diarize': False}
+    else:
+        default_params = {}
+    default_mode = 'whole' if protocol == 'elevenlabs' else 'segment'
+    default_timeout = 600 if protocol == 'elevenlabs' else 240
+    cfg = {
+        'backend': 'cloud',
+        'fallback': 'local',
+        'protocol': protocol,
+        'model': MODELS[protocol],
+        'parameters': default_params,
+        'context': [],
+        'timeout': default_timeout,
+        'retries': 2,
+        'retry_delay': 1,
+        'poll_limit': 150,
+        'poll_interval': 2,
+        'mode': default_mode,
+        'get_retry_limit': 0,
+        'get_retry_backoff_seconds': [],
+        'post_retry_limit': 0,
+        'concurrency': 1,
+    }
     cfg.update(values)
-    if (cfg['backend'] not in ('cloud', 'local') or cfg['fallback'] not in ('local', 'none') or
-        not isinstance(cfg['model'], str) or not cfg['model'] or not isinstance(cfg['parameters'], dict) or
-        not isinstance(cfg['context'], list) or type(cfg['retries']) is not int or cfg['retries'] < 0 or
-        type(cfg['poll_limit']) is not int or cfg['poll_limit'] < 1 or
-        any(type(cfg[k]) not in (int, float) or not 0 <= cfg[k] <= 86400 for k in ('timeout', 'retry_delay', 'poll_interval')) or not cfg['timeout'] or
-        cfg['mode'] not in ('segment', 'block') or type(cfg['concurrency']) is not int or cfg['concurrency'] != 1 or
-        type(cfg['get_retry_limit']) is not int or cfg['get_retry_limit'] < 0 or
-        type(cfg['post_retry_limit']) is not int or cfg['post_retry_limit'] != 0 or
-        not isinstance(cfg['get_retry_backoff_seconds'], list) or len(cfg['get_retry_backoff_seconds']) != cfg['get_retry_limit'] or
-        any(type(x) not in (int, float) or not 0 <= x <= 86400 for x in cfg['get_retry_backoff_seconds'])):
+    allowed_modes = ('segment', 'block', 'whole') if protocol == 'elevenlabs' else ('segment', 'block')
+    if (
+        cfg['backend'] not in ('cloud', 'local')
+        or cfg['fallback'] not in ('local', 'none')
+        or not isinstance(cfg['model'], str)
+        or not cfg['model']
+        or not isinstance(cfg['parameters'], dict)
+        or not isinstance(cfg['context'], list)
+        or type(cfg['retries']) is not int
+        or cfg['retries'] < 0
+        or type(cfg['poll_limit']) is not int
+        or cfg['poll_limit'] < 1
+        or any(type(cfg[k]) not in (int, float) or not 0 <= cfg[k] <= 86400 for k in ('timeout', 'retry_delay', 'poll_interval'))
+        or not cfg['timeout']
+        or cfg['mode'] not in allowed_modes
+        or type(cfg['concurrency']) is not int
+        or cfg['concurrency'] != 1
+        or type(cfg['get_retry_limit']) is not int
+        or cfg['get_retry_limit'] < 0
+        or type(cfg['post_retry_limit']) is not int
+        or cfg['post_retry_limit'] != 0
+        or not isinstance(cfg['get_retry_backoff_seconds'], list)
+        or len(cfg['get_retry_backoff_seconds']) != cfg['get_retry_limit']
+        or any(type(x) not in (int, float) or not 0 <= x <= 86400 for x in cfg['get_retry_backoff_seconds'])
+    ):
         raise CloudError('invalid_config')
+    if 'keyterms' in cfg and cfg['keyterms'] is not None:
+        keyterms = cfg['keyterms']
+        if (
+            not isinstance(keyterms, list)
+            or len(keyterms) > 100
+            or any(not isinstance(term, str) or not term.strip() or len(term) > 50 for term in keyterms)
+        ):
+            raise CloudError('invalid_config')
+    if 'secondary' in cfg and cfg['secondary'] is not None:
+        if not isinstance(cfg['secondary'], dict):
+            raise CloudError('invalid_config')
+        cfg['secondary'] = _validate_config(cfg['secondary'], allow_secondary=False)
     try:
         json.dumps(cfg, sort_keys=True, allow_nan=False)
     except (ValueError, TypeError):
         raise CloudError('invalid_config') from None
     return cfg
+
+
+def configuration(values=None):
+    """Validate and freeze cloud ASR configuration, keeping post_retry_limit=0 and concurrency=1."""
+    return _validate_config(values, allow_secondary=True)
 
 
 def write_json(path, value):
@@ -68,8 +138,242 @@ def write_json(path, value):
         stream.write('\n')
 
 
-def _block_rows(segments, audio_dir, cache_dir, cfg, transport, key, report, sleep):
-    """Transcribe disjoint segment-boundary blocks, then map word midpoints."""
+def _write_json_overwrite(path, value):
+    """Write a UTF-8 JSON file with LF endings atomically."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + '.tmp')
+    with tmp.open('w', encoding='utf-8', newline='\n') as stream:
+        json.dump(value, stream, ensure_ascii=False, allow_nan=False, indent=2)
+        stream.write('\n')
+    os.replace(tmp, path)
+
+
+def _check_secrets(secrets, payload_text):
+    for secret in secrets:
+        if secret and secret in payload_text:
+            return secret
+    return None
+
+
+def _resolve_protocol_key(protocol, explicit_key=None):
+    if protocol == 'elevenlabs':
+        return resolve_elevenlabs_api_key(explicit_key)
+    if explicit_key is not None:
+        return str(explicit_key).strip()
+    return os.environ.get('QIANWEN_API_KEY', '').strip()
+
+
+def _invoke_protocol(cfg, raw_audio, *, transport, key, sleep, report, client_factory=None):
+    if cfg['protocol'] == 'elevenlabs':
+        return elevenlabs_stt(key, raw_audio, cfg, client_factory=client_factory, stats=report)
+    if cfg['protocol'] == 'flash':
+        return flash(transport, key, raw_audio, cfg, stats=report)
+    return filetrans(transport, key, raw_audio, cfg, sleep=sleep, stats=report)
+
+
+def _invoke_with_retries(cfg, raw_audio, *, transport, key, sleep, report, client_factory=None):
+    retries = cfg['retries'] if cfg['mode'] == 'segment' else (cfg['retries'] if cfg['protocol'] == 'elevenlabs' else 0)
+    for attempt in range(retries + 1):
+        report['requests'] += 1
+        try:
+            return _invoke_protocol(
+                cfg,
+                raw_audio,
+                transport=transport,
+                key=key,
+                sleep=sleep,
+                report=report,
+                client_factory=client_factory,
+            )
+        except CloudError as exc:
+            report['failures'] += 1
+            if exc.code in ('unsafe_url', 'secret_in_response') or attempt == retries:
+                raise
+            report['retries'] += 1
+            sleep(cfg['retry_delay'])
+    raise CloudError('transport_error')
+
+
+def _validate_and_normalize_cached_words(result, code, secrets):
+    if (
+        not isinstance(result, dict)
+        or not isinstance(result.get('text'), str)
+        or not isinstance(result.get('words'), list)
+        or ('imputed' in result and result['imputed'] != 'service_no_words_failure')
+    ):
+        raise CloudError(code)
+    words = []
+    for word in result['words']:
+        if not isinstance(word, dict):
+            raise CloudError(code)
+        begin, finish = word.get('begin_time'), word.get('end_time')
+        text, punctuation = word.get('text', ''), word.get('punctuation', '')
+        if (
+            type(begin) not in (int, float)
+            or type(finish) not in (int, float)
+            or not math.isfinite(begin)
+            or not math.isfinite(finish)
+            or begin < 0
+            or finish < begin
+            or not isinstance(text, str)
+            or not isinstance(punctuation, str)
+        ):
+            raise CloudError(code)
+        words.append({'begin_time': begin, 'end_time': finish, 'text': text, 'punctuation': punctuation})
+    normalized = {
+        'text': result['text'],
+        'words': words,
+        **({'imputed': result['imputed']} if 'imputed' in result else {}),
+    }
+    if _check_secrets(secrets, json.dumps(normalized, ensure_ascii=False)):
+        raise CloudError('secret_in_response')
+    return normalized
+
+
+def _cached_span_transcribe(
+    *,
+    raw,
+    span_start,
+    span_end,
+    cfg,
+    mode_tag,
+    cache_dir,
+    transport,
+    key,
+    secrets,
+    report,
+    sleep,
+    client_factory=None,
+):
+    identity = {
+        'audio_sha256': hashlib.sha256(raw).hexdigest(),
+        'protocol': cfg['protocol'],
+        'model': cfg['model'],
+        'parameters': cfg['parameters'],
+        'context': cfg['context'],
+        'mode': mode_tag,
+    }
+    if cfg.get('keyterms'):
+        identity['keyterms'] = cfg['keyterms']
+    digest = hashlib.sha256(
+        json.dumps(identity, sort_keys=True, ensure_ascii=True, separators=(',', ':'), allow_nan=False).encode()
+    ).hexdigest()
+    cache = Path(cache_dir) / (digest + '.json')
+    cached = cache.exists()
+    if cached:
+        try:
+            result = json.loads(cache.read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            raise CloudError('invalid_cache') from None
+        if set(result) - {'text', 'words', 'imputed'}:
+            raise CloudError('invalid_cache')
+    else:
+        if not key:
+            raise CloudError('missing_key')
+        result = _invoke_with_retries(
+            cfg,
+            raw,
+            transport=transport,
+            key=key,
+            sleep=sleep,
+            report=report,
+            client_factory=client_factory,
+        )
+    code = 'invalid_cache' if cached else 'invalid_response'
+    normalized = _validate_and_normalize_cached_words(result, code, secrets)
+    if cached:
+        report['cache_hits'] += 1
+    else:
+        try:
+            write_json(cache, normalized)
+        except FileExistsError:
+            pass
+    words = normalized['words']
+    if not words:
+        report['no_words'] += 1
+        report['failures'] += 1
+    span_words = []
+    for word in words:
+        mid = span_start + (word['begin_time'] + word['end_time']) / 2000
+        if span_start <= mid < span_end:
+            begin_abs = span_start + word['begin_time'] / 1000
+            end_abs = span_start + word['end_time'] / 1000
+            span_words.append((begin_abs, end_abs, mid, word['text'], word['punctuation']))
+    return span_words, (not words)
+
+
+def _slice_wav_span(wav, rate, frames, start, end):
+    first, last = round(start * rate), round(end * rate)
+    # Segment manifests serialize EOF to milliseconds; read only real frames.
+    if last > frames and end == round(frames / rate, 3):
+        last = frames
+    if first < 0 or last > frames or first >= last:
+        raise CloudError('audio_unavailable')
+    wav.setpos(first)
+    samples = wav.readframes(last - first)
+    if len(samples) != (last - first) * wav.getnchannels() * wav.getsampwidth():
+        raise CloudError('audio_unavailable')
+    buffer = io.BytesIO()
+    with wave.open(buffer, 'wb') as output:
+        output.setparams((wav.getnchannels(), wav.getsampwidth(), rate, 0, 'NONE', 'not compressed'))
+        output.writeframes(samples)
+    return buffer.getvalue(), (last - first) / rate
+
+
+def _whole_rows_with_words(segments, audio_dir, cache_dir, cfg, transport, key, report, sleep, secrets=(), client_factory=None):
+    """Transcribe whole source audio in a single pass and map words to segments."""
+    for segment in segments:
+        audio_path = Path(segment.get('audio_path') or (Path(audio_dir) / (segment['segment_id'] + '.wav'))).resolve()
+        if not audio_path.is_relative_to(Path(audio_dir).resolve()):
+            raise CloudError('invalid_segments')
+        start, end = segment.get('global_start_time'), segment.get('global_end_time')
+        if (
+            type(start) not in (int, float)
+            or type(end) not in (int, float)
+            or not math.isfinite(start)
+            or not math.isfinite(end)
+            or start < 0
+            or end <= start
+        ):
+            raise CloudError('invalid_segments')
+
+    source = Path(audio_dir).parent / 'audio.wav'
+    try:
+        with wave.open(str(source), 'rb') as wav:
+            rate, frames = wav.getframerate(), wav.getnframes()
+            if rate <= 0 or frames <= 0 or wav.getcomptype() != 'NONE':
+                raise CloudError('audio_unavailable')
+            duration_s = frames / rate
+        raw = source.read_bytes()
+    except CloudError:
+        raise
+    except (OSError, wave.Error, EOFError):
+        raise CloudError('audio_unavailable') from None
+
+    report['failed_block_index'] = 0
+    report['audio_seconds'] += duration_s
+    all_words, empty = _cached_span_transcribe(
+        raw=raw,
+        span_start=0.0,
+        span_end=max(duration_s, max(float(s['global_end_time']) for s in segments)),
+        cfg=cfg,
+        mode_tag='whole',
+        cache_dir=cache_dir,
+        transport=transport,
+        key=key,
+        secrets=secrets or ([key] if key else []),
+        report=report,
+        sleep=sleep,
+        client_factory=client_factory,
+    )
+    empty_blocks = [(0.0, max(duration_s, max(float(s['global_end_time']) for s in segments)))] if empty else []
+    rows = _mapped_rows(segments, audio_dir, all_words, empty_blocks, secrets or ([key] if key else []))
+    return rows, all_words
+
+
+def _block_rows_with_words(segments, audio_dir, cache_dir, cfg, transport, key, report, sleep, secrets=(), client_factory=None):
+    """Transcribe disjoint segment-boundary blocks, returning `(rows, all_words)`."""
     ordered = []
     for segment in segments:
         audio_path = Path(segment.get('audio_path') or (Path(audio_dir) / (segment['segment_id'] + '.wav'))).resolve()
@@ -112,86 +416,38 @@ def _block_rows(segments, audio_dir, cache_dir, cfg, transport, key, report, sle
     except (OSError, wave.Error, EOFError):
         raise CloudError('audio_unavailable') from None
     all_words, empty_blocks = [], []
+    effective_secrets = secrets or ([key] if key else [])
     with wav:
         rate, frames = wav.getframerate(), wav.getnframes()
         if rate <= 0 or wav.getcomptype() != 'NONE':
             raise CloudError('audio_unavailable')
         for block_index, (start, end) in enumerate(blocks):
             report['failed_block_index'] = block_index
-            first, last = round(start * rate), round(end * rate)
-            # Segment manifests serialize EOF to milliseconds; read only real frames.
-            if last > frames and end == round(frames / rate, 3):
-                last = frames
-            if first < 0 or last > frames or first >= last:
-                raise CloudError('audio_unavailable')
-            wav.setpos(first)
-            samples = wav.readframes(last - first)
-            if len(samples) != (last - first) * wav.getnchannels() * wav.getsampwidth():
-                raise CloudError('audio_unavailable')
-            buffer = io.BytesIO()
-            with wave.open(buffer, 'wb') as output:
-                output.setparams((wav.getnchannels(), wav.getsampwidth(), rate, 0, 'NONE', 'not compressed'))
-                output.writeframes(samples)
-            raw = buffer.getvalue()
-            report['audio_seconds'] += (last - first) / rate
-            identity = {'audio_sha256': hashlib.sha256(raw).hexdigest(), 'protocol': cfg['protocol'],
-                        'model': cfg['model'], 'parameters': cfg['parameters'], 'context': cfg['context'], 'mode': 'block'}
-            digest = hashlib.sha256(json.dumps(identity, sort_keys=True, ensure_ascii=True, separators=(',', ':'), allow_nan=False).encode()).hexdigest()
-            cache = Path(cache_dir) / (digest + '.json')
-            cached = cache.exists()
-            if cached:
-                try:
-                    result = json.loads(cache.read_text(encoding='utf-8'))
-                except (OSError, ValueError):
-                    raise CloudError('invalid_cache') from None
-            else:
-                if not key:
-                    raise CloudError('missing_key')
-                report['requests'] += 1
-                try:
-                    result = (flash(transport, key, raw, cfg, stats=report) if cfg['protocol'] == 'flash'
-                              else filetrans(transport, key, raw, cfg, sleep=sleep, stats=report))
-                except CloudError:
-                    report['failures'] += 1
-                    raise
-            code = 'invalid_cache' if cached else 'invalid_response'
-            if (not isinstance(result, dict) or not isinstance(result.get('text'), str) or
-                    not isinstance(result.get('words'), list) or
-                    (cached and set(result) - {'text', 'words', 'imputed'}) or
-                    ('imputed' in result and result['imputed'] != 'service_no_words_failure')):
-                raise CloudError(code)
-            words = []
-            for word in result['words']:
-                if not isinstance(word, dict):
-                    raise CloudError(code)
-                begin, finish = word.get('begin_time'), word.get('end_time')
-                text, punctuation = word.get('text', ''), word.get('punctuation', '')
-                if (type(begin) not in (int, float) or type(finish) not in (int, float) or
-                        not math.isfinite(begin) or not math.isfinite(finish) or begin < 0 or finish < begin or
-                        not isinstance(text, str) or not isinstance(punctuation, str)):
-                    raise CloudError(code)
-                words.append({'begin_time': begin, 'end_time': finish, 'text': text, 'punctuation': punctuation})
-            result = {'text': result['text'], 'words': words, **({'imputed': result['imputed']} if 'imputed' in result else {})}
-            if key and key in json.dumps(result, ensure_ascii=False):
-                raise CloudError('secret_in_response')
-            if cached:
-                report['cache_hits'] += 1
-            else:
-                try:
-                    write_json(cache, result)
-                except FileExistsError:
-                    pass
-            if not words:
-                report['no_words'] += 1
-                report['failures'] += 1
+            raw, span_seconds = _slice_wav_span(wav, rate, frames, start, end)
+            report['audio_seconds'] += span_seconds
+            span_words, is_empty = _cached_span_transcribe(
+                raw=raw,
+                span_start=start,
+                span_end=end,
+                cfg=cfg,
+                mode_tag='block',
+                cache_dir=cache_dir,
+                transport=transport,
+                key=key,
+                secrets=effective_secrets,
+                report=report,
+                sleep=sleep,
+                client_factory=client_factory,
+            )
+            if is_empty:
                 empty_blocks.append((start, end))
-            for word in words:
-                mid = start + (word['begin_time'] + word['end_time']) / 2000
-                if start <= mid < end:
-                    begin_abs = start + word['begin_time'] / 1000
-                    end_abs = start + word['end_time'] / 1000
-                    all_words.append((begin_abs, end_abs, mid, word['text'], word['punctuation']))
-    return _mapped_rows(segments, audio_dir, all_words, empty_blocks, key)
+            all_words.extend(span_words)
+    return _mapped_rows(segments, audio_dir, all_words, empty_blocks, effective_secrets), all_words
+
+
+def _block_rows(segments, audio_dir, cache_dir, cfg, transport, key, report, sleep):
+    rows, _ = _block_rows_with_words(segments, audio_dir, cache_dir, cfg, transport, key, report, sleep)
+    return rows
 
 
 def _trim_overlap_subword_boundaries(segments, seg_indices, all_words, max_gap_s=0.25):
@@ -244,8 +500,9 @@ def _trim_overlap_subword_boundaries(segments, seg_indices, all_words, max_gap_s
                 break
 
 
-def _mapped_rows(segments, audio_dir, all_words, empty_blocks, key):
+def _mapped_rows(segments, audio_dir, all_words, empty_blocks, key_or_secrets):
     """Project absolute word midpoints to all overlapping canonical intervals."""
+    secrets = [key_or_secrets] if isinstance(key_or_secrets, str) else list(key_or_secrets or ())
     seg_indices = []
     for segment in segments:
         start, end = segment['global_start_time'], segment['global_end_time']
@@ -257,17 +514,175 @@ def _mapped_rows(segments, audio_dir, all_words, empty_blocks, key):
         audio_path = Path(segment.get('audio_path') or (Path(audio_dir) / (segment['segment_id'] + '.wav'))).resolve()
         if not audio_path.is_relative_to(Path(audio_dir).resolve()):
             raise CloudError('invalid_segments')
-        row = {'segment_id': segment['segment_id'], 'audio_path': str(audio_path),
-               'global_start_time': start, 'global_end_time': end, 'language': None,
-               'raw_model_output': None, 'error': 'service_no_words_failure' if any(start < b and end > a for a, b in empty_blocks) else None,
-               'text': ''.join(all_words[idx][3] + all_words[idx][4] for idx in indices), 'status': 'completed'}
-        if key and key in json.dumps(row, ensure_ascii=False):
+        row = {
+            'segment_id': segment['segment_id'],
+            'audio_path': str(audio_path),
+            'global_start_time': start,
+            'global_end_time': end,
+            'language': None,
+            'raw_model_output': None,
+            'error': 'service_no_words_failure' if any(start < b and end > a for a, b in empty_blocks) else None,
+            'text': ''.join(all_words[idx][3] + all_words[idx][4] for idx in indices),
+            'status': 'completed',
+        }
+        if _check_secrets(secrets, json.dumps(row, ensure_ascii=False)):
             raise CloudError('secret_in_response')
         rows.append(row)
     return rows
 
 
-def transcribe(segments, audio_dir, artifact, cache_dir, config=None, *, transport=None, local=None, sleep=time.sleep, diagnostic=None, api_key=None):
+def _segment_rows_with_words(segments, audio_dir, cache_dir, cfg, transport, key, report, sleep, secrets, client_factory=None):
+    rows = []
+    all_words = []
+    for segment_index, segment in enumerate(segments):
+        report['failed_block_index'] = segment_index
+        audio_path = Path(segment.get('audio_path') or (Path(audio_dir) / (segment['segment_id'] + '.wav'))).resolve()
+        if not audio_path.is_relative_to(Path(audio_dir).resolve()):
+            raise CloudError('invalid_segments')
+        try:
+            raw = audio_path.read_bytes()
+        except OSError:
+            raise CloudError('audio_unavailable') from None
+        with wave.open(io.BytesIO(raw), 'rb') as wav:
+            report['audio_seconds'] += wav.getnframes() / wav.getframerate()
+        identity = {
+            'audio_sha256': hashlib.sha256(raw).hexdigest(),
+            'protocol': cfg['protocol'],
+            'model': cfg['model'],
+            'parameters': cfg['parameters'],
+            'context': cfg['context'],
+        }
+        if cfg.get('keyterms'):
+            identity['keyterms'] = cfg['keyterms']
+        digest = hashlib.sha256(
+            json.dumps(identity, sort_keys=True, ensure_ascii=True, separators=(',', ':'), allow_nan=False).encode()
+        ).hexdigest()
+        cache = Path(cache_dir) / (digest + '.json')
+        if cache.exists():
+            try:
+                result = json.loads(cache.read_text(encoding='utf-8'))
+                if (
+                    not isinstance(result, dict)
+                    or set(result) - {'text', 'imputed', 'words'}
+                    or not isinstance(result.get('text'), str)
+                    or ('imputed' in result and result['imputed'] != 'service_no_words_failure')
+                ):
+                    raise ValueError()
+            except Exception:
+                raise CloudError('invalid_cache') from None
+            report['cache_hits'] += 1
+        else:
+            if not key:
+                raise CloudError('missing_key')
+            result = _invoke_with_retries(
+                cfg,
+                raw,
+                transport=transport,
+                key=key,
+                sleep=sleep,
+                report=report,
+                client_factory=client_factory,
+            )
+            if not isinstance(result.get('text'), str):
+                raise CloudError('invalid_response')
+            cleaned = {'text': result['text'], **({'imputed': result['imputed']} if 'imputed' in result else {})}
+            if cfg['protocol'] == 'elevenlabs' and isinstance(result.get('words'), list):
+                cleaned['words'] = result['words']
+            if _check_secrets(secrets, json.dumps(cleaned, ensure_ascii=False)):
+                raise CloudError('secret_in_response')
+            result = cleaned
+            try:
+                write_json(cache, result)
+            except FileExistsError:
+                pass
+        if result.get('imputed') == 'service_no_words_failure':
+            report['no_words'] += 1
+        seg_start = float(segment['global_start_time'])
+        for word in result.get('words') or []:
+            if isinstance(word, dict) and 'begin_time' in word and 'end_time' in word:
+                ws = seg_start + float(word['begin_time']) / 1000.0
+                we = seg_start + float(word['end_time']) / 1000.0
+                all_words.append((ws, we, (ws + we) / 2.0, str(word.get('text', '')), str(word.get('punctuation', ''))))
+        row = {
+            'segment_id': segment['segment_id'],
+            'audio_path': str(audio_path),
+            'global_start_time': segment['global_start_time'],
+            'global_end_time': segment['global_end_time'],
+            'language': None,
+            'raw_model_output': None,
+            'error': None,
+            'text': result['text'],
+            'status': 'completed',
+        }
+        if _check_secrets(secrets, json.dumps(row, ensure_ascii=False)):
+            raise CloudError('secret_in_response')
+        rows.append(row)
+    return rows, all_words
+
+
+def _run_cloud_mode(segments, audio_dir, cache_dir, cfg, transport, key, report, sleep, secrets, client_factory=None):
+    if cfg['mode'] == 'whole':
+        return _whole_rows_with_words(
+            segments, audio_dir, cache_dir, cfg, transport, key, report, sleep,
+            secrets=secrets, client_factory=client_factory,
+        )
+    if cfg['mode'] == 'block':
+        return _block_rows_with_words(
+            segments, audio_dir, cache_dir, cfg, transport, key, report, sleep,
+            secrets=secrets, client_factory=client_factory,
+        )
+    return _segment_rows_with_words(
+        segments, audio_dir, cache_dir, cfg, transport, key, report, sleep,
+        secrets=secrets, client_factory=client_factory,
+    )
+
+
+def _write_secondary_words(artifact_path, primary_cfg, secondary_cfg, sec_rows, sec_words, secrets):
+    out_path = Path(artifact_path).parent / 'asr_secondary_words.json'
+    payload = {
+        'schema': 'dual-asr-secondary-v1',
+        'primary': {'protocol': primary_cfg['protocol'], 'model': primary_cfg['model']},
+        'secondary': {'protocol': secondary_cfg['protocol'], 'model': secondary_cfg['model']},
+        'segments': [
+            {
+                'segment_id': r['segment_id'],
+                'global_start_time': r['global_start_time'],
+                'global_end_time': r['global_end_time'],
+                'text': r['text'],
+            }
+            for r in sec_rows
+        ],
+        'words': [
+            {
+                'start_ms': round(w[0] * 1000),
+                'end_ms': round(w[1] * 1000),
+                'text': w[3],
+                'punctuation': w[4],
+            }
+            for w in sec_words
+        ],
+    }
+    if _check_secrets(secrets, json.dumps(payload, ensure_ascii=False)):
+        raise CloudError('secret_in_response')
+    _write_json_overwrite(out_path, payload)
+    return out_path
+
+
+def transcribe(
+    segments,
+    audio_dir,
+    artifact,
+    cache_dir,
+    config=None,
+    *,
+    transport=None,
+    local=None,
+    sleep=time.sleep,
+    diagnostic=None,
+    api_key=None,
+    secondary_api_key=None,
+    client_factory=None,
+):
     """Return report; each segment has segment_id and audio_dir/<segment_id>.wav.
 
     local, if supplied, is a zero-argument callable returning a runner report. On
@@ -276,12 +691,28 @@ def transcribe(segments, audio_dir, artifact, cache_dir, config=None, *, transpo
     started = time.monotonic()
     cfg = configuration(config)
     report = diagnostic if diagnostic is not None else {}
-    report.update({'backend': cfg['backend'], 'fallback': None, 'requests': 0, 'failures': 0,
-                   'retries': 0, 'cache_hits': 0, 'no_words': 0, 'audio_seconds': 0.0, 'wall_seconds': 0.0,
-                   'cost': 'unknown', 'failed_block_index': None})
-    key = (os.environ.get('QIANWEN_API_KEY', '') if api_key is None else api_key).strip()
+    report.update({
+        'backend': cfg['backend'],
+        'protocol': cfg['protocol'],
+        'model': cfg['model'],
+        'fallback': None,
+        'requests': 0,
+        'failures': 0,
+        'retries': 0,
+        'cache_hits': 0,
+        'no_words': 0,
+        'audio_seconds': 0.0,
+        'wall_seconds': 0.0,
+        'cost': 'unknown',
+        'failed_block_index': None,
+    })
+    key = _resolve_protocol_key(cfg['protocol'], api_key)
+    sec_cfg = cfg.get('secondary')
+    sec_key = _resolve_protocol_key(sec_cfg['protocol'], secondary_api_key) if sec_cfg else ''
+    secrets = tuple(s for s in dict.fromkeys((key, sec_key)) if s)
+
     # Never permit secrets in configuration or segment metadata destined for disk.
-    if key and key in json.dumps({'config': cfg, 'segments': segments}, ensure_ascii=False):
+    if _check_secrets(secrets, json.dumps({'config': cfg, 'segments': segments}, ensure_ascii=False)):
         raise CloudError('secret_in_input')
     if cfg['backend'] == 'local':
         if local is None:
@@ -289,85 +720,81 @@ def transcribe(segments, audio_dir, artifact, cache_dir, config=None, *, transpo
         result = local()
         report.update({'status': 'completed', 'local_report': result, 'wall_seconds': time.monotonic() - started})
         return report
+
     try:
         if not isinstance(segments, list) or not segments:
             raise CloudError('invalid_segments')
         ids = [s.get('segment_id') for s in segments if isinstance(s, dict)]
-        if len(ids) != len(segments) or len(set(ids)) != len(ids) or any(not isinstance(i, str) or not i or Path(i).name != i or i in ('.', '..') or '/' in i or '\\' in i for i in ids):
+        if len(ids) != len(segments) or len(set(ids)) != len(ids) or any(
+            not isinstance(i, str) or not i or Path(i).name != i or i in ('.', '..') or '/' in i or '\\' in i
+            for i in ids
+        ):
             raise CloudError('invalid_segments')
         if Path(artifact).exists():
             raise CloudError('artifact_exists')
         transport = transport or RequestsTransport()
-        rows = []
-        if cfg['mode'] == 'block':
-            rows = _block_rows(segments, audio_dir, cache_dir, cfg, transport, key, report, sleep)
-        for segment_index, segment in enumerate(segments if cfg['mode'] == 'segment' else []):
-            report['failed_block_index'] = segment_index
-            audio_path = Path(segment.get('audio_path') or (Path(audio_dir) / (segment['segment_id'] + '.wav'))).resolve()
-            if not audio_path.is_relative_to(Path(audio_dir).resolve()):
-                raise CloudError('invalid_segments')
-            try:
-                raw = audio_path.read_bytes()
-            except OSError:
-                raise CloudError('audio_unavailable') from None
-            with wave.open(io.BytesIO(raw), 'rb') as wav:
-                report['audio_seconds'] += wav.getnframes() / wav.getframerate()
-            identity = {'audio_sha256': hashlib.sha256(raw).hexdigest(), 'protocol': cfg['protocol'],
-                        'model': cfg['model'], 'parameters': cfg['parameters'], 'context': cfg['context']}
-            digest = hashlib.sha256(json.dumps(identity, sort_keys=True, ensure_ascii=True, separators=(',', ':'), allow_nan=False).encode()).hexdigest()
-            cache = Path(cache_dir) / (digest + '.json')
-            if cache.exists():
-                try:
-                    result = json.loads(cache.read_text(encoding='utf-8'))
-                    if (not isinstance(result, dict) or set(result) - {'text', 'imputed'} or
-                            not isinstance(result.get('text'), str) or
-                            ('imputed' in result and result['imputed'] != 'service_no_words_failure')):
-                        raise ValueError()
-                except Exception:
-                    raise CloudError('invalid_cache') from None
-                report['cache_hits'] += 1
-            else:
-                if not key:
-                    raise CloudError('missing_key')
-                for attempt in range(cfg['retries'] + 1):
-                    report['requests'] += 1
-                    try:
-                        result = (flash(transport, key, raw, cfg, stats=report) if cfg['protocol'] == 'flash'
-                                  else filetrans(transport, key, raw, cfg, sleep=sleep, stats=report))
-                        if not isinstance(result.get('text'), str):
-                            raise CloudError('invalid_response')
-                        # Store only normalized text and explicit no-words marker, never service metadata.
-                        result = {'text': result['text'], **({'imputed': result['imputed']} if 'imputed' in result else {})}
-                        if key in json.dumps(result, ensure_ascii=False):
-                            raise CloudError('secret_in_response')
-                        break
-                    except CloudError as exc:
-                        report['failures'] += 1
-                        if exc.code in ('unsafe_url', 'secret_in_response') or attempt == cfg['retries']:
-                            raise
-                        report['retries'] += 1
-                        sleep(cfg['retry_delay'])
-                try:
-                    write_json(cache, result)
-                except FileExistsError:
-                    pass
-            if result.get('imputed') == 'service_no_words_failure':
-                report['no_words'] += 1
-            row = {'segment_id': segment['segment_id'], 'audio_path': str(audio_path),
-                   'global_start_time': segment['global_start_time'], 'global_end_time': segment['global_end_time'],
-                   'language': None, 'raw_model_output': None, 'error': None,
-                   'text': result['text'], 'status': 'completed'}
-            if key and key in json.dumps(row, ensure_ascii=False):
-                raise CloudError('secret_in_response')
-            rows.append(row)
+
+        rows = None
+        try:
+            rows, _ = _run_cloud_mode(
+                segments, audio_dir, cache_dir, cfg, transport, key, report, sleep, secrets,
+                client_factory=client_factory,
+            )
+        except Exception as primary_exc:
+            primary_code = primary_exc.code if isinstance(primary_exc, CloudError) else 'input_or_io_error'
+            if primary_code in _FATAL_CLOUD_CODES or not sec_cfg or not sec_key:
+                raise
+            # Degrade from failed primary cloud ASR to configured secondary cloud ASR before local fallback.
+            sec_report = {'requests': 0, 'failures': 0, 'retries': 0, 'cache_hits': 0, 'no_words': 0, 'audio_seconds': 0.0, 'failed_block_index': None}
+            rows, _ = _run_cloud_mode(
+                segments, audio_dir, cache_dir, sec_cfg, transport, sec_key, sec_report, sleep, secrets,
+                client_factory=client_factory,
+            )
+            for k_stat in ('requests', 'failures', 'retries', 'cache_hits', 'no_words'):
+                report[k_stat] += sec_report.get(k_stat, 0)
+            report['fallback'] = {'from': cfg['protocol'], 'to': sec_cfg['protocol'], 'reason': primary_code}
+            report['protocol'] = sec_cfg['protocol']
+            report['model'] = sec_cfg['model']
+            sec_cfg = None
+
         write_json(artifact, rows)
         report['failed_block_index'] = None
+
+        if sec_cfg is not None:
+            sec_report = {
+                'status': 'completed',
+                'protocol': sec_cfg['protocol'],
+                'model': sec_cfg['model'],
+                'requests': 0,
+                'failures': 0,
+                'retries': 0,
+                'cache_hits': 0,
+                'no_words': 0,
+                'audio_seconds': 0.0,
+                'failed_block_index': None,
+            }
+            try:
+                sec_rows, sec_words = _run_cloud_mode(
+                    segments, audio_dir, cache_dir, sec_cfg, transport, sec_key, sec_report, sleep, secrets,
+                    client_factory=client_factory,
+                )
+                sec_path = _write_secondary_words(artifact, cfg, sec_cfg, sec_rows, sec_words, secrets)
+                sec_report['word_count'] = len(sec_words)
+                sec_report['artifact'] = str(sec_path)
+            except Exception as sec_exc:
+                sec_code = sec_exc.code if isinstance(sec_exc, CloudError) else 'input_or_io_error'
+                if sec_code in ('unsafe_url', 'secret_in_input', 'secret_in_response'):
+                    raise CloudError(sec_code) from None
+                sec_report['status'] = 'failed'
+                sec_report['error_code'] = sec_code
+            report['secondary_report'] = sec_report
+
         report.update({'status': 'completed', 'count': len(rows), 'artifact': str(artifact)})
     except Exception as exc:
         report['wall_seconds'] = time.monotonic() - started
         code = exc.code if isinstance(exc, CloudError) else 'input_or_io_error'
         report.update({'status': 'failed', 'error_code': code})
-        if code in ('unsafe_url', 'secret_in_input', 'secret_in_response', 'artifact_exists', 'invalid_config', 'invalid_segments', 'invalid_cache', 'input_or_io_error'):
+        if code in _FATAL_CLOUD_CODES:
             raise CloudError(code) from None
         if cfg['fallback'] != 'local' or local is None:
             raise CloudError(code) from None
@@ -413,7 +840,10 @@ class Implementation:
         output = _host_output_root(api)
         if output is not None and (work == output or output not in work.parents):
             raise ModuleError('InvalidWorkDirectory', 'work must be inside this Host output')
-        key = api.environment('QIANWEN_API_KEY', '')
+        qw_key = str(api.environment('QIANWEN_API_KEY', '') or '').strip()
+        declared_env = (getattr(api, 'declaration', None) or {}).get('environment') or []
+        raw_el = api.environment('ELEVENLABS_API_KEY', '') if 'ELEVENLABS_API_KEY' in declared_env else ''
+        el_key = resolve_elevenlabs_api_key(raw_el)
         cloud_cfg = arguments.get('cloud_asr')
         if cloud_cfg is None:
             cloud_cfg = {}
@@ -449,6 +879,9 @@ class Implementation:
                     'failed_block_index': None,
                 }
             }, []
+        primary_key = el_key if settings['protocol'] == 'elevenlabs' else qw_key
+        sec_cfg = settings.get('secondary')
+        secondary_key = (el_key if sec_cfg['protocol'] == 'elevenlabs' else qw_key) if sec_cfg else ''
         try:
             segments = _rows(work / 'segments.json')
             report = transcribe(
@@ -459,7 +892,8 @@ class Implementation:
                 settings,
                 local=None,
                 diagnostic=diagnostic,
-                api_key=key,
+                api_key=primary_key,
+                secondary_api_key=secondary_key,
             )
             write_json(report_path, report)
             return {'report': {**report, 'usage_artifact': str(report_path)}}, []

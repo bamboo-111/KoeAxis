@@ -5,6 +5,7 @@ import re
 from pathlib import Path
 from typing import Any
 
+from modules.official.common.asr_data import detect_srt_original_line_index
 from modules.official.common.models import WorkPaths
 from modules.official.common.storage import read_json, read_program_memory_source_reverts
 from modules.official.quality.content_quality import normalize_japanese
@@ -151,9 +152,11 @@ def srt_stage_text(path: Path) -> str | None:
     blocks = [
         block.strip() for block in re.split(r"\r?\n\s*\r?\n", path.read_text(encoding="utf-8-sig")) if block.strip()
     ]
+    parsed_lines = [[line.strip() for line in block.splitlines() if line.strip()] for block in blocks]
+    orig_idx = detect_srt_original_line_index(parsed_lines)
     parts: list[str] = []
-    for block in blocks:
-        lines = [line.strip() for line in block.splitlines() if line.strip()]
+    for lines in parsed_lines:
         if len(lines) >= 3 and "-->" in lines[1]:
-            parts.append(lines[2])
+            line_pos = orig_idx if len(lines) >= 4 else 2
+            parts.append(lines[line_pos])
     return "".join(normalize_content_equivalence(part) for part in parts)

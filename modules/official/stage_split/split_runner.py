@@ -132,6 +132,13 @@ def run_split_stage(
         normalize_content=_normalize_content,
         new_asr_data_seg=_new_asr_data_seg,
     )
+    for prev, cur in zip(result.segments, result.segments[1:]):
+        if prev.end_time > cur.start_time:
+            prev.end_time = max(prev.start_time + 1, cur.start_time)
+            if prev.end_time > cur.start_time:
+                cur.start_time = prev.end_time
+                if cur.end_time <= cur.start_time:
+                    cur.end_time = cur.start_time + 1
     bridge_guards.validate_split_content_preserved(
         source.segments,
         result.segments,
@@ -216,5 +223,8 @@ def postprocess_split_segments(splitter: Any, segments: list[Any]) -> list[Any]:
     merge_tail = getattr(splitter, "_merge_tail_fragments", None)
     if callable(merge_tail):
         processed = merge_tail(processed)
+    merge_jingles = getattr(splitter, "_merge_split_compound_jingles", None)
+    if callable(merge_jingles):
+        processed = merge_jingles(processed)
     processed = splitter._smooth_readability_segments(processed)
     return extend_protected_short_display_durations(processed)

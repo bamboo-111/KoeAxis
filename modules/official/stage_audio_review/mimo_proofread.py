@@ -241,6 +241,7 @@ def run_two_stage_nearby(
             context_subtitles=max(0, args.nearby_context_subtitles),
             batch_size=max(1, args.nearby_batch_size),
             max_gap_s=max(0.0, args.nearby_batch_max_gap_s),
+            max_span_s=max(0.0, float(getattr(args, "nearby_batch_max_span_s", 32.0))),
         )
         with ThreadPoolExecutor(max_workers=max(1, args.nearby_audio_workers)) as executor:
             future_to_batch = _submit_with_cache_prewarm(
@@ -262,6 +263,8 @@ def run_two_stage_nearby(
                     max_delay=args.retry_max_delay,
                     keep_raw=args.keep_raw,
                     apply_confidence_threshold=args.stage2_apply_threshold,
+                    allow_neighbor_asr_fixes=bool(getattr(args, "allow_neighbor_asr_fixes", False)),
+                    neighbor_apply_threshold=float(getattr(args, "neighbor_apply_threshold", 0.95)),
                 ),
             )
             for future in as_completed(future_to_batch):
@@ -404,6 +407,8 @@ def process_stage2_nearby_audio_batch_task(
     max_delay: float,
     keep_raw: bool,
     apply_confidence_threshold: float,
+    allow_neighbor_asr_fixes: bool = False,
+    neighbor_apply_threshold: float = 0.95,
 ) -> list[SegmentResult]:
     started = time.monotonic()
     if not target_ids:
@@ -444,6 +449,7 @@ def process_stage2_nearby_audio_batch_task(
                 max_retries=max_retries,
                 base_delay=base_delay,
                 max_delay=max_delay,
+                allow_neighbor_asr_fixes=allow_neighbor_asr_fixes,
             ),
             max_retries=max_retries,
             base_delay=base_delay,
@@ -469,6 +475,8 @@ def process_stage2_nearby_audio_batch_task(
                     max_delay=max_delay,
                     keep_raw=keep_raw,
                     apply_confidence_threshold=apply_confidence_threshold,
+                    allow_neighbor_asr_fixes=allow_neighbor_asr_fixes,
+                    neighbor_apply_threshold=neighbor_apply_threshold,
                 ):
                     result.report_item["fallback_from_batch"] = list(target_ids)
                     result.report_item["batch_error"] = str(exc)
@@ -489,17 +497,58 @@ def process_stage2_nearby_audio_batch_task(
             for subtitle_id in target_ids
         ]
 
+    target_set = set(target_ids)
+    allowed_ids = (set(entries) & set(translated)) if allow_neighbor_asr_fixes else (target_set & set(translated))
     suggestions_by_id: dict[str, list[dict[str, Any]]] = {subtitle_id: [] for subtitle_id in target_ids}
     for item in suggestions:
         normalized = normalize_qa_item(item)
         reviewed_id = str(normalized.get("id", "")).strip()
-        if reviewed_id not in suggestions_by_id or reviewed_id not in translated:
+        if reviewed_id not in allowed_ids:
             continue
-        suggestions_by_id[reviewed_id].append(normalized)
+        suggestions_by_id.setdefault(reviewed_id, []).append(normalized)
 
     glossary_term_signals = extract_glossary_term_signals(glossary)
+
+    neighbor_updates: dict[str, dict[str, Any]] = {}
+    neighbor_evidence: dict[str, dict[str, Any]] = {}
+    neighbor_rejections: list[dict[str, Any]] = []
+    if allow_neighbor_asr_fixes:
+        neighbor_thresh = max(0.95, float(neighbor_apply_threshold))
+        neighbor_ids = sorted(
+            (sid for sid in suggestions_by_id if sid not in target_set),
+            key=lambda v: (0, int(v)) if v.isdigit() else (1, v),
+        )
+        for neighbor_id in neighbor_ids:
+            for normalized in suggestions_by_id.get(neighbor_id, []):
+                if not normalized.get("asr_suspect") or normalized.get("needs_audio_review"):
+                    continue
+                if normalized.get("confidence", 0.0) < neighbor_thresh:
+                    neighbor_rejections.append(
+                        {"id": neighbor_id, "field": "original_subtitle", "reason": "neighbor-below-confidence-threshold"}
+                    )
+                    continue
+                application = evaluate_stage2_suggestion(
+                    subtitle_id=neighbor_id,
+                    normalized=normalized,
+                    current_item=translated[neighbor_id],
+                    apply_confidence_threshold=neighbor_thresh,
+                    previous_item=_neighbor_item(translated, neighbor_id, -1, suggestions_by_id),
+                    next_item=_neighbor_item(translated, neighbor_id, 1, suggestions_by_id),
+                    glossary_terms=glossary_term_signals,
+                )
+                if application.rejection is not None:
+                    neighbor_rejections.append(application.rejection)
+                    continue
+                if "original_subtitle" in application.updates:
+                    neighbor_evidence[neighbor_id] = application.evidence
+                    neighbor_updates[neighbor_id] = application.updates
+                elif application.updates:
+                    neighbor_rejections.append(
+                        {"id": neighbor_id, "field": "translated_subtitle", "reason": "neighbor-translation-only-rejected"}
+                    )
+
     results: list[SegmentResult] = []
-    for subtitle_id in target_ids:
+    for index, subtitle_id in enumerate(target_ids):
         updates: dict[str, dict[str, Any]] = {}
         applied_evidence: dict[str, dict[str, Any]] = {}
         rejections: list[dict[str, Any]] = []
@@ -523,30 +572,37 @@ def process_stage2_nearby_audio_batch_task(
             if application.updates:
                 applied_evidence[reviewed_id] = application.evidence
                 updates[reviewed_id] = application.updates
-        results.append(
-            SegmentResult(
-                segment_id=subtitle_id,
-                report_item={
-                    "id": subtitle_id,
-                    "status": "completed",
-                    "target_ids": target_ids,
-                    "clip_path": str(clip_path),
-                    "clip_duration_s": clip_meta["duration_s"],
-                    "segment_id": str(segment.get("segment_id", "")),
-                    "suggestion_count": len(normalized_suggestions),
-                    "applied_count": len(updates),
-                    "rejected_count": len(rejections),
-                    "glossary_count": len(relevant_glossary),
-                    "usage": _mimo_requests.usage_to_dict(usage),
-                    "elapsed_ms": int((time.monotonic() - started) * 1000),
-                    "suggestions": normalized_suggestions,
-                    "rejections": rejections,
-                    "applied_evidence": applied_evidence,
-                    "raw_content": raw_content if keep_raw else "",
-                },
-                updates=updates,
-            )
-        )
+        extra_report: dict[str, Any] = {}
+        if index == 0 and allow_neighbor_asr_fixes and (neighbor_updates or neighbor_rejections):
+            updates.update(neighbor_updates)
+            applied_evidence.update(neighbor_evidence)
+            rejections.extend(neighbor_rejections)
+            if neighbor_updates:
+                extra_report["neighbor_applied_ids"] = sorted(
+                    neighbor_updates, key=lambda v: (0, int(v)) if v.isdigit() else (1, v)
+                )
+            if neighbor_rejections:
+                extra_report["neighbor_rejections"] = neighbor_rejections
+        report_item = {
+            "id": subtitle_id,
+            "status": "completed",
+            "target_ids": target_ids,
+            "clip_path": str(clip_path),
+            "clip_duration_s": clip_meta["duration_s"],
+            "segment_id": str(segment.get("segment_id", "")),
+            "suggestion_count": len(normalized_suggestions),
+            "applied_count": len(updates),
+            "rejected_count": len(rejections),
+            "glossary_count": len(relevant_glossary),
+            "usage": _mimo_requests.usage_to_dict(usage),
+            "elapsed_ms": int((time.monotonic() - started) * 1000),
+            "suggestions": normalized_suggestions,
+            "rejections": rejections,
+            "applied_evidence": applied_evidence,
+            "raw_content": raw_content if keep_raw else "",
+            **extra_report,
+        }
+        results.append(SegmentResult(segment_id=subtitle_id, report_item=report_item, updates=updates))
     return results
 
 

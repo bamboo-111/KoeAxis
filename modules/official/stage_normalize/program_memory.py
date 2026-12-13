@@ -235,9 +235,12 @@ def _apply_across_boundary(
         before_left, before_right = old[name]
         joined_after = getattr(result, name)
         cut = _map_boundary(before_left + before_right, joined_after, len(before_left))
+        after_left, after_right = joined_after[:cut], joined_after[cut:]
+        if (before_left.strip() and not after_left.strip()) or (before_right.strip() and not after_right.strip()):
+            continue
         for key, item, before, after, partner in (
-            (left_key, left, before_left, joined_after[:cut], right_key),
-            (right_key, right, before_right, joined_after[cut:], left_key),
+            (left_key, left, before_left, after_left, right_key),
+            (right_key, right, before_right, after_right, left_key),
         ):
             if after == before:
                 continue

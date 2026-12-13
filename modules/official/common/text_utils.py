@@ -85,7 +85,12 @@ def _normalize_radio_addresses(text: str) -> str:
         text,
     )
     text = re.sub(
-        r"(?i)(?:in-?ta?fm|intfm|interfm)\s*\.?\s*j?p?",
+        r"(?i)(?<=@)(?:in-?ta?fm|intfm|interfm)(?:\s*\.?\s*j\s*p?)?",
+        "interfm.jp",
+        text,
+    )
+    text = re.sub(
+        r"(?i)(?:in-?ta?fm|intfm|interfm)(?:\s*\.\s*j\s*p|\s+j\s*p|jp)\b",
         "interfm.jp",
         text,
     )
@@ -104,6 +109,8 @@ def _normalize_radio_fixed_terms(text: str) -> str:
         ("トゲナシトゲアリー", "トゲナシトゲアリ"),
         ("トゲナシとゲアリ", "トゲナシトゲアリ"),
         ("トゲナシトギアリ", "トゲナシトゲアリ"),
+        ("トゲなしトゲあり", "トゲナシトゲアリ"),
+        ("トゲなしとゲあり", "トゲナシトゲアリ"),
         ("棘なし棘あり", "トゲナシトゲアリ"),
         ("シュリー", "朱李"),
         ("シュリ", "朱李"),
@@ -111,6 +118,7 @@ def _normalize_radio_fixed_terms(text: str) -> str:
         ("秀利さん", "朱李さん"),
         ("手首さん", "朱李さん"),
         ("ビナ", "仁菜"),
+        ("薄色ディスプレイ", "薄采ディスプレイ"),
     )
     for source, target in replacements:
         text = text.replace(source, target)

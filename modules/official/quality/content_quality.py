@@ -11,6 +11,7 @@ from typing import Any
 
 from modules.official.common.align_validation import aligned_manifest_to_asr_data
 from modules.official.common.asr_data import ASRData, ASRDataSeg
+from modules.official.common.asr_data import detect_srt_original_line_index
 from modules.official.common.models import WorkPaths
 from modules.official.common.storage import read_json, write_json_atomic
 
@@ -379,13 +380,15 @@ def _load_subtitle_manifest(path: Path) -> list[Cue]:
 
 def _load_srt(path: Path) -> list[Cue]:
     blocks = re.split(r"\r?\n\s*\r?\n", path.read_text(encoding="utf-8-sig").strip())
+    parsed_lines = [block.splitlines() for block in blocks if block.strip()]
+    orig_idx = detect_srt_original_line_index(parsed_lines)
     result: list[Cue] = []
-    for block in blocks:
-        lines = block.splitlines()
+    for lines in parsed_lines:
         if len(lines) < 3 or " --> " not in lines[1]:
             continue
         start, end = lines[1].split(" --> ", 1)
-        result.append(Cue(lines[2], _srt_ms(start), _srt_ms(end), lines[0].strip()))
+        line_pos = orig_idx if len(lines) >= 4 else 2
+        result.append(Cue(lines[line_pos], _srt_ms(start), _srt_ms(end), lines[0].strip()))
     return result
 
 

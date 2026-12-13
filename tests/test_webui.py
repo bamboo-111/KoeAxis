@@ -306,6 +306,85 @@ class ServerTests(unittest.TestCase):
         log_path.write_text("plain failure line\n", encoding="utf-8")
         self.assertEqual(a._extract_job_error(log_path, 1), "exit_1")
 
+    def test_bilingual_zh_first_order_and_single_language_export(self):
+        from pathlib import Path
+        from modules.official.common.asr_data import ASRData, ASRDataSeg
+        from modules.official.quality.final_quality_content import srt_stage_text
+        from modules.official.stage_export.speaker_export import CueSpeaker, build_speaker_ass
+
+        segs = [ASRDataSeg("はい、了解", 0, 1000, "好的，明白")]
+        asr = ASRData(segs)
+        srt_bi = asr.to_srt()
+        srt_zh = asr.to_srt(language_mode="zh")
+        srt_ja = asr.to_srt(language_mode="ja")
+        self.assertEqual(srt_bi.splitlines()[2:4], ["好的，明白", "はい、了解"])
+        self.assertEqual(srt_zh.splitlines()[2:], ["好的，明白"])
+        self.assertEqual(srt_ja.splitlines()[2:], ["はい、了解"])
+
+        parsed_new = ASRData.from_srt(srt_bi)
+        self.assertEqual([(s.text, s.translated_text) for s in parsed_new.segments], [("はい、了解", "好的，明白")])
+        legacy_srt = "1\n00:00:00,000 --> 00:00:01,000\nはい、了解\n好的，明白\n"
+        parsed_old = ASRData.from_srt(legacy_srt)
+        self.assertEqual([(s.text, s.translated_text) for s in parsed_old.segments], [("はい、了解", "好的，明白")])
+
+        ass_bi = build_speaker_ass(segs, [CueSpeaker("a", 0.9)], members=["a"])
+        ass_zh = build_speaker_ass(segs, [CueSpeaker("a", 0.9)], members=["a"], language_mode="zh")
+        ass_ja = build_speaker_ass(segs, [CueSpeaker("a", 0.9)], members=["a"], language_mode="ja")
+        self.assertIn(r"好的，明白\Nはい、了解", ass_bi)
+        self.assertNotIn("はい、了解", ass_zh)
+        self.assertIn("好的，明白", ass_zh)
+        self.assertNotIn("好的，明白", ass_ja)
+        self.assertIn("はい、了解", ass_ja)
+
+        p_new = self.e.root / "new.srt"
+        p_old = self.e.root / "old.srt"
+        p_new.write_text(srt_bi, encoding="utf-8")
+        p_old.write_text(legacy_srt, encoding="utf-8")
+        self.assertEqual(srt_stage_text(p_new), "はい了解")
+        self.assertEqual(srt_stage_text(p_old), "はい了解")
+
+        # WebUI single-language download API & HTML controls on completed job
+        up = self.e.upload_media()
+        _, job = self.e.jcall("POST", "/api/jobs", {"media_upload": up, "confirm_cost": True})
+        self.assertEqual(self.e.wait(job["id"], ("completed",))["state"], "completed")
+        work = self.e.root / ("runs/experiments/WEBUI-" + job["id"]) / "work"
+        (work / "normalized_segments.json").write_text(
+            json.dumps({"1": {"start_time": 0, "end_time": 1000, "original_subtitle": "おはよう", "translated_subtitle": "早上好"}}, ensure_ascii=False),
+            encoding="utf-8",
+        )
+        (work / "export/subtitles.srt").write_text("1\n00:00:00,000 --> 00:00:01,000\n早上好\nおはよう\n", encoding="utf-8")
+        (work / "export/subtitles.ass").write_bytes(
+            build_speaker_ass([ASRDataSeg("おはよう", 0, 1000, "早上好")], [CueSpeaker("a", 0.9)], members=["a"]).encode("utf-8")
+        )
+
+        st, body = self.e.call("GET", f"/api/jobs/{job['id']}/result?file=srt&lang=zh")
+        self.assertEqual(st, 200)
+        self.assertIn("早上好".encode("utf-8"), body)
+        self.assertNotIn("おはよう".encode("utf-8"), body)
+
+        st, body = self.e.call("GET", f"/api/jobs/{job['id']}/result?file=srt&lang=ja")
+        self.assertEqual(st, 200)
+        self.assertIn("おはよう".encode("utf-8"), body)
+        self.assertNotIn("早上好".encode("utf-8"), body)
+
+        st, body = self.e.call("GET", f"/api/jobs/{job['id']}/result?file=ass&lang=zh")
+        self.assertEqual(st, 200)
+        self.assertIn("早上好".encode("utf-8"), body)
+        self.assertNotIn("おはよう".encode("utf-8"), body)
+
+        st, body = self.e.call("GET", f"/api/jobs/{job['id']}/result?file=ass&lang=ja")
+        self.assertEqual(st, 200)
+        self.assertIn("おはよう".encode("utf-8"), body)
+        self.assertNotIn("早上好".encode("utf-8"), body)
+
+        st_bad, _ = self.e.call("GET", f"/api/jobs/{job['id']}/result?file=srt&lang=fr")
+        self.assertEqual(st_bad, 400)
+
+        st_html, html_bytes = self.e.call("GET", "/", token=None)
+        self.assertEqual(st_html, 200)
+        self.assertIn(b"revExportLang", html_bytes)
+        self.assertIn(b"dl-lang", html_bytes)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -18813,6 +18813,7 @@
           "resource_handles": [],
           "environment": [
             "QIANWEN_API_KEY",
+            "ELEVENLABS_API_KEY",
             "GEMINI_API_KEY",
             "GEMINI_API_KEY_1",
             "GEMINI_API_KEY_2",
@@ -18827,6 +18828,7 @@
           ],
           "secret_environment": [
             "QIANWEN_API_KEY",
+            "ELEVENLABS_API_KEY",
             "GEMINI_API_KEY",
             "GEMINI_API_KEY_1",
             "GEMINI_API_KEY_2",
@@ -18929,10 +18931,12 @@
           ],
           "resource_handles": [],
           "environment": [
-            "QIANWEN_API_KEY"
+            "QIANWEN_API_KEY",
+            "ELEVENLABS_API_KEY"
           ],
           "secret_environment": [
-            "QIANWEN_API_KEY"
+            "QIANWEN_API_KEY",
+            "ELEVENLABS_API_KEY"
           ]
         }
       }

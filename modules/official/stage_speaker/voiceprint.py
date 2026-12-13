@@ -181,7 +181,7 @@ def local_regions(
             others = float(np.delete(share, j).max())
             if share[j] >= min_share and share[j] >= dominance * others:
                 hits = t[sel][conf[sel, j]]
-                spans.append([float(hits.min()) - pad, float(hits.max()) + hop * 4 + pad])
+                spans.append([float(hits.min()) - pad, float(hits.max()) + max(win, hop * 4) + pad])
         merged: list[list[float]] = []
         for a, b in sorted(spans):
             if merged and a <= merged[-1][1]:
@@ -254,6 +254,41 @@ def frame_scores(window_scores: np.ndarray, n_frames: int, *, win: float, hop: f
     return (total / np.maximum(count, 1)[:, None]).astype(np.float32)
 
 
+def score_windows(emb: np.ndarray, enrollment: Enrollment) -> np.ndarray:
+    """Compute per-window cosine similarities using centroids and optional member sub-prototypes."""
+    protos = getattr(enrollment, "prototypes", None)
+    if not protos:
+        return emb @ enrollment.centroids.T
+    agg = str(getattr(enrollment, "prototype_agg", "max") or "max").strip().lower()
+    if agg == "centroid":
+        return emb @ enrollment.centroids.T
+    blend_alpha: float | None = None
+    if agg.startswith("blend"):
+        suffix = agg[len("blend") :]
+        if suffix.isdigit():
+            pct = int(suffix)
+            if 0 <= pct <= 100:
+                blend_alpha = pct / 100.0
+    cols = []
+    for idx, name in enumerate(enrollment.members):
+        mat = protos.get(name)
+        if mat is None or not len(mat):
+            cols.append(emb @ enrollment.centroids[idx])
+            continue
+        sims = emb @ mat.T
+        if agg == "max":
+            col = sims.max(1)
+        elif agg == "top2":
+            k2 = min(2, sims.shape[1])
+            col = np.partition(sims, -k2, axis=1)[:, -k2:].mean(1)
+        elif blend_alpha is not None:
+            col = blend_alpha * (emb @ enrollment.centroids[idx]) + (1.0 - blend_alpha) * sims.max(1)
+        else:
+            raise ValueError(f"Unsupported prototype_agg: {agg!r}")
+        cols.append(col)
+    return np.stack(cols, axis=1).astype(np.float32)
+
+
 def compute_speaker_track(
     audio_path: Path | str,
     enrollment: Enrollment,
@@ -277,7 +312,7 @@ def compute_speaker_track(
             import torch
 
             torch.cuda.empty_cache()
-    window_scores = emb @ enrollment.centroids.T
+    window_scores = score_windows(emb, enrollment)
     n_frames = int(len(samples) / SAMPLE_RATE / STEP) + 1
     chosen, scores, info = member_scores(
         window_scores, enrollment.members, n_frames, win=enrollment.win, hop=enrollment.hop, speakers=speakers

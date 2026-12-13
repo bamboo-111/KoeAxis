@@ -71,7 +71,12 @@ def set_ass_canvas(work: Path, source: dict | None) -> None:
         return
     video = source["video"]
     changes = []
-    for path in (work / "subtitles.ass", work / "export/subtitles.ass"):
+    for path in (
+        work / "subtitles.ass",
+        work / "export/subtitles.ass",
+        work / "export/subtitles.zh.ass",
+        work / "export/subtitles.ja.ass",
+    ):
         if not path.is_file():
             continue
         data = path.read_bytes()
@@ -254,12 +259,30 @@ def _write_speaker_ass(
                 explicit = str((norm_manifest.get(key) or {}).get("speaker") or "").strip()
                 if explicit:
                     labels[idx] = CueSpeaker(speaker=explicit, margin=max(labels[idx].margin, 1.0))
+        ass_config = load_enrollment(speaker_enroll).ass
+        title = _load_project_metadata(work_paths).get("source_name", "") or work_paths.workdir.name
         text = build_speaker_ass(
             segments,
             labels,
             members=assigner.members,
-            ass_config=load_enrollment(speaker_enroll).ass,
-            title=_load_project_metadata(work_paths).get("source_name", "") or work_paths.workdir.name,
+            ass_config=ass_config,
+            title=title,
+        )
+        zh_text = build_speaker_ass(
+            segments,
+            labels,
+            members=assigner.members,
+            ass_config=ass_config,
+            title=title,
+            language_mode="zh",
+        )
+        ja_text = build_speaker_ass(
+            segments,
+            labels,
+            members=assigner.members,
+            ass_config=ass_config,
+            title=title,
+            language_mode="ja",
         )
     except Exception as exc:  # noqa: BLE001 - matching legacy optional ASS log behavior
         LOGGER.warning("Speaker ASS export skipped: %s", exc)
@@ -267,6 +290,10 @@ def _write_speaker_ass(
     path = _speaker_ass_path(work_paths)
     ensure_directory(path.parent)
     path.write_bytes(text.encode("utf-8"))
+    export_dir = work_paths.workdir / "export"
+    ensure_directory(export_dir)
+    (export_dir / "subtitles.zh.ass").write_bytes(zh_text.encode("utf-8"))
+    (export_dir / "subtitles.ja.ass").write_bytes(ja_text.encode("utf-8"))
     LOGGER.info("Wrote speaker-styled ASS: %s", path)
     return True
 
@@ -296,15 +323,27 @@ def _run_cmd_export(
     )
     write_transcript_text(work_paths.transcript_text, transcripts)
 
-    speaker_ass = _speaker_ass_path(work_paths)
-    if speaker_ass.exists():
-        speaker_ass.unlink()
+    for stale_ass in (
+        _speaker_ass_path(work_paths),
+        work_paths.workdir / "export/subtitles.zh.ass",
+        work_paths.workdir / "export/subtitles.ja.ass",
+    ):
+        if stale_ass.exists():
+            stale_ass.unlink()
 
     optimizer_asr_data = load_optimizer_export_source("normalized", work_paths)
     export_path_str = str(work_paths.workdir / "export/subtitles.srt")
     if optimizer_asr_data is not None:
         ensure_directory(work_paths.subtitles_srt.parent)
-        work_paths.subtitles_srt.write_text(optimizer_asr_data.to_srt(), encoding="utf-8")
+        work_paths.subtitles_srt.write_text(optimizer_asr_data.to_srt(), encoding="utf-8", newline="\n")
+        export_dir = work_paths.workdir / "export"
+        ensure_directory(export_dir)
+        (export_dir / "subtitles.zh.srt").write_text(
+            optimizer_asr_data.to_srt(language_mode="zh"), encoding="utf-8", newline="\n"
+        )
+        (export_dir / "subtitles.ja.srt").write_text(
+            optimizer_asr_data.to_srt(language_mode="ja"), encoding="utf-8", newline="\n"
+        )
         if speaker_enroll:
             _write_speaker_ass(work_paths, optimizer_asr_data, speaker_enroll)
         ready = _finalize_exports(

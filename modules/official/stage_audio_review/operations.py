@@ -43,6 +43,7 @@ from modules.official.provider_text_llm.telemetry import RELAY_GEMINI_MODEL
 from modules.official.resources_llm.glossary import read_glossary, resolve_glossary_path
 from modules.official.resources_llm.program_context import resolve_content_glossary
 from modules.official.stage_audio_review import (
+    dual_asr_diff,
     mimo_audio,
     mimo_candidates,
     mimo_checkpoints,
@@ -278,10 +279,13 @@ def _stage_args(resume: bool, *, provider: str = "gemini", workers: int = WORKER
         nearby_audio_workers=resolved_workers,
         nearby_batch_size=BATCH_SIZE,
         nearby_batch_max_gap_s=12.0,
+        nearby_batch_max_span_s=32.0,
         nearby_padding_s=1.5,
         nearby_context_subtitles=2,
         audio_review_scope="suspects",
         filter_rule_only_entities=True,
+        allow_neighbor_asr_fixes=False,
+        neighbor_apply_threshold=0.95,
         max_glossary_entries=80,
         max_retries=2,
         retry_base_delay=2.0,
@@ -335,6 +339,7 @@ def _review_batches(
         context_subtitles=args.nearby_context_subtitles,
         batch_size=args.nearby_batch_size,
         max_gap_s=args.nearby_batch_max_gap_s,
+        max_span_s=max(0.0, float(getattr(args, "nearby_batch_max_span_s", 32.0))),
     )
     return stage1, suspect_ids, batches
 
@@ -375,6 +380,8 @@ def _run_one_batch(
         max_delay=args.retry_max_delay,
         keep_raw=False,
         apply_confidence_threshold=args.stage2_apply_threshold,
+        allow_neighbor_asr_fixes=bool(getattr(args, "allow_neighbor_asr_fixes", False)),
+        neighbor_apply_threshold=float(getattr(args, "neighbor_apply_threshold", 0.95)),
     )
     for result in results:
         report_id = str(result.report_item.get("id", result.segment_id))
@@ -473,6 +480,14 @@ def _execute_audio(
             "note": "caller-supplied bytes; not a this-round upstream claim",
         })
         segments, translated = mimo_proofread.load_pipeline_inputs(work)
+        dual_asr_stats = {"evaluated_cues": 0, "mismatch_cues": 0, "mismatch_ids": []}
+        secondary_words_path = source_dir / "asr_secondary_words.json"
+        if secondary_words_path.is_file():
+            try:
+                secondary_payload = json.loads(secondary_words_path.read_text(encoding="utf-8"))
+                dual_asr_stats = dual_asr_diff.annotate_translated_with_dual_asr(translated, secondary_payload)
+            except (OSError, ValueError, TypeError):
+                pass
         args = _stage_args(resume=phase == "full", provider=active_provider, workers=int((backend or {}).get("workers") or WORKERS))
         stage1, suspect_ids, batches = _review_batches(segments, translated, args)
         capture.set_total(len(batches) if phase == "full" else min(1, len(batches)))
@@ -547,6 +562,8 @@ def _execute_audio(
             "calls": capture.calls,
             "batch_count": len(batches),
             "suspect_count": len(suspect_ids),
+            "dual_asr_mismatch_count": dual_asr_stats["mismatch_cues"],
+            "dual_asr_mismatch_ids": dual_asr_stats["mismatch_ids"],
             "cue_count": len(translated) if isinstance(translated, dict) else 0,
             "artifact": "stages/audio-openai/experiments/mimo-proofread/mimo_proofread_segments.json",
             "argv": None,

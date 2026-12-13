@@ -2,10 +2,11 @@
 from __future__ import annotations
 
 from typing import Any
+import re
 
 LOW_YIELD_AUDIO_TYPES = frozenset({"short_response", "fragment", "semantic"})
 EXTENDED_LOW_YIELD_TYPES = frozenset({"short_response", "fragment", "semantic", "context_linkage"})
-HIGH_RISK_RULE_TYPES = frozenset({"untranslated", "content_conservation", "time", "alignment_repaired", "semantic_contradiction"})
+HIGH_RISK_RULE_TYPES = frozenset({"untranslated", "time", "semantic_contradiction", "asr_dual_mismatch"})
 RULE_SUSPECT_TYPES = frozenset({
     "short_response",
     "fragment",
@@ -16,6 +17,7 @@ RULE_SUSPECT_TYPES = frozenset({
     "name",
     "entity",
     "content_conservation",
+    "alignment_repaired",
     "time",
     "context_linkage",
 })
@@ -32,6 +34,8 @@ RULE_GENERATED_REASONS = frozenset({
     "source is dense for a very short timing span",
     "source depends on adjacent context",
 })
+_RULE_REASON_PREFIXES = ("对齐局部塌缩已修补",)
+_JA_SIGNAL_CHAR_RE = re.compile(r"[\u3040-\u309f\u30a0-\u30ff\u4e00-\u9fffーA-Za-z0-9]")
 
 
 def collect_stage1_suspects(stage1_report: list[dict[str, Any]]) -> list[str]:
@@ -73,6 +77,37 @@ def only_low_yield_types(suspect_types: Any) -> bool:
     return bool(clean) and clean <= LOW_YIELD_AUDIO_TYPES
 
 
+def _is_rule_generated_reason(reason: str) -> bool:
+    text = str(reason or "").strip()
+    if not text:
+        return False
+    if text in RULE_GENERATED_REASONS:
+        return True
+    return any(text.startswith(prefix) for prefix in _RULE_REASON_PREFIXES)
+
+
+def _has_non_rule_reason(suspect_reason: str) -> bool:
+    parts = [part.strip() for part in str(suspect_reason or "").split(";") if part.strip()]
+    return any(not _is_rule_generated_reason(part) for part in parts)
+
+
+def _should_drop_low_yield(
+    *,
+    original_text: str,
+    asr_suspect: bool,
+    suspect_types: Any,
+    suspect_reason: str,
+) -> bool:
+    if not only_low_yield_types(suspect_types):
+        return False
+    if not asr_suspect or not _has_non_rule_reason(suspect_reason):
+        return True
+    clean_types = {str(value).strip() for value in (suspect_types or []) if str(value).strip()}
+    if "semantic" in clean_types:
+        return False
+    return len(_JA_SIGNAL_CHAR_RE.findall(str(original_text or ""))) < 3
+
+
 def _is_rule_only_low_signal(
     *,
     asr_suspect: bool,
@@ -88,7 +123,7 @@ def _is_rule_only_low_signal(
     if not asr_suspect and clean_types and clean_types <= EXTENDED_LOW_YIELD_TYPES:
         return True
     reasons = [part.strip() for part in str(suspect_reason or "").split(";") if part.strip()]
-    return bool(reasons) and all(reason in RULE_GENERATED_REASONS for reason in reasons) and clean_types <= RULE_SUSPECT_TYPES
+    return bool(reasons) and all(_is_rule_generated_reason(reason) for reason in reasons) and clean_types <= RULE_SUSPECT_TYPES
 
 
 def build_manifest_suspect_report(
@@ -109,9 +144,18 @@ def build_manifest_suspect_report(
         needs_audio_review = coerce_bool(item.get("needs_audio_review"))
         suspect_types = item.get("suspect_types", [])
         reason_text = str(item.get("suspect_reason", "")).strip()
+        original_text = str(item.get("original_subtitle", "")).strip()
         has_audio_review_types = suspect_types_need_audio_review(suspect_types)
         is_suspect = asr_suspect or needs_audio_review or has_audio_review_types or confidence < confidence_threshold
-        base_low_yield = only_low_yield_types(suspect_types)
+        if filter_rule_only_entities:
+            base_low_yield = _should_drop_low_yield(
+                original_text=original_text,
+                asr_suspect=asr_suspect,
+                suspect_types=suspect_types,
+                suspect_reason=reason_text,
+            )
+        else:
+            base_low_yield = only_low_yield_types(suspect_types)
         filtered_by_rule_only = (
             filter_rule_only_entities
             and not base_low_yield

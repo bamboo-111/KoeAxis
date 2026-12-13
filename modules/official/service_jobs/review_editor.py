@@ -352,9 +352,12 @@ def apply_cue_edits_and_reexport(
     asr_data = ASRData.from_json(manifest)
     srt_text = asr_data.to_srt()
     paths.normalized_srt.write_text(srt_text, encoding="utf-8", newline="\n")
-    (work / "export").mkdir(parents=True, exist_ok=True)
-    export_srt = work / "export/subtitles.srt"
+    export_dir = work / "export"
+    export_dir.mkdir(parents=True, exist_ok=True)
+    export_srt = export_dir / "subtitles.srt"
     export_srt.write_text(srt_text, encoding="utf-8", newline="\n")
+    (export_dir / "subtitles.zh.srt").write_text(asr_data.to_srt(language_mode="zh"), encoding="utf-8", newline="\n")
+    (export_dir / "subtitles.ja.srt").write_text(asr_data.to_srt(language_mode="ja"), encoding="utf-8", newline="\n")
     paths.subtitles_srt.write_text(srt_text, encoding="utf-8", newline="\n")
 
     enroll_path = None
@@ -388,16 +391,28 @@ def apply_cue_edits_and_reexport(
                 explicit_spk = str((manifest.get(k) or {}).get("speaker") or "").strip()
                 if explicit_spk:
                     labels[idx] = CueSpeaker(speaker=explicit_spk, margin=1.0)
+        ass_members = getattr(assigner, "members", enrollment.members) if "assigner" in locals() else enrollment.members
+        ass_title = str((_read_json(paths.project_metadata, default={}) or {}).get("source_name") or work.name)
         ass_text = build_speaker_ass(
             segments,
             labels,
-            members=getattr(assigner, "members", enrollment.members) if "assigner" in locals() else enrollment.members,
+            members=ass_members,
             ass_config=enrollment.ass,
-            title=str((_read_json(paths.project_metadata, default={}) or {}).get("source_name") or work.name),
+            title=ass_title,
         )
         ass_bytes = ass_text.encode("utf-8")
         paths.subtitles_srt.with_suffix(".ass").write_bytes(ass_bytes)
-        (work / "export/subtitles.ass").write_bytes(ass_bytes)
+        (export_dir / "subtitles.ass").write_bytes(ass_bytes)
+        for lang_code in ("zh", "ja"):
+            lang_ass = build_speaker_ass(
+                segments,
+                labels,
+                members=ass_members,
+                ass_config=enrollment.ass,
+                title=ass_title,
+                language_mode=lang_code,
+            )
+            (export_dir / f"subtitles.{lang_code}.ass").write_bytes(lang_ass.encode("utf-8"))
         set_ass_canvas(work, export_source(work))
 
     manual_path = work / "reports/manual_edits.json"
@@ -421,3 +436,120 @@ def apply_cue_edits_and_reexport(
         if isinstance(quality_data, dict)
         else None,
     }
+
+
+def _rewrite_ass_dialogue_language(
+    ass_text: str,
+    manifest: dict[str, Any] | None,
+    *,
+    lang: str,
+) -> str:
+    from modules.official.common.asr_data import format_bilingual_subtitle
+    from modules.official.stage_export.speaker_export import _ass_text
+
+    eol = "\r\n" if "\r\n" in ass_text else "\n"
+    raw_lines = ass_text.split(eol)
+    dialogue_indices = [idx for idx, line in enumerate(raw_lines) if line.startswith("Dialogue:")]
+
+    keys = _sorted_cue_keys(manifest) if isinstance(manifest, dict) else []
+    if manifest and len(keys) == len(dialogue_indices):
+        for cue_key, line_idx in zip(keys, dialogue_indices):
+            item = manifest[cue_key]
+            head = raw_lines[line_idx].split(",", 9)
+            if len(head) != 10:
+                continue
+            formatted = format_bilingual_subtitle(
+                str(item.get("original_subtitle") or ""),
+                str(item.get("translated_subtitle") or ""),
+                language_mode=lang,
+            )
+            head[9] = _ass_text(formatted)
+            raw_lines[line_idx] = ",".join(head)
+        return eol.join(raw_lines)
+
+    kana_first = 0
+    kana_second = 0
+    parsed_texts: list[tuple[int, list[str], list[str]]] = []
+    for line_idx in dialogue_indices:
+        head = raw_lines[line_idx].split(",", 9)
+        if len(head) != 10:
+            continue
+        parts = head[9].split(r"\N")
+        parsed_texts.append((line_idx, head, parts))
+        if len(parts) == 2:
+            if any(0x3040 <= ord(ch) <= 0x30FF for ch in parts[0]):
+                kana_first += 1
+            if any(0x3040 <= ord(ch) <= 0x30FF for ch in parts[1]):
+                kana_second += 1
+
+    zh_first = kana_second >= kana_first
+    for line_idx, head, parts in parsed_texts:
+        if len(parts) == 2:
+            zh_part, ja_part = (parts[0], parts[1]) if zh_first else (parts[1], parts[0])
+            if lang == "zh":
+                head[9] = zh_part
+            elif lang == "ja":
+                head[9] = ja_part
+            else:
+                head[9] = f"{zh_part}\\N{ja_part}"
+            raw_lines[line_idx] = ",".join(head)
+    return eol.join(raw_lines)
+
+
+def render_export_bytes(
+    run_dir: Path,
+    file_key: str,
+    *,
+    lang: str = "bilingual",
+) -> tuple[bytes, str]:
+    """Render bilingual or single-language SRT/ASS bytes for download, including historical runs."""
+    from modules.official.common.asr_data import VALID_LANGUAGE_MODES, ASRData
+
+    norm_lang = str(lang or "bilingual").strip().lower()
+    if norm_lang not in VALID_LANGUAGE_MODES:
+        raise ValueError("invalid_export_lang")
+    base_rel_map = {
+        "srt": "work/export/subtitles.srt",
+        "normalized_srt": "work/subtitles.normalized.srt",
+        "ass": "work/export/subtitles.ass",
+    }
+    base_rel = base_rel_map.get(file_key)
+    if base_rel is None:
+        raise ValueError("invalid_export_file")
+
+    base_path = run_dir / base_rel
+    if not base_path.is_file():
+        raise FileNotFoundError(base_rel)
+
+    work = run_dir / "work"
+    manifest = _read_json(work / "normalized_segments.json", default=None)
+    has_manifest = isinstance(manifest, dict) and bool(manifest)
+
+    if file_key in ("srt", "normalized_srt"):
+        if has_manifest:
+            return ASRData.from_json(manifest).to_srt(language_mode=norm_lang).encode("utf-8"), ".srt"
+        if norm_lang != "bilingual":
+            sibling = work / "export" / f"subtitles.{norm_lang}.srt"
+            if sibling.is_file():
+                return sibling.read_bytes(), ".srt"
+            asr = ASRData.from_subtitle_file(str(base_path))
+            return asr.to_srt(language_mode=norm_lang).encode("utf-8"), ".srt"
+        return base_path.read_bytes(), ".srt"
+
+    # file_key == "ass"
+    if not has_manifest and norm_lang == "bilingual":
+        return base_path.read_bytes(), ".ass"
+    if not has_manifest and norm_lang != "bilingual":
+        sibling = work / "export" / f"subtitles.{norm_lang}.ass"
+        if sibling.is_file():
+            return sibling.read_bytes(), ".ass"
+
+    raw_bytes = base_path.read_bytes()
+    has_bom = raw_bytes.startswith(b"\xef\xbb\xbf")
+    ass_text = (raw_bytes[3:] if has_bom else raw_bytes).decode("utf-8-sig", errors="replace")
+    rewritten = _rewrite_ass_dialogue_language(
+        ass_text,
+        manifest if has_manifest else None,
+        lang=norm_lang,
+    )
+    return (("\ufeff" + rewritten) if has_bom else rewritten).encode("utf-8"), ".ass"

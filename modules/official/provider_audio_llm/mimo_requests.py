@@ -56,6 +56,9 @@ def _prompt_nearby_entries(nearby_entries: dict[str, Any], target_entries: dict[
             reason = str(entry.get("suspect_reason", "") or "").strip()
             if reason:
                 slim["suspect_reason"] = reason[:160]
+            alt_text = str(entry.get("asr_alt_text", "") or "").strip()
+            if alt_text:
+                slim["asr_alt_text"] = alt_text[:160]
         compact[subtitle_id] = slim
     return compact
 
@@ -282,12 +285,28 @@ def call_mimo_nearby_audio(
     glossary_entries: list[dict[str, str]],
     clip_path: Path,
     clip_meta: dict[str, float],
+    allow_neighbor_asr_fixes: bool = False,
 ) -> tuple[str, Any]:
     audio_data = base64.b64encode(clip_path.read_bytes()).decode("ascii")
     speaker_guidance = (
         "Entries may include a voice-identified 'speaker' field; use it to track who is speaking, reacting, "
         "or being addressed, and never prepend speaker names to suggested_original or suggested_translation.\n"
     )
+    if allow_neighbor_asr_fixes:
+        neighbor_rule = (
+            "4. Also listen to the remaining subtitles in Nearby entries JSON within this clip. "
+            "For non-target IDs, ONLY report an item if you clearly hear an unambiguous Japanese ASR mishearing "
+            "or substantive dropped phrase inside this clip (require asr_suspect=true, needs_audio_review=false, "
+            "confidence>=0.95, and provide both suggested_original and a matching suggested_translation). "
+            "Never modify non-target IDs for phrasing style, filler particles, or translation-only polish.\n"
+        )
+        return_scope = (
+            "Return ONLY a valid JSON array. Include only target IDs that need correction or remain unresolved, "
+            "plus any non-target nearby IDs with clear >=0.95 Japanese ASR errors. "
+        )
+    else:
+        neighbor_rule = "4. Use nearby subtitle text only as context. Do not rewrite non-target IDs.\n"
+        return_scope = "Return ONLY a valid JSON array. Include only target IDs that need correction or remain unresolved. "
     prompt = (
         "You are stage 2 of a two-stage subtitle QA pipeline.\n"
         "You HAVE a short nearby audio clip. The target subtitle IDs were flagged as suspicious by text-only QA.\n"
@@ -300,15 +319,17 @@ def call_mimo_nearby_audio(
         "band or member names, dates, and numbers.\n"
         "If ASR wrote a glossary member or proper name in kana (including slight long-vowel drift), "
         "put the standard glossary form in suggested_original.\n"
+        "If an entry includes asr_alt_text or asr_dual_mismatch, primary and secondary ASR diverged phonetically here: "
+        "listen carefully to arbitrate between original_subtitle, asr_alt_text, or the exact words spoken.\n"
         "The translation is Simplified Chinese. Japanese Hiragana or Katakana in a translated subtitle is an error, "
         "even inside a song title, listener handle, organization, or proper noun. Return a Chinese translation or "
         "Latin transliteration in suggested_translation; never put Japanese kana in suggested_translation.\n"
-        "4. Use nearby subtitle text only as context. Do not rewrite non-target IDs.\n"
+        f"{neighbor_rule}"
         f"{speaker_guidance}"
         "5. If the target is singing, music, or a nonverbal sound, do not rewrite it merely to force dialogue.\n"
         "6. If the target phrase is unclear in this clip, set needs_audio_review to true and do not invent wording.\n"
         "When suggested_original changes the meaning, also provide a matching suggested_translation.\n"
-        "Return ONLY a valid JSON array. Include only target IDs that need correction or remain unresolved. "
+        f"{return_scope}"
         "Use one JSON object per subtitle ID.\n"
         "Do not include markdown or prose.\n"
         f"{compact_schema_prompt(config)}"
@@ -418,6 +439,7 @@ def call_mimo_nearby_audio_with_retries(
     max_retries: int,
     base_delay: float,
     max_delay: float,
+    allow_neighbor_asr_fixes: bool = False,
 ) -> tuple[str, Any]:
     attempt = 0
     delay = max(0.0, base_delay)
@@ -434,6 +456,7 @@ def call_mimo_nearby_audio_with_retries(
                 glossary_entries=glossary_entries,
                 clip_path=clip_path,
                 clip_meta=clip_meta,
+                allow_neighbor_asr_fixes=allow_neighbor_asr_fixes,
             )
         except Exception as exc:
             if attempt > max(1, max_retries) or not is_transient_error(exc):

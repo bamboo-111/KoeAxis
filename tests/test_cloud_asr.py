@@ -534,5 +534,183 @@ class HostCloudTests(unittest.TestCase):
         self.assertEqual(len(calls.calls), 5)
 
 
+class ElevenLabsAndDualAsrTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.segments_dir = self.root / 'segments'
+        self.segments_dir.mkdir(parents=True)
+        with wave.open(str(self.root / 'audio.wav'), 'wb') as wav:
+            wav.setparams((1, 2, 16000, 0, 'NONE', 'not compressed'))
+            wav.writeframes(b'\0\0' * 32000)  # 2.0s
+        self.rows = [
+            {'segment_id': 's0', 'global_start_time': 0.0, 'global_end_time': 1.0},
+            {'segment_id': 's1', 'global_start_time': 1.0, 'global_end_time': 2.0},
+        ]
+        self.policy = {
+            'upload_host': 'https://' + OSS_HOST,
+            'upload_dir': 'tmp',
+            'oss_access_key_id': 'id',
+            'signature': 'sig',
+            'policy': 'policy',
+            'x_oss_object_acl': 'private',
+            'x_oss_forbid_overwrite': 'true',
+        }
+
+    def _fake_el_factory(self, words=None, text='理名と夕莉です。', error=None, calls=None):
+        from types import SimpleNamespace
+
+        def factory(api_key):
+            def convert(**kwargs):
+                if calls is not None:
+                    calls.append((api_key, kwargs))
+                if error is not None:
+                    raise error
+                return SimpleNamespace(text=text, words=words if words is not None else [])
+
+            return SimpleNamespace(speech_to_text=SimpleNamespace(convert=convert))
+
+        return factory
+
+    def _qwen_block_responses(self, words):
+        return [
+            Response({'data': self.policy}),
+            Response(),
+            Response({'output': {'task_id': 'task'}}),
+            Response({'output': {'task_status': 'SUCCEEDED', 'transcription_url': 'https://' + RESULT_HOST + '/result'}}),
+            Response({'transcripts': [{'text': ''.join(w['text'] for w in words), 'sentences': [{'words': words}]}]}),
+        ]
+
+    def test_elevenlabs_whole_mode_mapping_cache_and_secret(self):
+        from modules.official.provider_asr_cloud.client import resolve_elevenlabs_api_key
+
+        env_file = self.root / '.env'
+        env_file.write_text('ELEVENLABS_API_KEY="EL_ENV_FILE_SECRET"\n', encoding='utf-8')
+        with patch.dict(os.environ, {'ELEVENLABS_API_KEY': ''}):
+            self.assertEqual(resolve_elevenlabs_api_key(None, env_path=env_file), 'EL_ENV_FILE_SECRET')
+        with patch.dict(os.environ, {'ELEVENLABS_API_KEY': 'EL_PROC_SECRET'}):
+            self.assertEqual(resolve_elevenlabs_api_key(None, env_path=env_file), 'EL_PROC_SECRET')
+
+        from types import SimpleNamespace
+        el_words = [
+            SimpleNamespace(text='理名', start=0.2, end=0.5, type='word'),
+            SimpleNamespace(text=' ', start=0.5, end=0.6, type='spacing'),
+            SimpleNamespace(text='[laughter]', start=0.6, end=0.8, type='audio_event'),
+            SimpleNamespace(text='夕莉', start=1.2, end=1.6, type='word'),
+            SimpleNamespace(text='。', start=1.6, end=1.6, type='word'),
+        ]
+        seen = []
+        cfg = {'protocol': 'elevenlabs', 'mode': 'whole', 'keyterms': ['トゲラジ', '理名'], 'retry_delay': 0}
+        report = transcribe(
+            self.rows,
+            self.segments_dir,
+            self.root / 'raw.json',
+            self.root / 'cache',
+            cfg,
+            api_key='EL_SECRET_999',
+            client_factory=self._fake_el_factory(words=el_words, calls=seen),
+            sleep=lambda _: None,
+        )
+        self.assertEqual((report['status'], report['protocol'], report['requests']), ('completed', 'elevenlabs', 1))
+        self.assertEqual(seen[0][1]['keyterms'], ['トゲラジ', '理名'])
+        out_rows = json.loads((self.root / 'raw.json').read_text(encoding='utf-8'))
+        self.assertEqual([r['text'] for r in out_rows], ['理名', '夕莉。'])
+        again = transcribe(
+            self.rows,
+            self.segments_dir,
+            self.root / 'raw2.json',
+            self.root / 'cache',
+            cfg,
+            api_key='EL_SECRET_999',
+            client_factory=self._fake_el_factory(error=RuntimeError('should use cache')),
+            sleep=lambda _: None,
+        )
+        self.assertEqual((again['cache_hits'], again['requests']), (1, 0))
+        for p in self.root.rglob('*.json'):
+            self.assertNotIn('EL_SECRET_999', p.read_text(encoding='utf-8'))
+        self.assertNotIn('EL_SECRET_999', str(report))
+
+    def test_dual_asr_secondary_artifact_and_graceful_degradation(self):
+        from types import SimpleNamespace
+
+        el_words = [
+            SimpleNamespace(text='理名ちゃん', start=0.1, end=0.6, type='word'),
+            SimpleNamespace(text='猫', start=1.1, end=1.5, type='word'),
+        ]
+        qw_words = [
+            {'begin_time': 100, 'end_time': 600, 'text': 'りなちょ', 'punctuation': ''},
+            {'begin_time': 1100, 'end_time': 1500, 'text': 'デコ', 'punctuation': '。'},
+        ]
+        cfg = {
+            'protocol': 'elevenlabs',
+            'mode': 'whole',
+            'retries': 0,
+            'secondary': {
+                'protocol': 'filetrans',
+                'mode': 'block',
+                'fallback': 'none',
+                'poll_interval': 0,
+                'get_retry_limit': 0,
+            },
+        }
+        report = transcribe(
+            self.rows,
+            self.segments_dir,
+            self.root / 'dual_raw.json',
+            self.root / 'cache',
+            cfg,
+            api_key='EL_KEY_1',
+            secondary_api_key='QW_KEY_2',
+            transport=Transport(self._qwen_block_responses(qw_words)),
+            client_factory=self._fake_el_factory(words=el_words),
+            sleep=lambda _: None,
+        )
+        self.assertEqual(report['secondary_report']['status'], 'completed')
+        self.assertEqual(report['secondary_report']['word_count'], 2)
+        sec_path = self.root / 'asr_secondary_words.json'
+        self.assertTrue(sec_path.is_file())
+        sec_data = json.loads(sec_path.read_text(encoding='utf-8'))
+        self.assertEqual(sec_data['schema'], 'dual-asr-secondary-v1')
+        self.assertEqual([s['text'] for s in sec_data['segments']], ['りなちょ', 'デコ。'])
+
+        # Secondary failure should NOT fail primary transcription
+        rep_sec_fail = transcribe(
+            self.rows,
+            self.segments_dir,
+            self.root / 'dual_sec_fail.json',
+            self.root / 'cache_sf',
+            cfg,
+            api_key='EL_KEY_1',
+            secondary_api_key='',
+            transport=Transport([]),
+            client_factory=self._fake_el_factory(words=el_words),
+            sleep=lambda _: None,
+        )
+        self.assertEqual(rep_sec_fail['status'], 'completed')
+        self.assertEqual(rep_sec_fail['secondary_report']['status'], 'failed')
+        self.assertEqual(rep_sec_fail['secondary_report']['error_code'], 'missing_key')
+
+        # Primary failure degrades cleanly to secondary cloud ASR
+        rep_pri_fail = transcribe(
+            self.rows,
+            self.segments_dir,
+            self.root / 'dual_pri_fail.json',
+            self.root / 'cache_pf',
+            cfg,
+            api_key='EL_KEY_1',
+            secondary_api_key='QW_KEY_2',
+            transport=Transport(self._qwen_block_responses(qw_words)),
+            client_factory=self._fake_el_factory(error=RuntimeError('429 rate limit')),
+            local=lambda: self.fail('should degrade to secondary before local'),
+            sleep=lambda _: None,
+        )
+        self.assertEqual(rep_pri_fail['status'], 'completed')
+        self.assertEqual(rep_pri_fail['fallback']['from'], 'elevenlabs')
+        self.assertEqual(rep_pri_fail['fallback']['to'], 'filetrans')
+        degraded_rows = json.loads((self.root / 'dual_pri_fail.json').read_text(encoding='utf-8'))
+        self.assertEqual([r['text'] for r in degraded_rows], ['りなちょ', 'デコ。'])
+
+
 if __name__ == '__main__':
     unittest.main()

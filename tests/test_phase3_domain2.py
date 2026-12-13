@@ -794,7 +794,7 @@ class Domain2ZeroLegacyHostExecutionTests(unittest.TestCase):
         from modules.official.stage_split.semantic_boundary_merge import _merge_allowed
         from modules.official.stage_translate.translator import SubtitleTranslator
 
-        # 1. Funnel filtering: drops rule-only entity/name/context noise, preserves LLM-reported & alignment_repaired.
+        # 1. Funnel filtering: drops rule-only entity/name/context/alignment_repaired noise, preserves LLM-reported suspects.
         manifest = {
             "1": {
                 "original_subtitle": "渋谷ハロウィン",
@@ -837,8 +837,8 @@ class Domain2ZeroLegacyHostExecutionTests(unittest.TestCase):
         self.assertEqual(legacy_report[0]["suspect_ids"], ["1", "2", "3", "4"])
         self.assertNotIn("filtered_low_signal_count", legacy_report[0])
         tight_report = build_manifest_suspect_report(manifest, confidence_threshold=0.75, filter_rule_only_entities=True)
-        self.assertEqual(tight_report[0]["suspect_ids"], ["2", "3"])
-        self.assertEqual(tight_report[0]["filtered_low_signal_count"], 2)
+        self.assertEqual(tight_report[0]["suspect_ids"], ["2"])
+        self.assertEqual(tight_report[0]["filtered_low_signal_count"], 3)
 
         with tempfile.TemporaryDirectory(dir=os.environ.get("PI_SCRATCH_DIR")) as chk_dir:
             chk_wp = WorkPaths.from_workdir(Path(chk_dir))
@@ -852,10 +852,10 @@ class Domain2ZeroLegacyHostExecutionTests(unittest.TestCase):
                 chk_wp.mimo_proofread_report,
                 {
                     "mode": "two-stage-nearby",
-                    "stage1_suspect_count": 2,
-                    "audio_review_candidate_count": 2,
+                    "stage1_suspect_count": len(tight_report[0]["suspect_ids"]),
+                    "audio_review_candidate_count": len(tight_report[0]["suspect_ids"]),
                     "filtered_low_signal_count": tight_report[0]["filtered_low_signal_count"],
-                    "stage2_completed": 2,
+                    "stage2_completed": len(tight_report[0]["suspect_ids"]),
                     "stage1_failed": 0,
                     "stage2_failed": 0,
                     "stage2_report": "mimo_stage2_nearby_audio_report.json",
@@ -1478,6 +1478,1064 @@ class RinaFlashAndGuardRegressionTests(unittest.TestCase):
         }
         report = build_manifest_suspect_report(manifest, confidence_threshold=0.75, filter_rule_only_entities=True)
         self.assertEqual(report[0]["suspect_ids"], ["1"])
+
+    def test_ep55_itn_quotes_ascii_glossary_guards_and_split_overlap_clamp(self):
+        import csv
+        import re
+        from modules.official.stage_audio_review.mimo_application import evaluate_stage2_suggestion
+        from modules.official.stage_audio_review.mimo_guards import extract_glossary_term_signals
+        from modules.official.stage_normalize.program_memory import apply_to_manifest, parse_program_memory
+
+        mem = parse_program_memory(json.loads((ROOT / "experiments/references/togeradi-memory/togeradi-v2.json").read_text(encoding="utf-8")))
+        manifest_mem = {
+            "1": {"start_time": 0, "end_time": 2000, "original_subtitle": "ガールズバンドクライスペシャルライブ赤色の響祭を", "translated_subtitle": "《Girls Band Cry》特别演唱会“赤色响祭”"},
+            "2": {"start_time": 2000, "end_time": 3000, "original_subtitle": "おつとげー！", "translated_subtitle": "辛苦了刺！"},
+        }
+        apply_to_manifest(manifest_mem, mem)
+        self.assertEqual(manifest_mem["1"]["translated_subtitle"], "《Girls Band Cry》特别演唱会《赤色响祭》")
+        self.assertEqual(manifest_mem["2"]["original_subtitle"], "おつトゲー！")
+
+        with (ROOT / "experiments/references/glossary/翻译对照.csv").open("r", encoding="utf-8-sig") as f:
+            entries = list(csv.DictReader(f))
+        terms = extract_glossary_term_signals(entries)
+        self.assertIn("radiko", terms)
+        self.assertIn("ガルクラ", terms)
+        self.assertIn("傘村トータ", terms)
+
+        for cur, sug in (
+            ("結構、なんかYouTubeとかでも、ECラジオとかでもいいし、", "結構、なんかYouTubeとかでもいいし、radikoとかでもいいし、"),
+            ("笠村斗太さんで18歳の責任。", "傘村トータさんで18歳の責任。"),
+            ("今、明る倉のポップアップストアにいます。", "今、ガルクラのポップアップストアにいます。"),
+        ):
+            res = evaluate_stage2_suggestion(
+                subtitle_id="1",
+                normalized={
+                    "id": "1",
+                    "asr_suspect": True,
+                    "needs_audio_review": False,
+                    "suggested_original": sug,
+                    "suggested_translation": "",
+                    "confidence": 0.95,
+                    "reason": "glossary term grounded",
+                },
+                current_item={"original_subtitle": cur, "translated_subtitle": "译文"},
+                apply_confidence_threshold=0.9,
+                glossary_terms=terms,
+            )
+            self.assertIsNone(res.rejection, (cur, sug, res.rejection))
+            self.assertEqual(res.updates.get("original_subtitle"), sug)
+
+        # High-confidence (>=0.92) local audio fixes without hallucination or sentence-boundary drops are accepted
+        for cur_fix, sug_fix in (
+            ("長いよね。", "やばいよね。"),
+            ("ねえ。日本に帰ってきて、見張りのスクイズを探そうと思って。", "ねえ。日本に帰ってきて、身代わりのスクイーズを探そうと思って。"),
+            ("ありがとうございます。", "おめでとうございます。"),
+        ):
+            accepted_fix = evaluate_stage2_suggestion(
+                subtitle_id="2",
+                normalized={
+                    "id": "2",
+                    "asr_suspect": True,
+                    "needs_audio_review": False,
+                    "suggested_original": sug_fix,
+                    "suggested_translation": "",
+                    "confidence": 0.95,
+                    "reason": "audio verified",
+                },
+                current_item={"original_subtitle": cur_fix, "translated_subtitle": "译文"},
+                apply_confidence_threshold=0.9,
+                glossary_terms=terms,
+            )
+            self.assertIsNone(accepted_fix.rejection, (cur_fix, sug_fix, accepted_fix.rejection))
+            self.assertEqual(accepted_fix.updates.get("original_subtitle"), sug_fix)
+
+        # Low-confidence, pure-kanji phonetic hallucinations, and cross-sentence drops stay blocked
+        for cur_blk, sug_blk, conf_blk in (
+            ("長いよね。", "やばいよね。", 0.85),
+            ("共催を11月3日火曜日祝日に開催します。", "咆哮を11月3日火曜日祝日に開催します。", 0.95),
+            ("みたいな。クドスチ", "工藤新一", 0.95),
+            ("美味しいものもね、たくさん食べて。食べました。", "美味しいものもね、たくさん食べて。", 0.95),
+        ):
+            blocked = evaluate_stage2_suggestion(
+                subtitle_id="2",
+                normalized={
+                    "id": "2",
+                    "asr_suspect": True,
+                    "needs_audio_review": False,
+                    "suggested_original": sug_blk,
+                    "suggested_translation": "",
+                    "confidence": conf_blk,
+                    "reason": "blocked candidate",
+                },
+                current_item={"original_subtitle": cur_blk, "translated_subtitle": "译文"},
+                apply_confidence_threshold=0.9,
+                glossary_terms=terms,
+            )
+            self.assertIsNotNone(blocked.rejection, (cur_blk, sug_blk, conf_blk))
+
+        # Verify split_runner clamps 1ms neighbor overlap
+        from modules.official.stage_split import split_runner
+        from modules.official.common.models import WorkPaths
+
+        tmp_root = Path(tempfile.mkdtemp(prefix="ep55-split-clamp-", dir=str(ROOT / "runs/experiments")))
+        self.addCleanup(shutil.rmtree, tmp_root, True)
+        wp = WorkPaths.from_workdir(tmp_root)
+        aligned_rows = [
+            {
+                "segment_id": "seg_1",
+                "audio_path": str(tmp_root / "seg_1.wav"),
+                "global_start_time": 0.0,
+                "global_end_time": 2.0,
+                "text": "はい。わかりました。",
+                "language": "Japanese",
+                "status": "completed",
+                "tokens": [
+                    {"text": "はい", "start_time": 0.0, "end_time": 0.25},
+                    {"text": "。", "start_time": 0.25, "end_time": 0.30},
+                    {"text": "わかりました", "start_time": 0.299, "end_time": 1.5},
+                ],
+            }
+        ]
+        wp.transcript_manifest.write_text(
+            json.dumps([{"segment_id": "seg_1", "status": "completed", "text": "はい。わかりました。"}], ensure_ascii=False),
+            encoding="utf-8",
+        )
+        wp.aligned_manifest.write_text(json.dumps(aligned_rows, ensure_ascii=False), encoding="utf-8")
+        split_runner.run_split_stage(wp, llm_model=None, split_mode="rule", split_boundaries="off")
+        sp_data = json.loads(wp.split_manifest.read_text(encoding="utf-8"))
+        cues = [sp_data[k] for k in sorted(sp_data, key=int)]
+        for a, b in zip(cues, cues[1:]):
+            self.assertLessEqual(a["end_time"], b["start_time"])
+
+    def test_ep55_unison_short_speaker_and_bunsetsu_split_protections(self):
+        import numpy as np
+        from modules.official.common.asr_data import ASRDataSeg
+        from modules.official.common.speaker_assign import SpeakerAssigner, SpeakerTrack
+        from modules.official.stage_audio_review.mimo_application import evaluate_stage2_suggestion
+        from modules.official.stage_export.speaker_export import (
+            CueSpeaker,
+            SpeakerAssigner as ExportSpeakerAssigner,
+            build_speaker_ass,
+            is_fixed_unison_cue,
+        )
+        from modules.official.stage_split.splitter import SubtitleSplitter
+        from modules.official.stage_split.splitter_bunsetsu import bunsetsu_start_offsets, speaker_cut_offsets
+
+        # 1. Fixed unison cues mark Default/unison with Name="齐声", while mid-show solo reads & ordinary speech stay normal
+        segs_unison = [
+            ASRDataSeg("InterFM", 6900, 8200, "InterFM"),
+            ASRDataSeg("皆さんこんばんは", 15500, 16700, "大家晚上好"),
+            ASRDataSeg("せーの", 1199000, 1200000, "预备"),
+            ASRDataSeg("おつトゲー！", 1200200, 1201800, "辛苦了刺！"),
+            ASRDataSeg("フレー フレー 優作さん", 1675000, 1678000, "加油 加油 优作"),
+            ASRDataSeg("今夜はこの曲からスタートです", 300000, 302000, "今晚从这首歌开始"),
+            ASRDataSeg("川崎から世界へ", 302300, 304000, "从川崎走向世界"),
+            ASRDataSeg("今日はオフの日でした", 222000, 224000, "今天是休息日"),
+            ASRDataSeg("皆さんこんばんはって書いてあります", 800000, 803000, "上面写着大家晚上好"),
+        ]
+        self.assertTrue(is_fixed_unison_cue(segs_unison, 0))
+        self.assertTrue(is_fixed_unison_cue(segs_unison, 1))
+        self.assertFalse(is_fixed_unison_cue(segs_unison, 2))
+        self.assertTrue(is_fixed_unison_cue(segs_unison, 3))
+        self.assertTrue(is_fixed_unison_cue(segs_unison, 4))
+        self.assertFalse(is_fixed_unison_cue(segs_unison, 6))
+        self.assertFalse(is_fixed_unison_cue(segs_unison, 7))
+        self.assertFalse(is_fixed_unison_cue(segs_unison, 8))
+
+        ass_out = build_speaker_ass(
+            segs_unison,
+            [CueSpeaker("理名", 0.5) for _ in segs_unison],
+            members=["理名", "夕莉"],
+        )
+        self.assertIn("Dialogue: 0,0:00:06.90,0:00:08.20,Default,齐声,0,0,0,,InterFM", ass_out)
+        self.assertIn("Dialogue: 0,0:20:00.20,0:20:01.80,Default,齐声,0,0,0,,辛苦了刺！\\Nおつトゲー！", ass_out)
+        self.assertIn("Dialogue: 0,0:03:42.00,0:03:44.00,1.理名,,0,0,0,,今天是休息日\\N今日はオフの日でした", ass_out)
+
+        # Neighbor guard: in-place polite replacement (id=223) allowed even if prev ends with おめでとう, real prepend still blocked
+        r223 = evaluate_stage2_suggestion(
+            subtitle_id="223",
+            normalized={
+                "id": "223",
+                "asr_suspect": True,
+                "needs_audio_review": False,
+                "suggested_original": "おめでとうございます。",
+                "suggested_translation": "恭喜。",
+                "confidence": 0.95,
+                "reason": "audio",
+            },
+            current_item={"original_subtitle": "ありがとうございます。", "translated_subtitle": "谢谢。"},
+            previous_item={"original_subtitle": "まずはおめでとう。", "translated_subtitle": "首先恭喜。"},
+            apply_confidence_threshold=0.9,
+            glossary_terms=set(),
+        )
+        self.assertIsNone(r223.rejection, r223.rejection)
+        self.assertEqual(r223.updates.get("original_subtitle"), "おめでとうございます。")
+
+        r_prepend_blk = evaluate_stage2_suggestion(
+            subtitle_id="224",
+            normalized={
+                "id": "224",
+                "asr_suspect": True,
+                "needs_audio_review": False,
+                "suggested_original": "世界へトゲラジ",
+                "suggested_translation": "向世界刺刺广播",
+                "confidence": 0.95,
+                "reason": "merge leak",
+            },
+            current_item={"original_subtitle": "トゲラジ", "translated_subtitle": "刺刺广播"},
+            previous_item={"original_subtitle": "川崎から世界へ", "translated_subtitle": "从川崎走向世界"},
+            apply_confidence_threshold=0.9,
+            glossary_terms=set(),
+        )
+        self.assertIsNotNone(r_prepend_blk.rejection)
+
+        # 2. Short cue scoring: tight boundary + background differential rescue on non-same-speaker surroundings
+        scores = np.zeros((450, 2), dtype=np.float32)  # 4.5s at 10ms step
+        scores[:150, 0] = 0.36   # speaker 0 dominates 0..1.5s
+        scores[:150, 1] = 0.24
+        scores[150:, 0] = 0.24   # speaker 1 dominates after 1.5s
+        scores[150:, 1] = 0.38
+        # Short cue at 1.00s..1.40s: speaker 1 speaks in 1.05..1.35 (margin masked by 50ms edge pad -> base=理名, margin=0.012)
+        scores[105:135, 0] = 0.24
+        scores[105:135, 1] = 0.30
+        track = SpeakerTrack(members=["理名", "夕莉"], scores=scores, step=0.01)
+        tok_short = [
+            ASRDataSeg("えーとですね", 100, 900),
+            ASRDataSeg("うん", 1000, 1400),
+            ASRDataSeg("はいそうですね", 2000, 3200),
+        ]
+        for cls in (SpeakerAssigner, ExportSpeakerAssigner):
+            assigner = cls.from_track(track, tok_short, min_margin=0.05)
+            lbls = assigner.label_cues(tok_short)
+            self.assertEqual(lbls[0].speaker, "理名")
+            self.assertEqual(lbls[1].speaker, "夕莉")
+            self.assertEqual(lbls[2].speaker, "夕莉")
+
+        # 3. SpeakerAssigner.split_cues must not slice inside words like 高校3年生 / 18歳 / 歩いていきましょう
+        scores_cut = np.zeros((300, 2), dtype=np.float32)
+        scores_cut[:60, 0] = 0.80  # first token scored strongly to speaker 0
+        scores_cut[60:, 1] = 0.80  # remaining tokens scored strongly to speaker 1
+        track_cut = SpeakerTrack(members=["理名", "夕莉"], scores=scores_cut, step=0.01)
+        bad_split_tokens = [
+            ASRDataSeg("高校", 0, 250),
+            ASRDataSeg("3", 250, 400),
+            ASRDataSeg("年", 400, 600),
+            ASRDataSeg("生", 600, 900),
+        ]
+        assigner_cut = SpeakerAssigner.from_track(track_cut, bad_split_tokens, min_margin=0.05)
+        res_cues, res_cuts = assigner_cut.split_cues(
+            [ASRDataSeg("高校3年生", 0, 900)],
+            lambda t, s, e: ASRDataSeg(t, s, e),
+        )
+        self.assertEqual(res_cuts, 0)
+        self.assertEqual([c.text for c in res_cues], ["高校3年生"])
+
+        # 4. Bunsetsu & tail merge protections: no split after opening bracket, no split inside 面白すぎて, no cross-silence merge
+        if bunsetsu_start_offsets("リスナーの皆さんからいただいた「もし〇〇だったら」") is not None:
+            starts_b = bunsetsu_start_offsets("リスナーの皆さんからいただいた「もし〇〇だったら」")
+            self.assertNotIn(len("リスナーの皆さんからいただいた「"), starts_b)
+            starts_omo = bunsetsu_start_offsets("面白すぎて")
+            self.assertNotIn(2, starts_omo)
+            self.assertNotIn(len("高校3年"), speaker_cut_offsets("高校3年生") or set())
+            self.assertNotIn(len("18"), speaker_cut_offsets("18歳も聞いたでしょ？") or set())
+            self.assertNotIn(len("歩い"), speaker_cut_offsets("歩いていきましょう") or set())
+
+        splitter = SubtitleSplitter(1, "", "", "", bunsetsu_boundaries=True)
+        try:
+            merged = splitter._merge_tail_fragments([
+                ASRDataSeg("聞こえる？これ。", 1000, 2000),
+                ASRDataSeg("と", 5600, 5800),
+            ])
+            self.assertEqual(len(merged), 2)
+        finally:
+            splitter.stop()
+
+        # 5. bridge_guards must extract protected short response even when preceded/followed by punctuation
+        from modules.official.common.align_validation import _new_asr_data_seg, _normalize_content
+        from modules.official.stage_split import bridge_guards
+
+        src_punc = [
+            ASRDataSeg("。え、", 340135, 341537),
+            ASRDataSeg("えって", 341731, 341894),
+            ASRDataSeg("羊", 342404, 344294),
+        ]
+        merged_punc = [ASRDataSeg("。え、えって羊", 340135, 344294)]
+        extracted = bridge_guards.extract_protected_short_responses(
+            src_punc,
+            merged_punc,
+            normalize_content=_normalize_content,
+            new_asr_data_seg=_new_asr_data_seg,
+        )
+        self.assertEqual([s.text for s in extracted], ["。え、", "えって羊"])
+        bridge_guards.validate_split_content_preserved(src_punc, extracted, normalize_content=_normalize_content)
+        bridge_guards.validate_split_short_responses_preserved(src_punc, extracted, normalize_content=_normalize_content)
+
+    def test_ep56_program_memory_guards_splitter_and_unison(self) -> None:
+        from modules.official.common.asr_data import ASRData, ASRDataSeg
+        from modules.official.stage_audio_review.mimo_application import evaluate_stage2_suggestion
+        from modules.official.stage_audio_review.mimo_guards import (
+            extract_glossary_term_signals,
+            normalize_qa_item,
+        )
+        from modules.official.stage_export.speaker_export import is_fixed_unison_cue
+        from modules.official.stage_normalize.program_memory import (
+            apply_to_manifest,
+            load_program_memory,
+        )
+        from modules.official.stage_split.splitter import SubtitleSplitter
+        from modules.official.stage_split.splitter_bunsetsu import bunsetsu_start_offsets
+
+        memory = load_program_memory(
+            ROOT / "experiments" / "references" / "togeradi-memory" / "togeradi-v2.json"
+        )
+        manifest = {
+            "27": {
+                "original_subtitle": "ガールズバンドクライスペシャルライブ 赤色の響祭",
+                "translated_subtitle": "是《Girls Band Cry》特别演唱会 赤色之共催",
+            },
+            "657": {
+                "original_subtitle": "クライスペシャルライブ赤色の響祭を来週11月3日",
+                "translated_subtitle": "Cry 特别演唱会「赤色之共催」将于下周11月3日",
+            },
+            "678": {
+                "original_subtitle": "赤色の響祭の予習のためにもぜひチェックしてください",
+                "translated_subtitle": "为了预习赤色共催也请务必关注一下",
+            },
+            "115": {
+                "original_subtitle": "もうね、そのピュアアリーナMMが間近に迫っているという",
+                "translated_subtitle": "那个啊，毕竟Pia Arena MM已经近在眼前了，",
+            },
+            "690": {
+                "original_subtitle": "トゲラジ at インターフェム jp",
+                "translated_subtitle": "togeradi@interfm.jp",
+            },
+            "188": {
+                "original_subtitle": "皆様おつとけです。",
+                "translated_subtitle": "大家辛苦了刺。",
+            },
+            "714": {
+                "original_subtitle": "そしてもう来週にはガールズバンドクライスペシャルライブ赤色の",
+                "translated_subtitle": "而且到了下周《Girls Band Cry》特别演唱会赤色的",
+            },
+            "715": {
+                "original_subtitle": "教材が終わってます",
+                "translated_subtitle": "教材就已经结束了",
+            },
+        }
+        mem_report = apply_to_manifest(manifest, memory)
+        self.assertEqual(manifest["27"]["translated_subtitle"], "是《Girls Band Cry》特别演唱会 《赤色响祭》")
+        self.assertEqual(manifest["657"]["translated_subtitle"], "Cry 特别演唱会《赤色响祭》将于下周11月3日")
+        self.assertEqual(manifest["678"]["translated_subtitle"], "为了预习《赤色响祭》也请务必关注一下")
+        self.assertEqual(manifest["115"]["original_subtitle"], "もうね、そのぴあアリーナMMが間近に迫っているという")
+        self.assertEqual(manifest["690"]["original_subtitle"], "togeradi@interfm.jp")
+        self.assertEqual(manifest["188"]["original_subtitle"], "皆様おつトゲです。")
+        self.assertEqual(manifest["715"]["original_subtitle"], "響祭が終わってます")
+        self.assertEqual(mem_report["flagged_cue_count"], 0)
+
+        glossary = extract_glossary_term_signals([{"source": "おつトゲです"}, {"source": "トベナイゾウ"}])
+        positives = [
+            (
+                "484",
+                {"original_subtitle": "アPadとかは。", "translated_subtitle": "iPad之类的呢。"},
+                None,
+                None,
+                {"id": "484", "original": "アPadとかは。", "translation": "iPad之类的呢。", "suggested_original": "iPadとかは。", "asr_suspect": True, "confidence": 0.98},
+                "iPadとかは。",
+            ),
+            (
+                "115",
+                {"original_subtitle": "もうね、そのピュアアリーナMMが間近に迫っているという", "translated_subtitle": "那个啊"},
+                None,
+                None,
+                {"id": "115", "original": "もうね、そのピュアアリーナMMが間近に迫っているという", "translation": "那个啊", "suggested_original": "もうね、そのぴあアリーナMMが間近に迫っているという", "asr_suspect": True, "confidence": 0.98},
+                "もうね、そのぴあアリーナMMが間近に迫っているという",
+            ),
+            (
+                "214",
+                {"original_subtitle": "まんじゅう1でした、まんじゅう1でした。", "translated_subtitle": "全票一致，全票一致。"},
+                None,
+                None,
+                {"id": "214", "original": "まんじゅう1でした、まんじゅう1でした。", "translation": "全票一致，全票一致。", "suggested_original": "満場一致でした、満場一致でした。", "asr_suspect": True, "confidence": 0.95},
+                "満場一致でした、満場一致でした。",
+            ),
+            (
+                "188",
+                {"original_subtitle": "皆様おつとけです。", "translated_subtitle": "大家辛苦了刺。"},
+                {"original_subtitle": "ラジオネーム飛べないゾさん。"},
+                {"original_subtitle": "おつトゲです。"},
+                {"id": "188", "original": "皆様おつとけです。", "translation": "大家辛苦了刺。", "suggested_original": "皆様おつトゲです。", "asr_suspect": True, "confidence": 0.98},
+                "皆様おつトゲです。",
+            ),
+            (
+                "235",
+                {"original_subtitle": "しり様は。", "translated_subtitle": "朱李大人呢？"},
+                {"original_subtitle": "うん。"},
+                {"original_subtitle": "しゅり様は"},
+                {"id": "235", "original": "しり様は。", "translation": "朱李大人呢？", "suggested_original": "しゅり様は。", "asr_suspect": True, "confidence": 0.98},
+                "しゅり様は。",
+            ),
+            (
+                "348",
+                {"original_subtitle": "けれどもトゲナエゾウさん、", "translated_subtitle": "不过Togenaezou，"},
+                None,
+                None,
+                {"id": "348", "original": "けれどもトゲナエゾウさん、", "translation": "不过Togenaezou，", "suggested_original": "けれどもトベナイゾウさん、", "suggested_translation": "不过Tobenaizou，", "asr_suspect": True, "confidence": 0.90},
+                "けれどもトベナイゾウさん、",
+            ),
+            (
+                "486",
+                {"original_subtitle": "タブレットっタレどッてどうなんですかね。", "translated_subtitle": "平板电脑怎么样呢。"},
+                None,
+                None,
+                {"id": "486", "original": "タブレットっタレどッてどうなんですかね。", "translation": "平板电脑怎么样呢。", "suggested_original": "タブレットってどうなんですかね。", "asr_suspect": True, "confidence": 0.95},
+                "タブレットってどうなんですかね。",
+            ),
+        ]
+        for sid, cur_item, prev_item, next_item, raw_sug, expected_orig in positives:
+            res = evaluate_stage2_suggestion(
+                subtitle_id=sid,
+                normalized=normalize_qa_item(raw_sug),
+                current_item=cur_item,
+                previous_item=prev_item,
+                next_item=next_item,
+                apply_confidence_threshold=0.75,
+                glossary_terms=glossary,
+            )
+            self.assertIsNone(res.rejection, f"Unexpected rejection for {sid}: {res.rejection}")
+            self.assertEqual(res.updates.get("original_subtitle"), expected_orig)
+
+        negatives = [
+            (
+                "neg1",
+                {"original_subtitle": "ミニオンで頑張ろう。", "translated_subtitle": "一起加油吧。"},
+                None,
+                None,
+                {"id": "neg1", "original": "ミニオンで頑張ろう。", "translation": "一起加油吧。", "suggested_original": "みんなで頑張ろう。", "asr_suspect": True, "confidence": 0.98},
+            ),
+            (
+                "neg2",
+                {"original_subtitle": "赤色の共催でした。", "translated_subtitle": "是赤色响祭。"},
+                None,
+                None,
+                {"id": "neg2", "original": "赤色の共催でした。", "translation": "是赤色响祭。", "suggested_original": "赤色の咆哮でした。", "asr_suspect": True, "confidence": 0.98},
+            ),
+            (
+                "neg3",
+                {"original_subtitle": "10月20日に開催します。", "translated_subtitle": "将于10月20日举办。"},
+                None,
+                None,
+                {"id": "neg3", "original": "10月20日に開催します。", "translation": "将于10月20日举办。", "suggested_original": "10月27日に開催します。", "asr_suspect": True, "confidence": 0.98},
+            ),
+            (
+                "363",
+                {"original_subtitle": "俺だ俺だ俺だ。キルキルキル。", "translated_subtitle": "是我，是我，是我。朱李朱李朱李。"},
+                None,
+                None,
+                {"id": "363", "original": "俺だ俺だ俺だ。キルキルキル。", "translation": "是我，是我，是我。朱李朱李朱李。", "suggested_original": "朱李だ。", "suggested_translation": "是朱李。", "asr_suspect": True, "confidence": 0.90},
+            ),
+            (
+                "neg5",
+                {"original_subtitle": "川崎から世界へ。", "translated_subtitle": "从川崎走向世界。"},
+                None,
+                {"original_subtitle": "トゲラジ。"},
+                {"id": "neg5", "original": "川崎から世界へ。", "translation": "从川崎走向世界。", "suggested_original": "川崎から世界へトゲラジ。", "asr_suspect": True, "confidence": 0.98},
+            ),
+        ]
+        for sid, cur_item, prev_item, next_item, raw_sug in negatives:
+            res = evaluate_stage2_suggestion(
+                subtitle_id=sid,
+                normalized=normalize_qa_item(raw_sug),
+                current_item=cur_item,
+                previous_item=prev_item,
+                next_item=next_item,
+                apply_confidence_threshold=0.75,
+                glossary_terms=glossary,
+            )
+            self.assertIsNotNone(res.rejection, f"Expected rejection for {sid}")
+
+        domain_text = "トゲラジ at インターフェム.jp，SNSでの感想はお願いします"
+        domain_starts = bunsetsu_start_offsets(domain_text)
+        if domain_starts is not None:
+            self.assertNotIn(domain_text.index("jp"), domain_starts)
+
+        splitter = SubtitleSplitter(1, "", "", "", bunsetsu_boundaries=True)
+        try:
+            tokens = [
+                ASRDataSeg("トゲラジ", 1000, 1400),
+                ASRDataSeg(" ", 1400, 1400),
+                ASRDataSeg("at", 1400, 1600),
+                ASRDataSeg(" ", 1600, 1600),
+                ASRDataSeg("インターフェム.", 1600, 2250),
+                ASRDataSeg("jp，", 2250, 2550),
+                ASRDataSeg("SNS", 2550, 2900),
+                ASRDataSeg("で", 2900, 3000),
+                ASRDataSeg("の", 3000, 3100),
+                ASRDataSeg("感想", 3100, 3400),
+                ASRDataSeg("は", 3400, 3500),
+                ASRDataSeg("よろしく", 3500, 3900),
+                ASRDataSeg("お", 3900, 4000),
+                ASRDataSeg("願", 4000, 4150),
+                ASRDataSeg("い", 4150, 4250),
+                ASRDataSeg("し", 4250, 4350),
+                ASRDataSeg("ます", 4350, 4600),
+            ]
+            split_res = splitter.split_subtitle(ASRData(tokens)).segments
+            self.assertTrue(any("インターフェム.jp" in s.text for s in split_res), [s.text for s in split_res])
+
+            jingle_merged = splitter._merge_split_compound_jingles([
+                ASRDataSeg("声", 179620, 180120),
+                ASRDataSeg("ログ。", 181960, 182460),
+                ASRDataSeg("インター", 703280, 704090),
+                ASRDataSeg("FM。", 705640, 706580),
+                ASRDataSeg("声", 800000, 800500),
+                ASRDataSeg("ログ。", 804000, 804500),
+            ])
+            self.assertEqual([s.text for s in jingle_merged], ["声ログ。", "インターFM。", "声", "ログ。"])
+            from modules.official.stage_split.split_runner import postprocess_split_segments
+
+            runner_jingle = postprocess_split_segments(
+                splitter,
+                [ASRDataSeg("声", 179620, 180120), ASRDataSeg("ログ。", 181960, 182460)],
+            )
+            self.assertEqual([s.text for s in runner_jingle], ["声ログ。"])
+        finally:
+            splitter.stop()
+
+        self.assertTrue(is_fixed_unison_cue([ASRDataSeg("せーの おつトゲー！", 1553770, 1556730)], 0))
+
+    def test_ep57_program_memory_guards_and_splitter(self) -> None:
+        from modules.official.common.asr_data import ASRDataSeg
+        from modules.official.stage_audio_review.mimo_application import evaluate_stage2_suggestion
+        from modules.official.stage_audio_review.mimo_guards import (
+            extract_glossary_term_signals,
+            normalize_qa_item,
+        )
+        from modules.official.stage_normalize.program_memory import (
+            apply_to_manifest,
+            load_program_memory,
+        )
+        from modules.official.stage_split.splitter import SubtitleSplitter
+        from modules.official.stage_split.splitter_bunsetsu import (
+            bunsetsu_start_offsets,
+            speaker_cut_offsets,
+        )
+
+        memory = load_program_memory(
+            ROOT / "experiments" / "references" / "togeradi-memory" / "togeradi-v2.json"
+        )
+        manifest = {
+            "102": {
+                "original_subtitle": "トゲナシトゲアリライブイン",
+                "translated_subtitle": "《无刺有刺 LIVE in",
+            },
+            "103": {
+                "original_subtitle": "日本武道館 衝撃の叫びのブルーレイ＆DVDに封入されていますので",
+                "translated_subtitle": "日本武道馆 奏檄的呐喊》的蓝光与DVD中",
+            },
+            "104": {
+                "original_subtitle": "奏檄の叫びのライブ",
+                "translated_subtitle": "奏檄的呐喊演唱会",
+            },
+            "615": {
+                "original_subtitle": "togeradi@interfm.jp",
+                "translated_subtitle": "togeradi@interfm.jp",
+            },
+            "616": {
+                "original_subtitle": "TOGERADI",
+                "translated_subtitle": "TOGERADI",
+            },
+            "699": {
+                "original_subtitle": "先週今週で紹介できなかった恋ログを",
+                "translated_subtitle": "上周和这周没能介绍的「声log」",
+            },
+            "213": {
+                "original_subtitle": "本番トゲです",
+                "translated_subtitle": "晚上好刺",
+            },
+            "609": {
+                "original_subtitle": "せーの、オストゲ！",
+                "translated_subtitle": "预备，辛苦了刺！",
+            },
+            "953": {
+                "original_subtitle": "世界へは毎週火曜日の2時30分から放送中です",
+                "translated_subtitle": "走向世界 每周二2点30分正在播出",
+            },
+        }
+        apply_to_manifest(manifest, memory)
+        self.assertEqual(manifest["616"]["original_subtitle"], "TOGERADI")
+        self.assertEqual(manifest["103"]["original_subtitle"], "日本武道館 奏檄の叫びのブルーレイ＆DVDに封入されていますので")
+        self.assertEqual(manifest["103"]["translated_subtitle"], "日本武道馆 奏檄之叫》的蓝光与DVD中")
+        self.assertEqual(manifest["104"]["translated_subtitle"], "《奏檄之叫》演唱会")
+        self.assertEqual(manifest["699"]["original_subtitle"], "先週今週で紹介できなかった声ログを")
+        self.assertEqual(manifest["213"]["original_subtitle"], "こんばんトゲです")
+        self.assertEqual(manifest["609"]["original_subtitle"], "せーの、おつトゲ！")
+        self.assertEqual(manifest["953"]["original_subtitle"], "世界へは毎週火曜日の23時30分から放送中です")
+        self.assertEqual(manifest["953"]["translated_subtitle"], "走向世界 每周二23点30分正在播出")
+
+        for phrase in ("ということで、ありがとうございます。", "おめでとうございます。"):
+            starts = bunsetsu_start_offsets(phrase)
+            spk_cuts = speaker_cut_offsets(phrase)
+            if starts is not None and spk_cuts is not None:
+                cut_idx = phrase.index("ござい")
+                self.assertNotIn(cut_idx, starts)
+                self.assertNotIn(cut_idx, spk_cuts)
+
+        splitter = SubtitleSplitter(1, "", "", "", bunsetsu_boundaries=True)
+        try:
+            merged_email = splitter._merge_split_compound_jingles([
+                ASRDataSeg("TOGERADI", 1234650, 1235510),
+                ASRDataSeg("アットインターFMドットJP", 1236620, 1238520),
+            ])
+            self.assertEqual([s.text for s in merged_email], ["TOGERADIアットインターFMドットJP"])
+        finally:
+            splitter.stop()
+
+        glossary = extract_glossary_term_signals([])
+        positives = [
+            (
+                "696",
+                {"original_subtitle": "削りましたね。", "translated_subtitle": "稍微削减了一下呢。"},
+                {"id": "696", "original": "削りましたね。", "translation": "稍微削减了一下呢。", "suggested_original": "引きずりましたね。", "suggested_translation": "稍微拖延了一下呢。", "asr_suspect": True, "confidence": 0.95},
+                "引きずりましたね。",
+            ),
+            (
+                "798",
+                {"original_subtitle": "いあシり見てかちゃんシり見てで見るので。", "translated_subtitle": "不，发在“朱李看”或者“小朱李看”我都会看的。"},
+                {"id": "798", "original": "いあシり見てかちゃんシり見てで見るので。", "translation": "不，发在“朱李看”或者“小朱李看”我都会看的。", "suggested_original": "はい、しゅり見てかちゃんしゅり見てで見るので。", "suggested_translation": "嗯，发在“朱李看”或者“小朱李看”我都会看的。", "asr_suspect": True, "confidence": 0.95},
+                "はい、しゅり見てかちゃんしゅり見てで見るので。",
+            ),
+            (
+                "557",
+                {"original_subtitle": "デュオリンゴ。デュオリンゴやろう、3年後ね。", "translated_subtitle": "多邻国。来用多邻国吧，3年后呢。"},
+                {"id": "557", "original": "デュオリンゴ。デュオリンゴやろう、3年後ね。", "translation": "多邻国。来用多邻国吧，3年后呢。", "suggested_original": "デュオリンゴやろう、3年後ね。", "suggested_translation": "来用多邻国吧，3年后呢。", "asr_suspect": True, "confidence": 0.92},
+                "デュオリンゴやろう、3年後ね。",
+            ),
+        ]
+        for sid, cur_item, raw_sug, expected_orig in positives:
+            res = evaluate_stage2_suggestion(
+                subtitle_id=sid,
+                normalized=normalize_qa_item(raw_sug),
+                current_item=cur_item,
+                apply_confidence_threshold=0.75,
+                glossary_terms=glossary,
+            )
+            self.assertIsNone(res.rejection, f"Unexpected rejection for {sid}: {res.rejection}")
+            self.assertEqual(res.updates.get("original_subtitle"), expected_orig)
+
+        negatives = [
+            (
+                "neg1",
+                {"original_subtitle": "ミニオンで頑張ろう。", "translated_subtitle": "一起加油吧。"},
+                {"id": "neg1", "original": "ミニオンで頑張ろう。", "translation": "一起加油吧。", "suggested_original": "みんなで頑張ろう。", "asr_suspect": True, "confidence": 0.98},
+            ),
+            (
+                "neg2",
+                {"original_subtitle": "赤色の共催でした。", "translated_subtitle": "是赤色响祭。"},
+                {"id": "neg2", "original": "赤色の共催でした。", "translation": "是赤色响祭。", "suggested_original": "赤色の咆哮でした。", "asr_suspect": True, "confidence": 0.98},
+            ),
+            (
+                "neg3",
+                {"original_subtitle": "10月20日に開催します。", "translated_subtitle": "将于10月20日举办。"},
+                {"id": "neg3", "original": "10月20日に開催します。", "translation": "将于10月20日举办。", "suggested_original": "10月27日に開催します。", "asr_suspect": True, "confidence": 0.98},
+            ),
+            (
+                "363",
+                {"original_subtitle": "俺だ俺だ俺だ。キルキルキル。", "translated_subtitle": "是我，是我，是我。朱李朱李朱李。"},
+                {"id": "363", "original": "俺だ俺だ俺だ。キルキルキル。", "translation": "是我，是我，是我。朱李朱李朱李。", "suggested_original": "朱李だ。", "suggested_translation": "是朱李。", "asr_suspect": True, "confidence": 0.90},
+            ),
+            (
+                "neg_short_dup",
+                {"original_subtitle": "美味しい、美味しい。", "translated_subtitle": "好吃，好吃。"},
+                {"id": "neg_short_dup", "original": "美味しい、美味しい。", "translation": "好吃，好吃。", "suggested_original": "美味しい。", "asr_suspect": True, "confidence": 0.95},
+            ),
+        ]
+        for sid, cur_item, raw_sug in negatives:
+            res = evaluate_stage2_suggestion(
+                subtitle_id=sid,
+                normalized=normalize_qa_item(raw_sug),
+                current_item=cur_item,
+                apply_confidence_threshold=0.75,
+                glossary_terms=glossary,
+            )
+            self.assertIsNotNone(res.rejection, f"Expected rejection for {sid}")
+
+        # Ep17 edge-nudge regression: redistributed start_time must not swallow protected short response え、
+        from modules.official.common.align_validation import _new_asr_data_seg, _normalize_content
+        from modules.official.stage_split import bridge_guards
+
+        src_nudge = [
+            ASRDataSeg("すごい。", 591684, 591984),
+            ASRDataSeg("え、", 592070, 592198),
+            ASRDataSeg("いいのかい？", 592251, 592719),
+        ]
+        nudged_split = [
+            ASRDataSeg("すごい。", 591684, 592184),
+            ASRDataSeg("え、いいのかい？", 592184, 592719),
+        ]
+        extracted_nudge = bridge_guards.extract_protected_short_responses(
+            src_nudge,
+            nudged_split,
+            normalize_content=_normalize_content,
+            new_asr_data_seg=_new_asr_data_seg,
+        )
+        self.assertEqual([s.text for s in extracted_nudge], ["すごい。", "え、", "いいのかい？"])
+        self.assertTrue(all(a.end_time <= b.start_time for a, b in zip(extracted_nudge, extracted_nudge[1:])))
+        bridge_guards.validate_split_content_preserved(src_nudge, extracted_nudge, normalize_content=_normalize_content)
+        bridge_guards.validate_split_short_responses_preserved(src_nudge, extracted_nudge, normalize_content=_normalize_content)
+
+    def test_speaker_v2_multiprototype_and_ep17_deterministic_fixes(self) -> None:
+        import numpy as np
+
+        from modules.official.common.asr_data import ASRDataSeg
+        from modules.official.common.speaker_assign import (
+            _voiceprint_digest as assign_digest,
+            load_enrollment as load_assign_enrollment,
+        )
+        from modules.official.common.text_utils import clean_asr_correction_text
+        from modules.official.service_jobs.jobconfig import validate_enrollment
+        from modules.official.stage_export.speaker_export import (
+            _voiceprint_digest as export_digest,
+            is_fixed_unison_cue,
+            load_enrollment as load_export_enrollment,
+        )
+        from modules.official.stage_normalize.program_memory import (
+            apply_to_manifest,
+            load_program_memory,
+        )
+        from modules.official.stage_speaker import voiceprint
+
+        # 1. Backward compatibility & multi-prototype scoring in common + stage_export + stage_speaker.
+        legacy_raw = json.loads(
+            (ROOT / "experiments" / "references" / "speaker" / "enrollment-cpu-hop0.4.json").read_text(encoding="utf-8-sig")
+        )
+        for v2_name in ("enrollment-togeradi-v2.json", "enrollment-cpu-hop0.4-v2.json"):
+            v2_path = ROOT / "experiments" / "references" / "speaker" / v2_name
+            v2_raw = json.loads(v2_path.read_text(encoding="utf-8-sig"))
+            info = validate_enrollment(v2_raw, legacy_raw)
+            self.assertEqual(info["members"], ["夕莉", "朱李", "理名"])
+
+        with tempfile.TemporaryDirectory(dir=os.environ.get("PI_SCRATCH_DIR")) as tmp:
+            tmp_dir = Path(tmp)
+            single_path = tmp_dir / "single.json"
+            single_payload = {
+                "model": "redimnet_m",
+                "weights": "M-vb2+vox2+cnc-ft_mix.pt",
+                "win": 0.75,
+                "hop": 0.4,
+                "members": {"理名": [1.0, 0.0], "夕莉": [0.0, 1.0]},
+            }
+            _write_json(single_path, single_payload)
+            single_a = load_assign_enrollment(single_path)
+            single_e = load_export_enrollment(single_path)
+            self.assertIsNone(single_a.prototypes)
+            self.assertIsNone(single_e.prototypes)
+            self.assertEqual(assign_digest(single_payload), export_digest(single_payload))
+
+            proto_path = tmp_dir / "proto.json"
+            proto_payload = {
+                **single_payload,
+                "hop": 0.2,
+                "prototypes": {
+                    "理名": [[1.0, 0.0], [0.8, 0.6]],
+                    "夕莉": [[0.0, 1.0], [-0.6, 0.8]],
+                },
+                "prototype_agg": "blend80",
+            }
+            _write_json(proto_path, proto_payload)
+            proto_a = load_assign_enrollment(proto_path)
+            proto_e = load_export_enrollment(proto_path)
+            self.assertIsNotNone(proto_a.prototypes)
+            self.assertEqual(proto_a.digest, proto_e.digest)
+            self.assertNotEqual(proto_a.digest, single_a.digest)
+            sub_a = proto_a.subset(["理名"])
+            self.assertIsNotNone(sub_a.prototypes)
+            self.assertEqual(sub_a.prototype_agg, "blend80")
+
+            emb = np.array([[0.8, 0.6], [0.0, 1.0]], dtype=np.float32)
+            scored = voiceprint.score_windows(emb, proto_a)
+            # Window 0: centroid(理名)=0.8, max_proto(理名)=1.0 => 0.8*0.8 + 0.2*1.0 = 0.84
+            self.assertAlmostEqual(float(scored[0, 0]), 0.84, places=5)
+            self.assertGreater(float(scored[1, 1]), float(scored[1, 0]))
+
+            # local_regions uses max(win, hop*4) so fine hop doesn't shrink tail
+            ws = np.zeros((160, 2), dtype=np.float32)
+            ws[:, 0] = 0.9
+            ws[20:120, 0] = 0.0
+            ws[20:120, 1] = 0.9
+            regions = voiceprint.local_regions(ws, ["理名", "夕莉"], ["理名"], hop=0.2, win=0.75)
+            self.assertIn("夕莉", regions)
+            self.assertGreaterEqual(regions["夕莉"][0][1], 119 * 0.2 + 0.75 + voiceprint.LOCAL_PAD - 0.05)
+
+        # 2. EP17 deterministic text, glossary, program memory, and unison fixes.
+        self.assertEqual(
+            clean_asr_correction_text("InterFMトゲなしトゲありのトゲラジ"),
+            "InterFMトゲナシトゲアリのトゲラジ",
+        )
+        self.assertEqual(
+            clean_asr_correction_text("トゲラシ togeraji @ interfm . j p"),
+            "トゲラジ togeraji@interfm.jp",
+        )
+        self.assertEqual(
+            clean_asr_correction_text("interfm jp"),
+            "interfm.jp",
+        )
+
+        memory = load_program_memory(ROOT / "experiments" / "references" / "togeradi-memory" / "togeradi-v2.json")
+        manifest = {
+            "1": {"original_subtitle": "とゆりでした。おつとげ。", "translated_subtitle": "和夕莉。辛苦了刺。"},
+            "2": {"original_subtitle": "せーの、おつトゲー！", "translated_subtitle": "预备，辛苦了刺！"},
+        }
+        apply_to_manifest(manifest, memory)
+        self.assertEqual(manifest["1"]["original_subtitle"], "とゆりでした。おつトゲ。")
+        self.assertEqual(manifest["2"]["original_subtitle"], "せーの、おつトゲー！")
+
+        self.assertTrue(is_fixed_unison_cue([ASRDataSeg("おつトゲ。", 668000, 669200)], 0))
+        self.assertTrue(is_fixed_unison_cue([ASRDataSeg("おつとげ。", 668000, 669200)], 0))
+        self.assertTrue(is_fixed_unison_cue([ASRDataSeg("おつとげー。", 668000, 669200)], 0))
+
+    def test_audio_review_options_2_and_3_funnel_batching_and_neighbor_fixes(self) -> None:
+        from types import SimpleNamespace
+
+        from modules.official.stage_audio_review.mimo_audio import build_nearby_audio_batches
+        from modules.official.stage_audio_review.mimo_candidates import build_manifest_suspect_report
+        from modules.official.stage_audio_review.mimo_proofread import MiMoConfig, process_stage2_nearby_audio_batch_task
+
+        # Option 3: filter rule-only alignment_repaired/content_conservation, rescue LLM-reasoned semantic/substantive suspects,
+        # and still drop short <=2-char pure fragment fillers.
+        manifest = {
+            "1": {
+                "original_subtitle": "待ってるんだよー。",
+                "translated_subtitle": "一直在等啊。",
+                "asr_suspect": False,
+                "needs_audio_review": True,
+                "suspect_types": ["alignment_repaired"],
+                "suspect_reason": "对齐局部塌缩已修补，可能有未说出的文本",
+                "suspect_confidence": 0.90,
+            },
+            "2": {
+                "original_subtitle": "そうですか。",
+                "translated_subtitle": "这样啊。",
+                "asr_suspect": False,
+                "needs_audio_review": True,
+                "suspect_types": ["content_conservation"],
+                "suspect_reason": "translation may have dropped source content",
+                "suspect_confidence": 0.75,
+            },
+            "3": {
+                "original_subtitle": "バカだ！",
+                "translated_subtitle": "笨蛋！",
+                "asr_suspect": True,
+                "needs_audio_review": True,
+                "suspect_types": ["short_response", "semantic"],
+                "suspect_reason": "接在妄想问题后语义突兀，可能是爆発だ的ASR误识",
+                "suspect_confidence": 0.65,
+            },
+            "4": {
+                "original_subtitle": "各帯によって",
+                "translated_subtitle": "根据各带",
+                "asr_suspect": True,
+                "needs_audio_review": True,
+                "suspect_types": ["semantic"],
+                "suspect_reason": "各带疑为価格帯误识",
+                "suspect_confidence": 0.70,
+            },
+            "5": {
+                "original_subtitle": "え、",
+                "translated_subtitle": "哎？",
+                "asr_suspect": True,
+                "needs_audio_review": True,
+                "suspect_types": ["fragment"],
+                "suspect_reason": "短促语气词",
+                "suspect_confidence": 0.72,
+            },
+        }
+        report = build_manifest_suspect_report(manifest, confidence_threshold=0.75, filter_rule_only_entities=True)
+        self.assertEqual(report[0]["suspect_ids"], ["3", "4"])
+        self.assertEqual(report[0]["filtered_low_signal_count"], 2)
+
+        # Option 2a: cross-segment batching when sharing source_audio_path, capped by max_span_s.
+        with tempfile.TemporaryDirectory(dir=os.environ.get("PI_SCRATCH_DIR")) as tmp:
+            tmp_dir = Path(tmp)
+            shared_wav = tmp_dir / "audio.wav"
+            _write_wav(shared_wav, seconds=45.0)
+            segs = [
+                {"segment_id": "seg1", "global_start_time": 0.0, "global_end_time": 12.0, "audio_path": str(shared_wav), "source_audio_path": str(shared_wav)},
+                {"segment_id": "seg2", "global_start_time": 12.0, "global_end_time": 26.0, "audio_path": str(shared_wav), "source_audio_path": str(shared_wav)},
+                {"segment_id": "seg3", "global_start_time": 26.0, "global_end_time": 44.0, "audio_path": str(shared_wav), "source_audio_path": str(shared_wav)},
+            ]
+            tr = {
+                "1": {"start_time": 1000, "end_time": 3000, "original_subtitle": "一", "translated_subtitle": "一"},
+                "2": {"start_time": 13000, "end_time": 15000, "original_subtitle": "二", "translated_subtitle": "二"},
+                "3": {"start_time": 39000, "end_time": 41000, "original_subtitle": "三", "translated_subtitle": "三"},
+            }
+            batches = build_nearby_audio_batches(
+                subtitle_ids=["1", "2", "3"],
+                segments=segs,
+                translated=tr,
+                context_subtitles=0,
+                batch_size=5,
+                max_gap_s=12.0,
+                max_span_s=32.0,
+            )
+            self.assertEqual(batches, [["1", "2"], ["3"]])
+
+            # Option 2b: high-confidence neighbor ASR fix accepted; low-conf and translation-only neighbor edits rejected.
+            tr_stage2 = {
+                "1": {"start_time": 1000, "end_time": 3000, "original_subtitle": "バカだ！", "translated_subtitle": "笨蛋！", "asr_suspect": True},
+                "2": {"start_time": 3200, "end_time": 6000, "original_subtitle": "分けやすいか。", "translated_subtitle": "是不是好分啊。", "asr_suspect": False},
+                "3": {"start_time": 6200, "end_time": 8500, "original_subtitle": "美味しいね。", "translated_subtitle": "真好吃呢。", "asr_suspect": False},
+                "4": {"start_time": 8600, "end_time": 10500, "original_subtitle": "大丈夫です。", "translated_subtitle": "没问题。", "asr_suspect": False},
+            }
+            fake_response = json.dumps([
+                {
+                    "id": "1",
+                    "error_type": "asr_suspect",
+                    "original": "バカだ！",
+                    "translation": "笨蛋！",
+                    "suggested_original": "爆発だ！",
+                    "suggested_translation": "爆炸吧！",
+                    "asr_suspect": True,
+                    "needs_audio_review": False,
+                    "reason": "audio says bakuhatsu da",
+                    "confidence": 0.96,
+                },
+                {
+                    "id": "2",
+                    "error_type": "asr_suspect",
+                    "original": "分けやすいか。",
+                    "translation": "是不是好分啊。",
+                    "suggested_original": "開けやすいか。",
+                    "suggested_translation": "是不是好开啊。",
+                    "asr_suspect": True,
+                    "needs_audio_review": False,
+                    "reason": "audio says akeyasui ka",
+                    "confidence": 0.97,
+                },
+                {
+                    "id": "3",
+                    "error_type": "translation_error",
+                    "original": "美味しいね。",
+                    "translation": "真好吃呢。",
+                    "suggested_original": "",
+                    "suggested_translation": "好好吃啊。",
+                    "asr_suspect": True,
+                    "needs_audio_review": False,
+                    "reason": "style only",
+                    "confidence": 0.98,
+                },
+                {
+                    "id": "4",
+                    "error_type": "asr_suspect",
+                    "original": "大丈夫です。",
+                    "translation": "没问题。",
+                    "suggested_original": "大丈夫だよ。",
+                    "suggested_translation": "没问题啦。",
+                    "asr_suspect": True,
+                    "needs_audio_review": False,
+                    "reason": "low conf",
+                    "confidence": 0.88,
+                },
+            ], ensure_ascii=False)
+
+            class _FakeClient:
+                class _Completions:
+                    @staticmethod
+                    def create(**_kwargs):
+                        return SimpleNamespace(
+                            choices=[SimpleNamespace(message=SimpleNamespace(content=fake_response))],
+                            usage=None,
+                        )
+                chat = SimpleNamespace(completions=_Completions())
+
+            cfg = MiMoConfig("", "k", "gemini-4-hydrogen-xhigh", 30.0, 2048, 0.0, False, None, False)
+            res = process_stage2_nearby_audio_batch_task(
+                target_ids=["1"],
+                client=_FakeClient(),
+                config=cfg,
+                segments=segs[:1],
+                translated=tr_stage2,
+                glossary=[],
+                clips_dir=tmp_dir / "clips",
+                context_subtitles=3,
+                padding_s=0.5,
+                max_glossary_entries=20,
+                max_retries=1,
+                base_delay=0.1,
+                max_delay=0.2,
+                keep_raw=False,
+                apply_confidence_threshold=0.9,
+                allow_neighbor_asr_fixes=True,
+                neighbor_apply_threshold=0.95,
+            )
+            self.assertEqual(len(res), 1)
+            self.assertEqual(res[0].updates["1"]["original_subtitle"], "爆発だ！")
+            self.assertEqual(res[0].updates["2"]["original_subtitle"], "開けやすいか。")
+            self.assertNotIn("3", res[0].updates)
+            self.assertNotIn("4", res[0].updates)
+            self.assertEqual(res[0].report_item.get("neighbor_applied_ids"), ["2"])
+
+
+class DualAsrPhoneticDiffTests(unittest.TestCase):
+    def test_homophone_and_boundary_suppression_vs_real_mismatch(self):
+        from modules.official.stage_audio_review.dual_asr_diff import (
+            DUAL_ASR_SUSPECT_TYPE,
+            annotate_translated_with_dual_asr,
+            is_phonetic_mismatch,
+        )
+        from modules.official.stage_audio_review.mimo_candidates import build_manifest_suspect_report
+        from modules.official.provider_audio_llm.mimo_requests import _prompt_nearby_entries
+
+        # Pure kanji/kana or InterFM equivalence must NOT flag
+        flagged_eq, _ = is_phonetic_mismatch("InterFM、分かるかな。", "インターFMわかるかな", "インターFMわかるかな")
+        self.assertFalse(flagged_eq)
+
+        # Boundary shift covered in padded window must NOT flag
+        flagged_shift, _ = is_phonetic_mismatch("本当に大丈夫だよ", "本当に", "本当に大丈夫だよありがとう")
+        self.assertFalse(flagged_shift)
+
+        # Real misrecognition ("お座りなのかな" vs "お座りの方が", "猫だよ" vs "デコだよ") MUST flag
+        flagged_real, info = is_phonetic_mismatch("お座りなのかな", "お座りの方が", "お座りの方が")
+        self.assertTrue(flagged_real, info)
+
+        translated = {
+            "1": {
+                "start_time": 1000,
+                "end_time": 3000,
+                "original_subtitle": "お座りなのかな。",
+                "translated_subtitle": "是坐着吗。",
+            },
+            "2": {
+                "start_time": 3500,
+                "end_time": 5500,
+                "original_subtitle": "分かるよね。",
+                "translated_subtitle": "能明白吧。",
+            },
+        }
+        secondary_payload = {
+            "schema": "dual-asr-secondary-v1",
+            "words": [
+                {"start_ms": 1100, "end_ms": 1800, "text": "お座りの方が", "punctuation": "。"},
+                {"start_ms": 3600, "end_ms": 4800, "text": "わかるよね", "punctuation": "。"},
+            ],
+        }
+        stats = annotate_translated_with_dual_asr(translated, secondary_payload)
+        self.assertEqual(stats["mismatch_ids"], ["1"])
+        self.assertIn(DUAL_ASR_SUSPECT_TYPE, translated["1"]["suspect_types"])
+        self.assertEqual(translated["1"]["asr_alt_text"], "お座りの方が。")
+        self.assertNotIn(DUAL_ASR_SUSPECT_TYPE, translated["2"].get("suspect_types", []))
+
+        # Ensure funnel purification NEVER drops asr_dual_mismatch
+        report = build_manifest_suspect_report(
+            translated,
+            confidence_threshold=0.75,
+            filter_rule_only_entities=True,
+        )
+        self.assertEqual(report[0]["suspect_ids"], ["1"])
+
+        # Ensure asr_alt_text is forwarded to Stage-2 audio prompt for target IDs
+        compact = _prompt_nearby_entries(translated, {"1": translated["1"]})
+        self.assertEqual(compact["1"]["asr_alt_text"], "お座りの方が。")
+        self.assertNotIn("asr_alt_text", compact["2"])
 
 
 if __name__ == "__main__":

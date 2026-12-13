@@ -260,14 +260,18 @@ def load_aligned_segment_cues(work_paths: WorkPaths) -> list[SubtitleCue]:
 def parse_srt_cues(path: Path) -> list[SubtitleCue]:
     if not path.exists():
         return []
+    from modules.official.common.asr_data import detect_srt_original_line_index
+
     blocks = path.read_text(encoding="utf-8-sig").strip().split("\n\n")
+    parsed_lines = [[line.rstrip("\r") for line in block.splitlines()] for block in blocks if block.strip()]
+    orig_idx = detect_srt_original_line_index(parsed_lines)
     cues: list[SubtitleCue] = []
-    for block in blocks:
-        lines = [line.rstrip("\r") for line in block.splitlines()]
+    for lines in parsed_lines:
         if len(lines) < 3 or " --> " not in lines[1]:
             continue
         start, end = lines[1].split(" --> ", 1)
-        cues.append(SubtitleCue(text=lines[2], start_ms=_srt_ms(start), end_ms=_srt_ms(end), key=lines[0].strip()))
+        line_pos = orig_idx if len(lines) >= 4 else 2
+        cues.append(SubtitleCue(text=lines[line_pos], start_ms=_srt_ms(start), end_ms=_srt_ms(end), key=lines[0].strip()))
     return cues
 
 

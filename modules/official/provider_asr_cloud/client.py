@@ -1,10 +1,14 @@
-"""Gateway protocols. Transport is injectable; no network is used on import."""
+"""Gateway protocols and ElevenLabs SDK wrapper. No network is used on import."""
 import base64
+import io
 import json
+import os
 import time
 import uuid
+from pathlib import Path
 from urllib.parse import quote, urlsplit
 
+_ROOT = Path(__file__).resolve().parents[3]
 BASE = 'https://maas.qianwenaiapi.com'
 OSS_HOST = 'dashscope-file-mgr.oss-cn-beijing.aliyuncs.com'
 # Only the confirmed OSS result host is permitted, by exact match.
@@ -211,5 +215,126 @@ def filetrans(transport, key, audio, cfg, sleep=time.sleep, stats=None):
         text = ''.join(t.get('text', '') for t in transcripts)
         words = [w for t in transcripts for s in t.get('sentences', []) for w in s.get('words', [])]
         return {'text': text, 'words': words}
+    except Exception:
+        raise CloudError('invalid_response') from None
+
+
+def resolve_elevenlabs_api_key(explicit_key=None, *, env_path=None):
+    """Resolve ELEVENLABS_API_KEY from argument, process env, or project .env silently."""
+    if isinstance(explicit_key, str) and explicit_key.strip():
+        return explicit_key.strip()
+    env_val = str(os.environ.get('ELEVENLABS_API_KEY', '') or '').strip()
+    if env_val:
+        return env_val
+    path = Path(env_path) if env_path is not None else (_ROOT / '.env')
+    try:
+        if not path.is_file():
+            return ''
+        for raw_line in path.read_text(encoding='utf-8').splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith('#') or '=' not in line:
+                continue
+            name, _, value = line.partition('=')
+            if name.strip() == 'ELEVENLABS_API_KEY':
+                val = value.strip()
+                if len(val) >= 2 and val[0] == val[-1] and val[0] in ("'", '"'):
+                    val = val[1:-1]
+                return val.strip()
+    except OSError:
+        return ''
+    return ''
+
+
+def _elevenlabs_attr(obj, name, default=None):
+    if isinstance(obj, dict):
+        return obj.get(name, default)
+    return getattr(obj, name, default)
+
+
+def _normalize_elevenlabs_words(raw_words):
+    words = []
+    if not isinstance(raw_words, list):
+        return words
+    for item in raw_words:
+        wtype = str(_elevenlabs_attr(item, 'type', 'word') or 'word')
+        if wtype == 'audio_event':
+            continue
+        text = _elevenlabs_attr(item, 'text', '')
+        if not isinstance(text, str) or not text:
+            continue
+        if wtype == 'spacing' and not text.strip():
+            continue
+        start = _elevenlabs_attr(item, 'start', None)
+        end = _elevenlabs_attr(item, 'end', None)
+        if start is None or end is None:
+            continue
+        try:
+            start_s = float(start)
+            end_s = max(start_s, float(end))
+        except (TypeError, ValueError):
+            raise CloudError('invalid_response') from None
+        words.append(
+            {
+                'begin_time': round(start_s * 1000.0, 3),
+                'end_time': round(end_s * 1000.0, 3),
+                'text': text,
+                'punctuation': '',
+            }
+        )
+    return words
+
+
+def elevenlabs_stt(api_key, audio, cfg, *, client_factory=None, stats=None):
+    """Invoke ElevenLabs speech-to-text batch conversion via the official Python SDK."""
+    if stats is not None:
+        stats['http_requests'] = stats.get('http_requests', 0) + 1
+    try:
+        if client_factory is not None:
+            client = client_factory(api_key)
+        else:
+            from elevenlabs import ElevenLabs
+
+            client = ElevenLabs(api_key=api_key, timeout=float(cfg['timeout']))
+    except CloudError:
+        raise
+    except Exception:
+        raise CloudError('transport_error') from None
+
+    params = cfg.get('parameters') or {}
+    kwargs = {
+        'file': ('audio.wav', io.BytesIO(audio), 'audio/wav'),
+        'model_id': cfg['model'],
+        'language_code': params.get('language_code', 'jpn'),
+        'timestamps_granularity': params.get('timestamps_granularity', 'word'),
+        'tag_audio_events': bool(params.get('tag_audio_events', False)),
+        'diarize': bool(params.get('diarize', False)),
+    }
+    keyterms = cfg.get('keyterms') or []
+    if keyterms:
+        kwargs['keyterms'] = list(keyterms)
+
+    try:
+        response = client.speech_to_text.convert(**kwargs)
+    except CloudError:
+        raise
+    except Exception as exc:
+        status = getattr(exc, 'status_code', None)
+        if status == 429 or '429' in str(exc):
+            raise CloudError('http_429') from None
+        if isinstance(status, int) and status >= 400:
+            raise CloudError('http_error') from None
+        raise CloudError('transport_error') from None
+
+    try:
+        text = _elevenlabs_attr(response, 'text', '')
+        raw_words = _elevenlabs_attr(response, 'words', None)
+        if not isinstance(text, str):
+            raise ValueError()
+        words = _normalize_elevenlabs_words(raw_words if raw_words is not None else [])
+        if not text.strip() and not words:
+            return {'text': '', 'words': [], 'imputed': 'service_no_words_failure'}
+        return {'text': text, 'words': words}
+    except CloudError:
+        raise
     except Exception:
         raise CloudError('invalid_response') from None

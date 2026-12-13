@@ -102,6 +102,18 @@ def segment_for_subtitle_id(
     raise RuntimeError(f"No audio segment covers subtitle id {subtitle_id}")
 
 
+def _audio_group_key(segment: dict[str, Any]) -> str:
+    raw_source = str(segment.get("source_audio_path", "") or "").strip()
+    if raw_source:
+        src_path = Path(raw_source)
+        if src_path.exists():
+            try:
+                return "src:" + str(src_path.resolve())
+            except OSError:
+                return "src:" + raw_source
+    return "seg:" + str(segment.get("segment_id", ""))
+
+
 def build_nearby_audio_batches(
     *,
     subtitle_ids: list[str],
@@ -110,6 +122,7 @@ def build_nearby_audio_batches(
     context_subtitles: int,
     batch_size: int,
     max_gap_s: float,
+    max_span_s: float = 32.0,
 ) -> list[list[str]]:
     candidates: list[tuple[str, str, int, int]] = []
     for subtitle_id in subtitle_ids:
@@ -123,27 +136,32 @@ def build_nearby_audio_batches(
         entries = nearby_entries_for_subtitle_id(subtitle_id, translated, context_subtitles)
         start_ms = min(int(entry.get("start_time", 0)) for entry in entries.values())
         end_ms = max(int(entry.get("end_time", 0)) for entry in entries.values())
-        candidates.append((subtitle_id, str(segment.get("segment_id", "")), start_ms, end_ms))
+        candidates.append((subtitle_id, _audio_group_key(segment), start_ms, end_ms))
 
     candidates.sort(key=lambda row: (row[1], row[2], int(row[0])))
     batches: list[list[str]] = []
     current: list[str] = []
-    current_segment_id = ""
+    current_group = ""
+    current_start_ms = 0
     current_end_ms = 0
     max_gap_ms = int(round(max_gap_s * 1000))
+    max_span_ms = int(round(max_span_s * 1000)) if max_span_s > 0 else 0
 
-    for subtitle_id, segment_id, start_ms, end_ms in candidates:
+    for subtitle_id, group_key, start_ms, end_ms in candidates:
+        span_ok = max_span_ms <= 0 or (max(current_end_ms, end_ms) - current_start_ms) <= max_span_ms
         can_join = (
             current
-            and segment_id == current_segment_id
+            and group_key == current_group
             and len(current) < batch_size
             and start_ms - current_end_ms <= max_gap_ms
+            and span_ok
         )
         if not can_join:
             if current:
                 batches.append(current)
             current = [subtitle_id]
-            current_segment_id = segment_id
+            current_group = group_key
+            current_start_ms = start_ms
             current_end_ms = end_ms
             continue
         current.append(subtitle_id)

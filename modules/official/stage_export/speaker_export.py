@@ -5,6 +5,7 @@ import difflib
 import hashlib
 import json
 import logging
+import re
 import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -12,6 +13,7 @@ from typing import Any, Callable, Sequence
 
 import numpy as np
 
+from modules.official.common.asr_data import VALID_LANGUAGE_MODES, format_bilingual_subtitle
 from modules.official.common.speaker_assign import (
     DEFAULT_OTHERS_THRESHOLD,
     OTHERS_SPEAKER,
@@ -29,6 +31,7 @@ DEFAULT_REPEAT_MARGIN: float | None = 0.08
 UNKNOWN = ""
 
 SPEAKER_UNSURE = "说话人待确认"
+SPEAKER_UNISON_NAME = "齐声"
 UNSURE_MARGIN = 0.05
 DEFAULT_STYLE_NAME = "Default"
 STYLE_FORMAT = (
@@ -50,6 +53,8 @@ class Enrollment:
     hop: float = 0.2
     digest: str = ""
     ass: dict[str, Any] = field(default_factory=dict)
+    prototypes: dict[str, np.ndarray] | None = None
+    prototype_agg: str = "max"
 
 
 @dataclass
@@ -93,6 +98,9 @@ def speaker_scores_path(manifests_dir: Path) -> Path:
 
 def _voiceprint_digest(data: dict[str, Any]) -> str:
     keyed = {k: data.get(k) for k in ("members", "model", "weights", "win", "hop")}
+    if "prototypes" in data:
+        keyed["prototypes"] = data.get("prototypes")
+        keyed["prototype_agg"] = data.get("prototype_agg", "max")
     return hashlib.sha256(json.dumps(keyed, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()[:16]
 
 
@@ -102,7 +110,21 @@ def load_enrollment(path: Path | str) -> Enrollment:
     centroids = np.asarray([data["members"][name] for name in members], dtype=np.float32)
     if centroids.ndim != 2 or not len(members):
         raise ValueError(f"Speaker enrollment {path} has no member centroids")
-    centroids /= np.linalg.norm(centroids, axis=1, keepdims=True)
+    centroids /= np.maximum(np.linalg.norm(centroids, axis=1, keepdims=True), 1e-12)
+    raw_protos = data.get("prototypes")
+    prototypes: dict[str, np.ndarray] | None = None
+    if isinstance(raw_protos, dict) and raw_protos:
+        dim = centroids.shape[1]
+        prototypes = {}
+        for idx, name in enumerate(members):
+            mat = np.asarray(raw_protos[name] if name in raw_protos else [centroids[idx]], dtype=np.float32)
+            if mat.ndim == 1:
+                mat = mat[None, :]
+            if mat.ndim != 2 or mat.shape[1] != dim or not len(mat):
+                raise ValueError(f"Speaker enrollment {path} has invalid prototypes for {name}")
+            mat = mat / np.maximum(np.linalg.norm(mat, axis=1, keepdims=True), 1e-12)
+            prototypes[name] = mat
+    prototype_agg = str(data.get("prototype_agg") or "max").strip().lower()
     return Enrollment(
         members=members,
         centroids=centroids,
@@ -111,6 +133,8 @@ def load_enrollment(path: Path | str) -> Enrollment:
         hop=float(data.get("hop", 0.2)),
         digest=_voiceprint_digest(data),
         ass=data.get("ass") if isinstance(data.get("ass"), dict) else {},
+        prototypes=prototypes,
+        prototype_agg=prototype_agg,
     )
 
 
@@ -282,6 +306,9 @@ class SpeakerAssigner:
     token_scores: np.ndarray
     min_margin: float = DEFAULT_MIN_MARGIN
     repeat_margin: float | None = DEFAULT_REPEAT_MARGIN
+    track: SpeakerTrack | None = None
+    active_indices: tuple[int, ...] = ()
+    others_threshold: float | None = None
 
     @classmethod
     def from_track(
@@ -308,13 +335,25 @@ class SpeakerAssigner:
         for i, (start, end) in enumerate(times):
             raw_scores[i] = track.span_scores(start / 1000, end / 1000, pad)
         scores = raw_scores[:, indices] if indices else np.zeros((len(texts), 0), np.float32)
+        applied_others_threshold: float | None = None
         if enable_others and OTHERS_SPEAKER not in effective_members:
             others_col = np.full((len(texts), 1), np.float32(threshold), dtype=np.float32)
             scores = np.hstack([scores, others_col]) if scores.size or len(effective_members) else others_col
             effective_members = [*effective_members, OTHERS_SPEAKER]
+            applied_others_threshold = float(threshold)
         if repeat_margin is None:
             repeat_margin = DEFAULT_REPEAT_MARGIN
-        return cls(effective_members, texts, times, scores, min_margin, repeat_margin)
+        return cls(
+            effective_members,
+            texts,
+            times,
+            scores,
+            min_margin,
+            repeat_margin,
+            track=track,
+            active_indices=tuple(indices),
+            others_threshold=applied_others_threshold,
+        )
 
     def _tokens_by_cue(self, cue_texts: Sequence[str]) -> tuple[dict[int, list[int]], list[tuple[int, int] | None]]:
         where = map_tokens_to_cues(self.token_texts, cue_texts)
@@ -324,9 +363,51 @@ class SpeakerAssigner:
                 by_cue.setdefault(hit[0], []).append(i)
         return by_cue, where
 
+    def _adjust_short_cue(
+        self,
+        cue_index: int,
+        tids: list[int],
+        base_labels: list[CueSpeaker],
+    ) -> CueSpeaker:
+        base = base_labels[cue_index]
+        if (
+            self.track is None
+            or len(self.members) < 2
+            or not self.active_indices
+            or not tids
+            or not base.speaker
+            or base.speaker == OTHERS_SPEAKER
+        ):
+            return base
+        start_ms = min(self.token_times[i][0] for i in tids)
+        end_ms = max(self.token_times[i][1] for i in tids)
+        dur = (end_ms - start_ms) / 1000.0
+        if dur <= 0.0 or dur >= 0.85 or base.margin >= 0.05:
+            return base
+        prev_spk = base_labels[cue_index - 1].speaker if cue_index > 0 else ""
+        next_spk = base_labels[cue_index + 1].speaker if cue_index + 1 < len(base_labels) else ""
+        if prev_spk == base.speaker and next_spk == base.speaker:
+            return base
+        s, e = start_ms / 1000.0, end_ms / 1000.0
+        idx_list = list(self.active_indices)
+        sc = self.track.span_scores(s, e, pad=0.0)[idx_list].astype(np.float32)
+        bg_l = self.track.span_scores(max(0.0, s - 1.5), max(0.0, s - 0.15), pad=0.0)[idx_list]
+        bg_r = self.track.span_scores(e + 0.15, e + 1.5, pad=0.0)[idx_list]
+        adj = sc - np.float32(0.25) * np.float32(0.5) * (bg_l + bg_r)
+        if self.others_threshold is not None and OTHERS_SPEAKER in self.members:
+            non_others = [i for i, m in enumerate(self.members) if m != OTHERS_SPEAKER]
+            best = non_others[int(adj.argmax())] if non_others else int(adj.argmax())
+        else:
+            best = int(adj.argmax())
+        return CueSpeaker(self.members[best], base.margin)
+
     def label_cues(self, cues: Sequence[Any]) -> list[CueSpeaker]:
         by_cue, _ = self._tokens_by_cue([str(c.text) for c in cues])
-        return [cue_speaker(self.token_scores[by_cue.get(j, [])], self.members) for j in range(len(cues))]
+        base_labels = [cue_speaker(self.token_scores[by_cue.get(j, [])], self.members) for j in range(len(cues))]
+        return [
+            self._adjust_short_cue(j, by_cue.get(j, []), base_labels)
+            for j in range(len(cues))
+        ]
 
     def split_cues(
         self,
@@ -351,13 +432,17 @@ class SpeakerAssigner:
                 for k in repeat_cuts(texts, self.token_scores[idx], self.repeat_margin):
                     if all(len(_key(texts[min(k, s):max(k, s)])) >= 3 for s in runs):
                         starts.add(k)
+            legal_offsets = _legal_speaker_cut_offsets(text)
             bounds: list[tuple[int, int, int]] = []
             last = 0
             for a2 in sorted(starts):
-                pos = where[idx[a2]][1]  # type: ignore[index]
+                chosen_idx = _resolve_legal_cut_token_index(a2, idx, where, text, last, legal_offsets)
+                if chosen_idx is None:
+                    continue
+                pos = where[idx[chosen_idx]][1]  # type: ignore[index]
                 if pos <= last or not text[last:pos].strip() or not text[pos:].strip():
                     continue
-                bounds.append((pos, self.token_times[idx[a2 - 1]][1], self.token_times[idx[a2]][0]))
+                bounds.append((pos, self.token_times[idx[chosen_idx - 1]][1], self.token_times[idx[chosen_idx]][0]))
                 last = pos
             if not bounds:
                 out.append(cue)
@@ -370,6 +455,63 @@ class SpeakerAssigner:
                 cuts += 1
             out.append(new_cue(text[start_char:].strip(), start_ms, max(int(cue.end_time), start_ms + 1)))
         return out, cuts
+
+
+_SPEAKER_CUT_OPENERS = frozenset("「『（(【《〈“‘[")
+_SPEAKER_CUT_PUNCT = frozenset("。！？!?、，,")
+
+
+def _legal_speaker_cut_offsets(text: str) -> set[int] | None:
+    if not text:
+        return None
+    try:
+        from modules.official.stage_split.splitter_bunsetsu import speaker_cut_offsets
+
+        offsets = speaker_cut_offsets(text)
+    except Exception:
+        return None
+    if offsets is None:
+        return None
+    legal = set(offsets)
+    for idx in range(1, len(text)):
+        if text[idx - 1] in _SPEAKER_CUT_PUNCT and text[idx] not in _SPEAKER_CUT_PUNCT:
+            legal.add(idx)
+        if text[idx - 1] in _SPEAKER_CUT_OPENERS:
+            legal.discard(idx)
+    return legal
+
+
+def _resolve_legal_cut_token_index(
+    candidate: int,
+    idx: list[int],
+    where: list[tuple[int, int] | None],
+    text: str,
+    last_pos: int,
+    legal_offsets: set[int] | None,
+) -> int | None:
+    def _ok(tok_idx: int) -> bool:
+        if not (1 <= tok_idx < len(idx)):
+            return False
+        hit = where[idx[tok_idx]]
+        if hit is None:
+            return False
+        pos = hit[1]
+        if pos <= last_pos or not text[last_pos:pos].strip() or not text[pos:].strip():
+            return False
+        if legal_offsets is None:
+            return True
+        return pos in legal_offsets
+
+    if _ok(candidate):
+        return candidate
+    if legal_offsets is None:
+        return None
+    for dist in (1, 2):
+        for step in (-dist, dist):
+            alt = candidate + step
+            if _ok(alt):
+                return alt
+    return None
 
 
 def _style_name(style_line: str) -> str:
@@ -403,6 +545,101 @@ def _ass_text(text: str) -> str:
     return joined.replace("{", "｛").replace("}", "｝")
 
 
+_UNISON_PUNCT_RE = re.compile(r"[\s\u3000。、，,！？!?.・…「」『』（）()【】《》〈〉\-—~〜～]+")
+_UNISON_CHEER_RE = re.compile(r"^(?:フレー|フレ)+$|^(?:フレー|フレ)+.{1,16}(?:さん|ちゃん|くん)$")
+_UNISON_JINGLE_EXACT = frozenset(
+    {
+        "interfm",
+        "トゲナシトゲアリのトゲラジ",
+        "川崎から世界へ",
+        "声ログ",
+    }
+)
+_UNISON_OPENING_EXACT = frozenset(
+    {
+        "皆さんこんばんは",
+        "みなさんこんばんは",
+        "トゲナシトゲアリの",
+        "よろしくお願いします",
+        "よろしく",
+    }
+)
+
+
+def _normalize_unison_text(text: str) -> str:
+    return _UNISON_PUNCT_RE.sub("", unicodedata.normalize("NFKC", str(text or "")))
+
+
+_UNISON_STATION_JINGLES = frozenset(
+    {
+        "interfm",
+        "トゲナシトゲアリのトゲラジ",
+        "川崎から世界へ",
+    }
+)
+
+
+def is_fixed_unison_cue(segments: Sequence[Any], index: int) -> bool:
+    """Return True when a cue matches a fixed program unison jingle, sign-off, or cheer."""
+    if not (0 <= index < len(segments)):
+        return False
+    seg = segments[index]
+    norm = _normalize_unison_text(getattr(seg, "text", ""))
+    if not norm:
+        return False
+    folded = norm.casefold()
+    start_ms = int(getattr(seg, "start_time", 0) or 0)
+    if norm == "声ログ":
+        return True
+    if len(norm) <= 18 and folded in _UNISON_STATION_JINGLES:
+        if start_ms <= 45000:
+            return True
+        head = index
+        while head > 0:
+            prev = segments[head - 1]
+            prev_folded = _normalize_unison_text(getattr(prev, "text", "")).casefold()
+            gap = int(getattr(segments[head], "start_time", 0) or 0) - int(getattr(prev, "end_time", 0) or 0)
+            if prev_folded in _UNISON_STATION_JINGLES and gap <= 3000:
+                head -= 1
+            else:
+                break
+        if head == 0:
+            return True
+        head_gap = int(getattr(segments[head], "start_time", 0) or 0) - int(getattr(segments[head - 1], "end_time", 0) or 0)
+        if head_gap >= 1500:
+            return True
+        tail = index
+        while tail + 1 < len(segments):
+            nxt = segments[tail + 1]
+            nxt_folded = _normalize_unison_text(getattr(nxt, "text", "")).casefold()
+            gap = int(getattr(nxt, "start_time", 0) or 0) - int(getattr(segments[tail], "end_time", 0) or 0)
+            if nxt_folded == "声ログ" and gap <= 3500:
+                return True
+            if nxt_folded in _UNISON_STATION_JINGLES and gap <= 3000:
+                tail += 1
+            else:
+                break
+        return False
+    if start_ms <= 45000 and norm in _UNISON_OPENING_EXACT:
+        return True
+    if len(norm) <= 14 and norm.startswith("せーの") and ("おつトゲ" in norm or "おつとげ" in norm):
+        return True
+    if len(norm) <= 10 and (norm.startswith("おつトゲ") or norm.startswith("おつとげ")):
+        if index > 0:
+            prev = segments[index - 1]
+            prev_norm = _normalize_unison_text(getattr(prev, "text", ""))
+            prev_gap = start_ms - int(getattr(prev, "end_time", 0) or 0)
+            if prev_norm == "せーの" and prev_gap <= 2500:
+                return True
+        if folded in {"おつトゲ", "おつトゲー", "おつトゲさま", "おつとげ", "おつとげー", "おつとげさま"}:
+            return True
+    if len(norm) <= 24 and _UNISON_CHEER_RE.match(norm):
+        return True
+    if len(norm) <= 28 and "頑張る" in norm and (norm.endswith("大好きだ") or norm.endswith("大好きだー")):
+        return True
+    return False
+
+
 def build_speaker_ass(
     segments: Sequence[Any],
     labels: Sequence[Any],
@@ -411,17 +648,29 @@ def build_speaker_ass(
     ass_config: dict[str, Any] | None = None,
     unsure_margin: float = UNSURE_MARGIN,
     title: str = "",
+    language_mode: str = "bilingual",
 ) -> str:
+    if language_mode not in VALID_LANGUAGE_MODES:
+        raise ValueError(f"Unsupported subtitle language_mode: {language_mode!r}")
     config = ass_config or {}
     configured_styles = dict(config.get("styles") or {})
     styles = member_styles(members, configured_styles)
     others_style_line = configured_styles.get(OTHERS_SPEAKER) or ("Style: " + OTHERS_STYLE)
+    unison_style_line = configured_styles.get("unison")
     info = {"WrapStyle": "0", "PlayResX": "640", "PlayResY": "480", "ScaledBorderAndShadow": "yes"}
     info.update({str(k): str(v) for k, v in (config.get("script_info") or {}).items()})
-    events, used_default, used_others = [], False, False
-    for segment, label in zip(segments, labels, strict=True):
+    events, used_default, used_others, used_unison = [], False, False, False
+    for index, (segment, label) in enumerate(zip(segments, labels, strict=True)):
         speaker = getattr(label, "speaker", "") or ""
-        if speaker in styles:
+        if len(members) >= 2 and is_fixed_unison_cue(segments, index):
+            if unison_style_line:
+                style = _style_name(unison_style_line)
+                used_unison = True
+            else:
+                style = DEFAULT_STYLE_NAME
+                used_default = True
+            name = SPEAKER_UNISON_NAME
+        elif speaker in styles:
             style = _style_name(styles[speaker])
             name = "" if float(getattr(label, "margin", 0.0)) >= unsure_margin else SPEAKER_UNSURE
         elif speaker == OTHERS_SPEAKER:
@@ -430,11 +679,11 @@ def build_speaker_ass(
             used_others = True
         else:
             style, name, used_default = DEFAULT_STYLE_NAME, SPEAKER_UNSURE, True
-        parts = (
-            clean_subtitle_text(str(segment.text or "")),
-            clean_subtitle_text(str(getattr(segment, "translated_text", "") or "")),
+        text = format_bilingual_subtitle(
+            str(segment.text or ""),
+            str(getattr(segment, "translated_text", "") or ""),
+            language_mode=language_mode,
         )
-        text = "\n".join(part for part in parts if part.strip())
         events.append(
             f"Dialogue: 0,{_ass_time(int(segment.start_time))},{_ass_time(int(segment.end_time))},{style},{name},"
             f"0,0,0,,{_ass_text(text)}"
@@ -442,6 +691,8 @@ def build_speaker_ass(
     style_lines = [styles[m] for m in members]
     if used_others and OTHERS_SPEAKER not in styles:
         style_lines.append(others_style_line)
+    if used_unison and unison_style_line:
+        style_lines.append(unison_style_line)
     if used_default:
         style_lines.append("Style: " + FALLBACK_STYLE.format(name=DEFAULT_STYLE_NAME))
     head = ["[Script Info]", f"Title: {title or 'KoeAxis'}", "ScriptType: v4.00+"]

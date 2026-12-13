@@ -9,6 +9,7 @@ VERSION = "0.1.0-real-chain-runner"
 
 SECRET_ENV_NAMES = (
     "QIANWEN_API_KEY",
+    "ELEVENLABS_API_KEY",
     "GEMINI_API_KEY",
     *(f"GEMINI_API_KEY_{i}" for i in range(1, 10)),
 )

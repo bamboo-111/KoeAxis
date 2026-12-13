@@ -671,7 +671,10 @@ def _run_attempt(
         if _try_resume("stage.transcribe"):
             raw = work / "transcript_segments.raw.json"
             reports.append({"stage": "stage.transcribe", "report": {"status": "completed", "resumed": True, "artifact": str(raw)}})
-            mark("stage.transcribe", [raw])
+            transcribe_artifacts = [raw]
+            if (work / "asr_secondary_words.json").is_file():
+                transcribe_artifacts.append(work / "asr_secondary_words.json")
+            mark("stage.transcribe", transcribe_artifacts)
         else:
             transcribe = call("stage.transcribe", "run_bound", {"config": media_config})
             completed(transcribe, "transcribe")
@@ -693,7 +696,10 @@ def _run_attempt(
                     "NoSpeechDetected",
                     "no_speech_detected: 未检测到可识别语音（VAD 与云端 ASR 均无词输出）",
                 )
-            mark("stage.transcribe", [raw])
+            transcribe_artifacts = [raw]
+            if (work / "asr_secondary_words.json").is_file():
+                transcribe_artifacts.append(work / "asr_secondary_words.json")
+            mark("stage.transcribe", transcribe_artifacts)
 
         if _try_resume("stage.correct"):
             transcript = output / "correct/transcript_segments.json"

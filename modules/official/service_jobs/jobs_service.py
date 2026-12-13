@@ -646,6 +646,21 @@ class App:
                 self.save(job)
             return res
 
+    def export_result(self, job, file_key, *, lang="bilingual"):
+        if file_key not in RESULT_FILES:
+            raise FileNotFoundError("result_not_found")
+        norm_lang = str(lang or "bilingual").strip().lower()
+        try:
+            data, suffix = re_mod.render_export_bytes(self.root / job["run_dir"], file_key, lang=norm_lang)
+        except ValueError as exc:
+            raise jc.OptionError(str(exc)) from None
+        filename = (
+            f"subtitles-{job['id']}{suffix}"
+            if norm_lang == "bilingual"
+            else f"subtitles-{job['id']}-{norm_lang}{suffix}"
+        )
+        return data, filename
+
     def build_enrollment(self, body, *, runner=None):
         if not isinstance(body, dict):
             raise jc.OptionError("bad_request")

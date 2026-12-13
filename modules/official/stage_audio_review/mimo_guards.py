@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from collections import Counter
 from collections.abc import Mapping, Sequence, Set as AbstractSet
+from difflib import SequenceMatcher
 from functools import lru_cache
 from typing import Any, Callable
 
@@ -209,6 +211,17 @@ def ass_fragment_replacement_guard(
     return {"accepted": True, "reason": "fragment-overlap-ok", "overlap": overlap}
 
 
+def _common_affix_lens(left: str, right: str) -> tuple[int, int]:
+    limit = min(len(left), len(right))
+    prefix = 0
+    while prefix < limit and left[prefix] == right[prefix]:
+        prefix += 1
+    suffix = 0
+    while suffix < limit - prefix and left[len(left) - 1 - suffix] == right[len(right) - 1 - suffix]:
+        suffix += 1
+    return prefix, suffix
+
+
 def original_content_deletion_guard(
     *,
     current_original: str,
@@ -217,6 +230,7 @@ def original_content_deletion_guard(
     min_current_units: int = 4,
     min_dropped_units: int = 3,
     glossary_terms: AbstractSet[str] | None = None,
+    confidence: float | None = None,
 ) -> dict[str, Any]:
     if not suggested_original or suggested_original == current_original:
         return {"accepted": True, "reason": "no-original-change"}
@@ -236,13 +250,15 @@ def original_content_deletion_guard(
         return {"accepted": True, "reason": "short-original"}
     if current_signal in suggested_signal:
         return {"accepted": True, "reason": "content-preserved"}
-    overlap = longest_common_substring_len(current_signal, suggested_signal)
+    prefix, suffix = _common_affix_lens(current_signal, suggested_signal)
+    overlap = max(longest_common_substring_len(current_signal, suggested_signal), prefix + suffix)
     dropped_units = len(current_signal) - overlap
     if dropped_units >= min_dropped_units:
         grounded, grounded_reason = is_grounded_no_ass_original_fix(
             current_original,
             suggested_original,
             glossary_terms,
+            confidence=confidence,
         )
         if grounded:
             return {"accepted": True, "reason": grounded_reason, "overlap": overlap}
@@ -254,6 +270,23 @@ def original_content_deletion_guard(
             "overlap": overlap,
         }
     return {"accepted": True, "reason": "minor-original-edit", "overlap": overlap}
+
+
+def _is_inplace_phonetic_edit(current: str, suggested: str) -> bool:
+    if not current or not suggested or len(suggested) > len(current) + 1:
+        return False
+    prefix, suffix = _common_affix_lens(current, suggested)
+    rem = current[prefix : len(current) - suffix]
+    ins = suggested[prefix : len(suggested) - suffix]
+    if len(rem) > 3 or len(ins) > 3:
+        return False
+    if not rem and not (len(ins) == 1 and prefix > 0 and suffix > 0):
+        return False
+    cur_k = kana_reading_signal(current)
+    sug_k = kana_reading_signal(suggested)
+    if not cur_k or not sug_k:
+        return False
+    return _levenshtein_distance(cur_k, sug_k) <= 2 and SequenceMatcher(None, cur_k, sug_k).ratio() >= 0.70
 
 
 def original_neighbor_duplication_guard(
@@ -268,12 +301,15 @@ def original_neighbor_duplication_guard(
     suggested = normalize_japanese(suggested_original)
     if not suggested or suggested == current:
         return {"accepted": True, "reason": "no-original-change"}
+    inplace_phonetic = _is_inplace_phonetic_edit(current, suggested)
     following = normalize_japanese(next_original)
     for size in range(min(len(suggested), len(following)), min_units - 1, -1):
         piece = suggested[-size:]
         if _continues_word(piece[-1], following[size:size + 1]):
             continue
         if following.startswith(piece) and not current.endswith(piece):
+            if inplace_phonetic:
+                break
             return {
                 "accepted": False,
                 "reason": "original-appends-next-subtitle-head",
@@ -286,6 +322,9 @@ def original_neighbor_duplication_guard(
         if _continues_word(piece[0], preceding[-size - 1:-size] if len(preceding) > size else ""):
             continue
         if preceding.endswith(piece) and not current.startswith(piece):
+            remainder = suggested[size:]
+            if inplace_phonetic or (len(suggested) <= len(current) + 1 and len(remainder) >= 4 and current.endswith(remainder)):
+                break
             return {
                 "accepted": False,
                 "reason": "original-prepends-previous-subtitle-tail",
@@ -364,6 +403,19 @@ def _extract_comparable_numbers(text: str) -> list[str]:
     return numbers
 
 
+_SINGLE_DIGIT_TO_KANJI = {
+    "1": "一",
+    "2": "二",
+    "3": "三",
+    "4": "四",
+    "5": "五",
+    "6": "六",
+    "7": "七",
+    "8": "八",
+    "9": "九",
+}
+
+
 def original_numeric_rewrite_guard(
     *,
     current_original: str,
@@ -378,6 +430,22 @@ def original_numeric_rewrite_guard(
     current_nums = _extract_comparable_numbers(current_original)
     suggested_nums = _extract_comparable_numbers(suggested_original)
     if (current_nums or suggested_nums) and current_nums != suggested_nums:
+        cur_counter = Counter(current_nums)
+        sug_counter = Counter(suggested_nums)
+        extra_suggested = sug_counter - cur_counter
+        dropped = cur_counter - sug_counter
+        if (
+            not extra_suggested
+            and dropped
+            and all(digit in _SINGLE_DIGIT_TO_KANJI for digit in dropped)
+            and all(
+                suggested_original.count(_SINGLE_DIGIT_TO_KANJI[digit])
+                - current_original.count(_SINGLE_DIGIT_TO_KANJI[digit])
+                >= count
+                for digit, count in dropped.items()
+            )
+        ):
+            return {"accepted": True, "reason": "numeric-digit-preserved-as-kanji"}
         return {
             "accepted": False,
             "reason": "original-numeric-value-changed-without-ass-reference",
@@ -451,6 +519,7 @@ def original_no_ass_substantial_rewrite_guard(
     suggested_original: str,
     ass_guard: dict[str, Any],
     glossary_terms: AbstractSet[str] | None = None,
+    confidence: float | None = None,
 ) -> dict[str, Any]:
     if not suggested_original or suggested_original == current_original:
         return {"accepted": True, "reason": "no-original-change"}
@@ -462,11 +531,13 @@ def original_no_ass_substantial_rewrite_guard(
         return {"accepted": True, "reason": "empty-signal"}
     if current_signal == suggested_signal:
         return {"accepted": True, "reason": "same-original-signal"}
-    overlap = longest_common_substring_len(current_signal, suggested_signal)
+    prefix, suffix = _common_affix_lens(current_signal, suggested_signal)
+    overlap = max(longest_common_substring_len(current_signal, suggested_signal), prefix + suffix)
     grounded, grounded_reason = is_grounded_no_ass_original_fix(
         current_original,
         suggested_original,
         glossary_terms,
+        confidence=confidence,
     )
     if grounded:
         return {"accepted": True, "reason": grounded_reason, "overlap": overlap}
@@ -519,6 +590,18 @@ def translation_kana_introduction_guard(
     ):
         return {"accepted": False, "reason": "translation-introduces-japanese-kana"}
     return {"accepted": True, "reason": "translation-script-ok"}
+
+
+def _alnum_jp_signal(text: str) -> str:
+    normalized = unicodedata.normalize("NFKC", str(text or ""))
+    return "".join(
+        char.lower() if (char.isascii() and char.isalnum()) else char
+        for char in normalized
+        if 0x3040 <= ord(char) <= 0x30FF
+        or 0x3400 <= ord(char) <= 0x9FFF
+        or 0xFF66 <= ord(char) <= 0xFF9D
+        or (char.isascii() and char.isalnum())
+    )
 
 
 def japanese_signal(text: str) -> str:
@@ -613,15 +696,23 @@ def kana_reading_signal(text: str) -> str:
 
 
 def extract_glossary_term_signals(glossary: Sequence[Mapping[str, Any]] | None) -> set[str]:
-    """Extract normalized Japanese term signals from glossary entries and member-name targets."""
+    """Extract normalized Japanese and ASCII-branded term signals from glossary entries and member names."""
     terms: set[str] = set()
     for entry in glossary or ():
         src = str(entry.get("source") or "").strip()
-        src_sig = japanese_signal(_PAREN_NOTE_RE.sub("", src))
+        cleaned_src = _PAREN_NOTE_RE.sub("", src)
+        src_sig = japanese_signal(cleaned_src)
         if 2 <= len(src_sig) <= 20 and "xxx" not in src_sig.casefold():
             terms.add(src_sig)
             if src_sig.endswith("さま") and len(src_sig) >= 5:
                 terms.add(src_sig[:-2])
+        alnum_sig = _alnum_jp_signal(cleaned_src)
+        if (
+            3 <= len(alnum_sig) <= 24
+            and "xxx" not in alnum_sig
+            and sum(c.isascii() and c.isalpha() for c in alnum_sig) >= 3
+        ):
+            terms.add(alnum_sig)
         group = str(entry.get("group") or "")
         if "名" in group:
             tgt = str(entry.get("target") or "").strip()
@@ -650,14 +741,214 @@ def _levenshtein_distance(left: str, right: str) -> int:
     return prev[-1]
 
 
+def _matches_glossary_diff(
+    cur_sig: str,
+    sug_sig: str,
+    terms: AbstractSet[str],
+    all_glossary_terms: AbstractSet[str],
+    *,
+    max_residual_units: int,
+) -> bool:
+    if not terms or not cur_sig or not sug_sig:
+        return False
+    prefix = 0
+    limit = min(len(cur_sig), len(sug_sig))
+    while prefix < limit and cur_sig[prefix] == sug_sig[prefix]:
+        prefix += 1
+    suffix = 0
+    while suffix < limit - prefix and cur_sig[len(cur_sig) - 1 - suffix] == sug_sig[len(sug_sig) - 1 - suffix]:
+        suffix += 1
+    removed = cur_sig[prefix : len(cur_sig) - suffix]
+    edit_end = len(sug_sig) - suffix
+    inserted = sug_sig[prefix:edit_end]
+    if not removed or not inserted:
+        return False
+    ratio = len(inserted) / len(removed)
+    if not (0.4 <= ratio <= 2.5) or removed in all_glossary_terms:
+        return False
+    for term in terms:
+        if len(term) < 2 or term in cur_sig:
+            continue
+        residual_budget = max(max_residual_units, min(4, len(term) // 2 + 1)) if len(term) >= 5 else max_residual_units
+        start = sug_sig.find(term)
+        while start != -1:
+            end = start + len(term)
+            if start < edit_end and end > prefix:
+                span = max(edit_end, end) - min(prefix, start)
+                if span - len(term) <= residual_budget and len(removed) <= len(term) + residual_budget + 1:
+                    return True
+            start = sug_sig.find(term, start + 1)
+    return False
+
+
+def _is_pure_cjk_kanji(text: str) -> bool:
+    return bool(text) and all(0x3400 <= ord(ch) <= 0x9FFF for ch in text)
+
+
+def _is_pure_katakana(text: str) -> bool:
+    return bool(text) and all(0x30A0 <= ord(ch) <= 0x30FF or 0xFF66 <= ord(ch) <= 0xFF9D for ch in text)
+
+
+def _is_pure_hiragana(text: str) -> bool:
+    return bool(text) and all(0x3040 <= ord(ch) <= 0x309F for ch in text)
+
+
+_CLAUSE_SPLIT_RE = re.compile(r"[、，,]+")
+
+
+_SENTENCE_END_PUNCT = frozenset("。！？!?")
+
+
+def _is_single_clause_high_conf_local_fix(
+    current_original: str,
+    suggested_original: str,
+    confidence: float | None,
+) -> bool:
+    if confidence is None or float(confidence) < 0.92:
+        return False
+    if post_proofread_content_regressed(current_original, suggested_original):
+        return False
+    cur = japanese_signal(current_original)
+    sug = japanese_signal(suggested_original)
+    if cur and sug and len(cur) > len(sug) and cur.endswith(sug):
+        lead = cur[: len(cur) - len(sug)]
+        if 4 <= len(lead) <= 10 and sug.startswith(lead) and len(sug) >= len(lead) + 4:
+            return True
+    raw_pre, raw_suf = _common_affix_lens(current_original, suggested_original)
+    raw_rem = current_original[raw_pre : len(current_original) - raw_suf]
+    raw_ins = suggested_original[raw_pre : len(suggested_original) - raw_suf]
+    if any(p in raw_rem for p in _SENTENCE_END_PUNCT) and not any(p in raw_ins for p in _SENTENCE_END_PUNCT):
+        return False
+    if any(c.isascii() and c.isalpha() for c in current_original + suggested_original):
+        cur_a = _alnum_jp_signal(current_original)
+        sug_a = _alnum_jp_signal(suggested_original)
+        if cur_a and sug_a and 0.70 <= len(sug_a) / len(cur_a) <= 1.40:
+            pre_a, suf_a = _common_affix_lens(cur_a, sug_a)
+            rem_a = cur_a[pre_a : len(cur_a) - suf_a]
+            ins_a = sug_a[pre_a : len(sug_a) - suf_a]
+            if (
+                rem_a
+                and ins_a
+                and len(rem_a) <= max(6, len(cur_a) // 2 + 1)
+                and 0.45 <= len(ins_a) / len(rem_a) <= 2.2
+                and any(c.isascii() and c.isalpha() for c in ins_a)
+                and (abs(len(rem_a) - len(ins_a)) <= 2 or SequenceMatcher(None, rem_a, ins_a).ratio() >= 0.50)
+            ):
+                return True
+    if not cur or not sug:
+        return False
+    if not (0.70 <= len(sug) / len(cur) <= 1.40):
+        return False
+    prefix, suffix = _common_affix_lens(cur, sug)
+    removed = cur[prefix : len(cur) - suffix]
+    inserted = sug[prefix : len(sug) - suffix]
+    if (
+        removed
+        and not inserted
+        and float(confidence) >= 0.95
+        and len(cur) >= 12
+        and prefix >= 4
+        and suffix >= 4
+        and 1 <= len(removed) <= 4
+        and any(ch in "っッ" for ch in removed)
+        and any(0x30A0 <= ord(ch) <= 0x30FF for ch in removed)
+        and any(0x3040 <= ord(ch) <= 0x309F for ch in removed)
+    ):
+        return True
+    if not removed or not inserted:
+        return False
+    rem_k = kana_reading_signal(removed)
+    ins_k = kana_reading_signal(inserted)
+    if any(0x3400 <= ord(ch) <= 0x9FFF for ch in rem_k + ins_k):
+        full_cur_k = kana_reading_signal(cur)
+        full_sug_k = kana_reading_signal(sug)
+        k_pre, k_suf = _common_affix_lens(full_cur_k, full_sug_k)
+        rem_k = full_cur_k[k_pre : len(full_cur_k) - k_suf] or rem_k
+        ins_k = full_sug_k[k_pre : len(full_sug_k) - k_suf] or ins_k
+    ratio_raw_ok = 0.45 <= len(inserted) / len(removed) <= 2.2
+    ratio_kana_ok = bool(rem_k and ins_k and 0.45 <= len(ins_k) / len(rem_k) <= 2.2)
+    if (
+        len(removed) > max(6, len(cur) // 2 + 1)
+        or len(inserted) > max(6, len(sug) // 2 + 1)
+        or not (ratio_raw_ok or ratio_kana_ok)
+    ):
+        return False
+    k_sim = SequenceMatcher(None, rem_k, ins_k).ratio() if (rem_k and ins_k) else 0.0
+    if _is_pure_katakana(removed) and len(removed) >= 3 and _is_pure_hiragana(inserted) and k_sim < 0.70:
+        return False
+    if _is_pure_cjk_kanji(removed) and _is_pure_cjk_kanji(inserted) and min(len(removed), len(inserted)) >= 2:
+        return k_sim >= 0.50
+    return k_sim >= 0.25 or abs(len(rem_k) - len(ins_k)) <= 2
+
+
+def _is_multi_span_local_phonetic_fix(
+    current_original: str,
+    suggested_original: str,
+    confidence: float | None,
+) -> bool:
+    if confidence is None or float(confidence) < 0.92:
+        return False
+    if post_proofread_content_regressed(current_original, suggested_original):
+        return False
+    cur = japanese_signal(current_original)
+    sug = japanese_signal(suggested_original)
+    if not cur or not sug or not (0.75 <= len(sug) / len(cur) <= 1.35):
+        return False
+    cur_end_punct = sum(ch in _SENTENCE_END_PUNCT for ch in current_original)
+    sug_end_punct = sum(ch in _SENTENCE_END_PUNCT for ch in suggested_original)
+    if sug_end_punct < cur_end_punct:
+        return False
+    opcodes = SequenceMatcher(None, cur, sug, autojunk=False).get_opcodes()
+    non_equal = [op for op in opcodes if op[0] != "equal"]
+    matched_chars = sum(i2 - i1 for tag, i1, i2, _, _ in opcodes if tag == "equal")
+    if len(non_equal) < 2 or matched_chars < 0.50 * len(cur):
+        return False
+    for tag, i1, i2, j1, j2 in non_equal:
+        del_len = i2 - i1
+        ins_len = j2 - j1
+        if del_len > 3 or ins_len > 3:
+            return False
+        if not (tag == "replace" or (tag == "insert" and ins_len <= 2) or (tag == "delete" and del_len <= 1)):
+            return False
+        r_seg = cur[i1:i2]
+        i_seg = sug[j1:j2]
+        if _is_pure_cjk_kanji(r_seg) and _is_pure_cjk_kanji(i_seg) and min(len(r_seg), len(i_seg)) >= 2:
+            if SequenceMatcher(None, kana_reading_signal(r_seg), kana_reading_signal(i_seg)).ratio() < 0.50:
+                return False
+        if _is_pure_katakana(r_seg) and len(r_seg) >= 3 and _is_pure_hiragana(i_seg):
+            if SequenceMatcher(None, kana_reading_signal(r_seg), kana_reading_signal(i_seg)).ratio() < 0.70:
+                return False
+    cur_k = kana_reading_signal(cur)
+    sug_k = kana_reading_signal(sug)
+    return bool(cur_k and sug_k and SequenceMatcher(None, cur_k, sug_k).ratio() >= 0.72)
+
+
+def _is_high_confidence_local_audio_fix(
+    current_original: str,
+    suggested_original: str,
+    confidence: float | None,
+) -> bool:
+    """Allow high-confidence (>=0.92) local audio replacements without deleting sentences or hallucinating kanji."""
+    if _is_single_clause_high_conf_local_fix(current_original, suggested_original, confidence):
+        return True
+    cur_clauses = [part.strip() for part in _CLAUSE_SPLIT_RE.split(current_original) if part.strip()]
+    sug_clauses = [part.strip() for part in _CLAUSE_SPLIT_RE.split(suggested_original) if part.strip()]
+    if len(cur_clauses) >= 2 and len(cur_clauses) == len(sug_clauses):
+        changed_pairs = [(c, s) for c, s in zip(cur_clauses, sug_clauses, strict=True) if c != s]
+        if changed_pairs and all(_is_single_clause_high_conf_local_fix(c, s, confidence) for c, s in changed_pairs):
+            return True
+    return _is_multi_span_local_phonetic_fix(current_original, suggested_original, confidence)
+
+
 def is_grounded_no_ass_original_fix(
     current_original: str,
     suggested_original: str,
     glossary_terms: AbstractSet[str] | None = None,
     *,
     max_residual_units: int = 2,
+    confidence: float | None = None,
 ) -> tuple[bool, str]:
-    """Allow no-ASS original edits when phonetically identical/adjacent, reduplicated, or glossary-anchored."""
+    """Allow no-ASS original edits when phonetically identical/adjacent, reduplicated, glossary-anchored, or high-conf local audio fixes."""
     cur = japanese_signal(current_original)
     sug = japanese_signal(suggested_original)
     if not cur or not sug:
@@ -695,35 +986,31 @@ def is_grounded_no_ass_original_fix(
                             return True, "single-kana-phonetic-fix"
                         break
         if (
-            1 <= len(removed) <= 2
+            1 <= len(removed) <= 3
             and len(inserted) == len(removed)
-            and len(cur) >= 3
-            and len(cur_kana) == len(sug_kana) >= 4
+            and len(cur) >= (6 if len(removed) == 3 else 3)
+            and len(cur_kana) == len(sug_kana) >= (6 if len(removed) == 3 else 4)
             and kana_dist <= 2
+            and not (len(removed) == 3 and _is_pure_cjk_kanji(removed) and _is_pure_cjk_kanji(inserted))
         ):
             return True, "single-char-local-phonetic-fix"
 
     if not glossary_terms:
+        if _is_high_confidence_local_audio_fix(current_original, suggested_original, confidence):
+            return True, "high-conf-local-audio-fix"
         return False, ""
-    if not removed or not inserted:
-        return False, ""
-    ratio = len(inserted) / len(removed)
-    if not (0.4 <= ratio <= 2.5) or removed in glossary_terms:
-        return False, ""
-
-    best_len = 0
-    for term in glossary_terms:
-        if len(term) < 2 or term in cur:
-            continue
-        start = sug.find(term)
-        while start != -1:
-            end = start + len(term)
-            if start < edit_end and end > prefix:
-                span = max(edit_end, end) - min(prefix, start)
-                if span - len(term) <= max_residual_units and len(removed) <= len(term) + max_residual_units + 1:
-                    best_len = max(best_len, len(term))
-                    break
-            start = sug.find(term, start + 1)
-    if best_len:
+    jp_terms = {t for t in glossary_terms if not any(c.isascii() and c.isalpha() for c in t)}
+    if _matches_glossary_diff(cur, sug, jp_terms, glossary_terms, max_residual_units=max_residual_units):
         return True, "glossary-term-grounded"
+    alnum_terms = {t for t in glossary_terms if any(c.isascii() and c.isalpha() for c in t)}
+    if alnum_terms and _matches_glossary_diff(
+        _alnum_jp_signal(current_original),
+        _alnum_jp_signal(suggested_original),
+        alnum_terms,
+        glossary_terms,
+        max_residual_units=max_residual_units,
+    ):
+        return True, "glossary-term-grounded"
+    if _is_high_confidence_local_audio_fix(current_original, suggested_original, confidence):
+        return True, "high-conf-local-audio-fix"
     return False, ""

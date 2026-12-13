@@ -15,7 +15,7 @@ class ReadabilityRuleConfig:
     readability_merge_max_gap: int = 80
     readability_merge_max_cjk: int = 32
     readability_min_duration: int = 500
-    tail_fragment_merge_max_gap: int = 8000
+    tail_fragment_merge_max_gap: int = 1500
 
 
 DEFAULT_READABILITY_RULES = ReadabilityRuleConfig()
@@ -64,6 +64,7 @@ _NUMERIC_UNIT_FRAGMENTS = {
     "\u5ea6", "\u65e5", "\u6708", "\u5e74", "\u6642", "\u5206",
     "\u79d2", "\u500b", "\u56de", "\u4eba", "\u679a", "\u672c",
 }
+_TERMINAL_SENTENCE_END_RE = re.compile(r"[。！？!?]+[」』）》】\"']*\s*$")
 _READABILITY_TRAILING_FRAGMENTS = (
     "\u3093\u3067\u3059", "\u3093\u3067\u3059\u304c", "\u3067\u3057\u305f\u304c",
     "\u307e\u3059\u304c", "\u3051\u3069", "\u3051\u308c\u3069", "\u3051\u308c\u3069\u3082",
@@ -198,6 +199,8 @@ def can_merge_readability(
     right: ASRDataSeg,
     config: ReadabilityRuleConfig = DEFAULT_READABILITY_RULES,
 ) -> bool:
+    if _TERMINAL_SENTENCE_END_RE.search(str(left.text or "")):
+        return False
     left_structural = is_structural_readability_fragment(left.text)
     right_structural = is_structural_readability_fragment(right.text)
     if (

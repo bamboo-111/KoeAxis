@@ -6,6 +6,7 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
+from modules.official.common.asr_data import format_bilingual_subtitle
 from modules.official.common.models import AlignedSegment, AlignedToken, TranscriptSegment
 from modules.official.common.text_utils import clean_subtitle_text
 
@@ -91,13 +92,14 @@ def export_vtt(cues: list[SubtitleCue]) -> str:
     return "\n".join(blocks).strip() + "\n"
 
 
-def export_vtt_from_optimizer_asr_data(asr_data: Any) -> str:
+def export_vtt_from_optimizer_asr_data(asr_data: Any, *, language_mode: str = "bilingual") -> str:
     blocks = ["WEBVTT\n"]
     for segment in asr_data.segments:
-        text = clean_subtitle_text(segment.text)
-        translated = clean_subtitle_text(getattr(segment, "translated_text", ""))
-        if translated:
-            text = f"{text}\n{translated}"
+        text = format_bilingual_subtitle(
+            segment.text,
+            getattr(segment, "translated_text", ""),
+            language_mode=language_mode,
+        )
         blocks.append(
             f"{_format_ms_timestamp(segment.start_time)} --> {_format_ms_timestamp(segment.end_time)}\n{text}\n"
         )
