@@ -1281,5 +1281,50 @@ class RinaFlashAndGuardRegressionTests(unittest.TestCase):
             self.assertLess(scores[5000, 2], -0.5)   # t=50s studio must remain blocked
             self.assertGreater(scores[21340, 2], 0.2)  # t=213.4s inside corner is preserved
 
+    def test_consolidate_same_speaker_short_cues_guards_and_merges(self):
+        from modules.official.common.asr_data import ASRDataSeg
+        from modules.official.stage_split.semantic_boundary_merge import consolidate_same_speaker_short_cues
+
+        def _seg(text, s, e, spk, margin=0.25):
+            seg = ASRDataSeg(text, s, e, "")
+            seg.speaker = spk
+            seg.speaker_margin = margin
+            return seg
+
+        cues = [
+            _seg("そう", 1000, 1500, "夕莉"),                   # short flash -> should merge NEXT with "ないんです"
+            _seg("ないんです", 1500, 2600, "夕莉"),
+            _seg("でもいいんじゃない？", 3000, 3560, "夕莉"),    # short flash -> should merge with "安全 安全で"
+            _seg("安全 安全で", 3560, 4600, "夕莉"),
+            _seg("はい", 5000, 5400, "夕莉"),                   # protected short response -> NEVER merge
+            _seg("すごいですね", 5400, 6500, "夕莉"),
+            _seg("なるほど", 7000, 7450, "理名", margin=0.25),   # different speaker vs next -> NEVER merge
+            _seg("そうだね", 7450, 8600, "夕莉", margin=0.25),
+            _seg("えっと", 9000, 9450, "理名", margin=0.04),     # low margin < 0.08 -> NEVER merge
+            _seg("行こうか", 9450, 10800, "理名", margin=0.25),
+            _seg("また", 11150, 11400, "理名", margin=0.25),     # gaps 350ms/400ms > 240ms -> NEVER merge
+            _seg("明日ね", 11800, 12900, "理名", margin=0.25),
+        ]
+        merged, count = consolidate_same_speaker_short_cues(cues)
+        self.assertEqual(count, 2)
+        texts = [c.text for c in merged]
+        self.assertEqual(
+            texts,
+            [
+                "そう ないんです",
+                "でもいいんじゃない？ 安全 安全で",
+                "はい",
+                "すごいですね",
+                "なるほど",
+                "そうだね",
+                "えっと",
+                "行こうか",
+                "また",
+                "明日ね",
+            ],
+        )
+        self.assertEqual((merged[0].start_time, merged[0].end_time), (1000, 2600))
+        self.assertEqual((merged[1].start_time, merged[1].end_time), (3000, 4600))
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

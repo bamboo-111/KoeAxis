@@ -877,10 +877,311 @@ class DualAsrPhoneticDiffTests(unittest.TestCase):
         )
 
         self.assertEqual(_resolve_overlap_max_batches([], None), OVERLAP_MAX_BATCHES)
-        self.assertEqual(_resolve_overlap_max_batches([{"global_end_time": 600.0}], None), 16)
-        self.assertEqual(_resolve_overlap_max_batches([{"global_end_time": 1680.0}], None), 28)
-        self.assertEqual(_resolve_overlap_max_batches([{"global_end_time": 4200.0}], None), 48)
+        self.assertEqual(_resolve_overlap_max_batches([{"global_end_time": 600.0}], None), 20)
+        self.assertEqual(_resolve_overlap_max_batches([{"global_end_time": 1680.0}], None), 42)
+        self.assertEqual(_resolve_overlap_max_batches([{"global_end_time": 4200.0}], None), 64)
         self.assertEqual(_resolve_overlap_max_batches([{"global_end_time": 4200.0}], 10), 10)
+
+    def test_overlap_hotspot_acoustic_750ms_and_backchannel_filter(self):
+        import numpy as np
+        from modules.official.common.speaker_assign import SpeakerTrack
+        from modules.official.stage_audio_review.dual_asr_diff import select_overlap_hotspot_ids
+        from modules.official.stage_audio_review.mimo_proofread import _filter_overlap_candidates
+
+        # 800ms multi-speaker tie (tie >= 0.15) should now trigger acoustic hotspot;
+        # dynamic cap scales above 80 for 500+ cues.
+        translated = {
+            str(i): {
+                "start_time": i * 1000,
+                "end_time": i * 1000 + 800,
+                "original_subtitle": "テスト発話です",
+                "speaker": "理名",
+            }
+            for i in range(1, 501)
+        }
+        scores = np.zeros((50500, 2), dtype=np.float32)
+        scores[:, 0] = 0.65
+        scores[:, 1] = 0.10
+        # Make cues 1..120 have 2 strong speakers + 20% tie
+        for i in range(1, 121):
+            a = i * 100
+            scores[a : a + 30, 0] = 0.55
+            scores[a + 30 : a + 55, 1] = 0.54
+            scores[a + 35 : a + 55, 0] = 0.51
+        track = SpeakerTrack(["理名", "夕莉"], scores, step=0.01)
+        hotspots = select_overlap_hotspot_ids(translated, None, track)
+        self.assertEqual(len(hotspots), 100)  # 500 // 5 = 100 (> old 80 cap)
+        self.assertIn("1", hotspots)
+
+        # Backchannel filter: そうそうそう / なるほどね rejected; substantive 手相とか kept
+        branch = {"1": {"start_time": 1000, "end_time": 3000, "original_subtitle": "タロット占いとか", "speaker": "理名"}}
+        ordered_rep = [
+            {
+                "status": "completed",
+                "clip_start_ms": 0,
+                "clip_end_ms": 4000,
+                "parent_speakers": {"1": "理名"},
+                "raw_overlaps": [
+                    {
+                        "parent_id": "1",
+                        "start_offset_s": 0.5,
+                        "end_offset_s": 1.3,
+                        "speaker": "夕莉",
+                        "original_subtitle": "そうそうそう。",
+                        "translated_subtitle": "对对对。",
+                        "confidence": 0.95,
+                        "reason": "backchannel",
+                    },
+                    {
+                        "parent_id": "1",
+                        "start_offset_s": 1.4,
+                        "end_offset_s": 2.2,
+                        "speaker": "夕莉",
+                        "original_subtitle": "なるほどね",
+                        "translated_subtitle": "原来如此",
+                        "confidence": 0.95,
+                        "reason": "backchannel",
+                    },
+                    {
+                        "parent_id": "1",
+                        "start_offset_s": 2.3,
+                        "end_offset_s": 3.1,
+                        "speaker": "夕莉",
+                        "original_subtitle": "手相とか",
+                        "translated_subtitle": "看手相之类的",
+                        "confidence": 0.90,
+                        "reason": "topic addition",
+                    },
+                ],
+            }
+        ]
+        filtered = _filter_overlap_candidates(ordered_rep, branch, track, 0.85)
+        self.assertEqual([c["original_subtitle"] for c in filtered], ["手相とか"])
+
+    def test_contiguous_overlap_windows_source_audio_and_dedup_fixes(self):
+        import wave
+        from types import SimpleNamespace
+        import numpy as np
+
+        from modules.official.common.speaker_assign import SpeakerTrack
+        from modules.official.provider_audio_llm.mimo_requests import (
+            OVERLAP_RESPONSE_SCHEMA,
+            call_mimo_overlap_audio,
+        )
+        from modules.official.stage_audio_review.mimo_audio import build_contiguous_overlap_windows
+        from modules.official.stage_audio_review.mimo_proofread import (
+            MiMoConfig,
+            _dedupe_overlap_candidates,
+            _filter_overlap_candidates,
+            _overlap_is_main_duplicate,
+            _parse_overlap_json,
+            run_overlap_recovery_pass,
+        )
+        from modules.official.common.text_utils import to_kana_reading
+
+        # Schema dropped rejection gate and parent_id is optional; legacy payload still parses
+        self.assertEqual(OVERLAP_RESPONSE_SCHEMA["required"], ["overlaps"])
+        self.assertNotIn("has_unrecorded_overlap", OVERLAP_RESPONSE_SCHEMA["properties"])
+        self.assertNotIn("parent_id", OVERLAP_RESPONSE_SCHEMA["properties"]["overlaps"]["items"]["required"])
+        self.assertIn("overlaps", _parse_overlap_json('{"has_unrecorded_overlap":true,"overlaps":[{"original_subtitle":"テスト"}]}'))
+
+        # Non-contiguous neighbor cues must not cross-match オッケーっち
+        branch_okke = {
+            "672": {"start_time": 1520090, "end_time": 1521010, "original_subtitle": "オッケーっちって。", "speaker": "夕莉"},
+            "673": {"start_time": 1521780, "end_time": 1522280, "original_subtitle": "オッケー？", "speaker": ""},
+            "675": {"start_time": 1522780, "end_time": 1524660, "original_subtitle": "わかっち、わかっち。", "speaker": "理名"},
+        }
+        self.assertFalse(_overlap_is_main_duplicate(to_kana_reading("オッケーっち"), 1522750, 1523450, branch_okke))
+        self.assertTrue(_overlap_is_main_duplicate(to_kana_reading("わかっち"), 1522900, 1524000, branch_okke))
+
+        # Contiguous window builder covers >45s audio with 3s overlap and merges short tail (<8s)
+        long_branch = {
+            "1": {"start_time": 1000, "end_time": 20000, "original_subtitle": "前半", "speaker": "理名"},
+            "2": {"start_time": 21000, "end_time": 47000, "original_subtitle": "後半", "speaker": "夕莉"},
+        }
+        wins = build_contiguous_overlap_windows(segments=[], branch=long_branch, window_s=45.0, overlap_s=3.0)
+        self.assertEqual(len(wins), 1)  # 48s merged cleanly within tail_merge_ms=8s
+        self.assertEqual(wins[0]["entry_ids"], ["1", "2"])
+
+        long_branch["3"] = {"start_time": 48000, "end_time": 62000, "original_subtitle": "終盤", "speaker": "理名"}
+        wins2 = build_contiguous_overlap_windows(segments=[], branch=long_branch, window_s=45.0, overlap_s=3.0)
+        self.assertEqual(len(wins2), 2)
+        self.assertEqual(wins2[0]["start_ms"] + 42000, wins2[1]["start_ms"])  # exact 3s overlap (stride=42s)
+
+        # Multi-segment VAD cuts + full source_audio_path: slice from full audio without segment truncation
+        tmp_dir = ROOT / "unit-host-contiguous-overlap"
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+        try:
+            tmp_dir.mkdir(parents=True, exist_ok=True)
+            src_wav = tmp_dir / "source_audio.wav"
+            seg1_wav = tmp_dir / "seg1.wav"
+            with wave.open(str(src_wav), "wb") as wf:
+                wf.setnchannels(1)
+                wf.setsampwidth(2)
+                wf.setframerate(16000)
+                wf.writeframes(b"\x00\x00" * (16000 * 20))
+            with wave.open(str(seg1_wav), "wb") as wf:
+                wf.setnchannels(1)
+                wf.setsampwidth(2)
+                wf.setframerate(16000)
+                wf.writeframes(b"\x00\x00" * (16000 * 6))
+
+            segments = [
+                {"segment_id": "seg1", "global_start_time": 0.0, "global_end_time": 6.0, "audio_path": str(seg1_wav), "source_audio_path": str(src_wav)},
+                {"segment_id": "seg2", "global_start_time": 6.0, "global_end_time": 12.0, "audio_path": str(seg1_wav), "source_audio_path": str(src_wav)},
+                {"segment_id": "seg3", "global_start_time": 12.0, "global_end_time": 20.0, "audio_path": str(seg1_wav), "source_audio_path": str(src_wav)},
+            ]
+            branch_full = {
+                "1": {"start_time": 1000, "end_time": 5000, "original_subtitle": "最初", "speaker": "理名"},
+                "2": {"start_time": 8000, "end_time": 14000, "original_subtitle": "真ん中", "speaker": "理名"},
+            }
+            scores = np.zeros((2000, 2), dtype=np.float32)
+            scores[:, 0] = 0.65
+            scores[850:1250, 1] = 0.62
+            track = SpeakerTrack(["理名", "夕莉"], scores, step=0.01)
+
+            cfg = MiMoConfig(
+                base_url="https://ep.invalid/v1beta",
+                api_key="k",
+                model="gemini-4-hydrogen-xhigh",
+                timeout=30.0,
+                max_tokens=4096,
+                temperature=0.0,
+                disable_thinking=False,
+                extra_body=None,
+                compact_output=False,
+            )
+            seen_clips = []
+
+            def fake_overlap_call(**kwargs):
+                seen_clips.append((kwargs["clip_start_ms"], kwargs["clip_duration_s"]))
+                return (
+                    json.dumps(
+                        {
+                            "overlaps": [
+                                {
+                                    "parent_id": "",
+                                    "start_offset_s": 9.0,
+                                    "end_offset_s": 10.2,
+                                    "speaker": "全員",
+                                    "original_subtitle": "衝撃ですよ",
+                                    "translated_subtitle": "太震撼了",
+                                    "confidence": 0.84,
+                                    "reason": "omitted",
+                                },
+                                {
+                                    "parent_id": "",
+                                    "start_offset_s": 10.5,
+                                    "end_offset_s": 11.4,
+                                    "speaker": "夕莉",
+                                    "original_subtitle": "ほんとに",
+                                    "translated_subtitle": "真的",
+                                    "confidence": 0.92,
+                                    "reason": "backchannel",
+                                },
+                            ]
+                        },
+                        ensure_ascii=False,
+                    ),
+                    None,
+                )
+
+            out_dir = tmp_dir / "ov-out"
+            with patch(
+                "modules.official.provider_audio_llm.mimo_requests.call_mimo_overlap_audio_with_retries",
+                side_effect=fake_overlap_call,
+            ):
+                stats = run_overlap_recovery_pass(
+                    client=object(),
+                    config=cfg,
+                    segments=segments,
+                    branch=branch_full,
+                    glossary=[],
+                    output_dir=out_dir,
+                    speaker_track=track,
+                    secondary_payload=None,
+                    workers=1,
+                    resume=False,
+                )
+            self.assertEqual(stats["batches"], 1)
+            self.assertEqual(seen_clips[0][0], 0)
+            self.assertGreater(seen_clips[0][1], 14.0)  # full 15s un-truncated clip, NOT clamped at seg1=6s!
+            self.assertEqual(stats["items"], 1)  # conf=0.84 kept, ほんとに filtered
+            sidecar = json.loads((out_dir / "overlap_subtitles.json").read_text(encoding="utf-8"))
+            self.assertEqual(sidecar["items"][0]["parent_id"], "2")
+            self.assertEqual(sidecar["items"][0]["speaker"], "夕莉")
+
+            # Cross-window 3s overlap boundary dedup
+            dup_cands = _filter_overlap_candidates(
+                [
+                    {
+                        "status": "completed",
+                        "clip_start_ms": 0,
+                        "clip_end_ms": 45000,
+                        "parent_speakers": {},
+                        "raw_overlaps": [
+                            {
+                                "start_offset_s": 43.0,
+                                "end_offset_s": 44.2,
+                                "speaker": "夕莉",
+                                "original_subtitle": "衝撃ですよ",
+                                "translated_subtitle": "太震撼了",
+                                "confidence": 0.88,
+                                "reason": "w1",
+                            }
+                        ],
+                    },
+                    {
+                        "status": "completed",
+                        "clip_start_ms": 42000,
+                        "clip_end_ms": 87000,
+                        "parent_speakers": {},
+                        "raw_overlaps": [
+                            {
+                                "start_offset_s": 1.2,
+                                "end_offset_s": 2.4,
+                                "speaker": "夕莉",
+                                "original_subtitle": "衝撃ですよ。",
+                                "translated_subtitle": "太震撼了。",
+                                "confidence": 0.92,
+                                "reason": "w2",
+                            }
+                        ],
+                    },
+                ],
+                {"99": {"start_time": 42500, "end_time": 44800, "original_subtitle": "想像できない", "speaker": "理名"}},
+                track,
+                0.80,
+            )
+            deduped = _dedupe_overlap_candidates(dup_cands)
+            self.assertEqual(len(deduped), 1)
+            self.assertEqual(deduped[0]["confidence"], 0.92)
+
+            # Audio-first ordering in call_mimo_overlap_audio
+            sent_payloads = []
+            dummy_wav = tmp_dir / "seg1.wav"
+            dummy_client = SimpleNamespace(
+                chat=SimpleNamespace(
+                    completions=SimpleNamespace(
+                        create=lambda **kw: (sent_payloads.append(kw), SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content='{"overlaps":[]}'))], usage=None))[1]
+                    )
+                )
+            )
+            call_mimo_overlap_audio(
+                client=dummy_client,
+                config=cfg,
+                clip_path=dummy_wav,
+                clip_start_ms=0,
+                clip_duration_s=6.0,
+                nearby_entries={"1": branch_full["1"]},
+                members=["理名", "夕莉"],
+                glossary_entries=[],
+            )
+            parts = sent_payloads[0]["messages"][0]["content"]
+            self.assertEqual(parts[0]["type"], "input_audio")
+            self.assertEqual(parts[1]["type"], "text")
+        finally:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
 
 
 if __name__ == "__main__":

@@ -22,6 +22,7 @@ from modules.official.stage_split.repeat_chains import (
     rejoin_split_copies,
 )
 from modules.official.stage_split.semantic_boundary_merge import (
+    consolidate_same_speaker_short_cues,
     merge_adjacent_boundaries,
     refine_low_margin_speakers,
 )
@@ -118,6 +119,20 @@ def run_split_stage(
             assigner=assigner,
             min_margin=speaker_min_margin,
         )
+        if assigner is not None:
+            attach_speakers(assigner, processed)
+            before_short = len(processed)
+            processed, short_merges = consolidate_same_speaker_short_cues(
+                processed,
+                min_margin=max(0.08, float(speaker_min_margin) * 0.8),
+            )
+            if short_merges:
+                LOGGER.info(
+                    "Same-speaker short cue consolidation: merged %d flash cues (%d -> %d)",
+                    short_merges,
+                    before_short,
+                    len(processed),
+                )
         result = ASRData(processed)
     finally:
         splitter.stop()

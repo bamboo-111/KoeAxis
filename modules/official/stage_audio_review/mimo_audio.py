@@ -255,3 +255,136 @@ def write_nearby_audio_clip(
         "end_s": end_frame / max(frame_rate, 1),
         "duration_s": duration_s,
     }
+
+
+def resolve_source_audio_path(segments: list[dict[str, Any]]) -> Path | None:
+    """Return the first existing episode-level source_audio_path from segment metadata."""
+    for segment in segments:
+        if not isinstance(segment, dict):
+            continue
+        raw_source = str(segment.get("source_audio_path", "") or "").strip()
+        if not raw_source:
+            continue
+        src_path = Path(raw_source)
+        if src_path.is_file():
+            return src_path
+    return None
+
+
+def build_contiguous_overlap_windows(
+    *,
+    segments: list[dict[str, Any]],
+    branch: dict[str, Any],
+    window_s: float = 45.0,
+    overlap_s: float = 3.0,
+    gap_merge_s: float = 12.0,
+    pad_s: float = 1.0,
+    max_windows: int | None = 96,
+) -> list[dict[str, Any]]:
+    """Cover active speech regions using contiguous overlapping time windows."""
+    cues: list[tuple[int, int, str]] = []
+    for key in sorted((str(k) for k in branch if str(k).isdigit()), key=int):
+        item = branch.get(key)
+        if not isinstance(item, dict):
+            continue
+        try:
+            s_ms = int(item.get("start_time", 0))
+            e_ms = int(item.get("end_time", 0))
+        except (TypeError, ValueError):
+            continue
+        if e_ms > s_ms:
+            cues.append((s_ms, e_ms, key))
+    if not cues:
+        return []
+
+    cues.sort(key=lambda row: (row[0], row[1], int(row[2])))
+    gap_merge_ms = max(0, int(round(gap_merge_s * 1000)))
+    pad_ms = max(0, int(round(pad_s * 1000)))
+    win_ms = max(5000, int(round(window_s * 1000)))
+    stride_ms = max(2000, int(round(max(1.0, window_s - overlap_s) * 1000)))
+    tail_merge_ms = 8000
+
+    max_audio_end_ms = 0
+    for segment in segments:
+        if isinstance(segment, dict):
+            try:
+                max_audio_end_ms = max(max_audio_end_ms, int(round(float(segment.get("global_end_time", 0.0) or 0.0) * 1000)))
+            except (TypeError, ValueError):
+                continue
+
+    regions: list[list[int]] = []
+    for s_ms, e_ms, _ in cues:
+        if not regions or s_ms - regions[-1][1] > gap_merge_ms:
+            regions.append([s_ms, e_ms])
+        else:
+            regions[-1][1] = max(regions[-1][1], e_ms)
+
+    windows: list[dict[str, Any]] = []
+    for raw_start, raw_end in regions:
+        reg_start = max(0, raw_start - pad_ms)
+        reg_end = raw_end + pad_ms
+        if max_audio_end_ms > 0:
+            reg_end = min(reg_end, max_audio_end_ms)
+        if reg_end <= reg_start:
+            continue
+
+        cur = reg_start
+        while cur < reg_end:
+            nxt = min(reg_end, cur + win_ms)
+            if nxt < reg_end and (reg_end - (cur + stride_ms)) < tail_merge_ms and (reg_end - cur) <= (win_ms + tail_merge_ms):
+                nxt = reg_end
+            entry_ids = [
+                cid for cs, ce, cid in cues
+                if ce > cur and cs < nxt
+            ]
+            if entry_ids:
+                windows.append({
+                    "window_id": f"w{len(windows) + 1:03d}_{cur}_{nxt}",
+                    "start_ms": cur,
+                    "end_ms": nxt,
+                    "entry_ids": entry_ids,
+                })
+            if nxt >= reg_end:
+                break
+            cur += stride_ms
+
+    if max_windows is not None and max_windows > 0 and len(windows) > max_windows:
+        windows = windows[:max_windows]
+    return windows
+
+
+def write_time_range_audio_clip(
+    *,
+    clip_name: str,
+    audio_path: Path,
+    clips_dir: Path,
+    start_ms: int,
+    end_ms: int,
+    segment_start_ms: int = 0,
+) -> tuple[Path, dict[str, float]]:
+    """Slice a fixed [start_ms, end_ms] WAV clip without clamping across segment cuts."""
+    ensure_directory(clips_dir)
+    local_start_s = max(0.0, (start_ms - segment_start_ms) / 1000.0)
+    local_end_s = max(local_start_s + 0.2, (end_ms - segment_start_ms) / 1000.0)
+    clip_path = clips_dir / f"{clip_name}.wav"
+
+    with wave.open(str(audio_path), "rb") as source:
+        frame_rate = source.getframerate()
+        total_frames = source.getnframes()
+        start_frame = max(0, min(max(0, total_frames - 1), int(round(local_start_s * frame_rate))))
+        end_frame = max(start_frame + 1, min(total_frames, int(round(local_end_s * frame_rate))))
+        source.setpos(start_frame)
+        frames = source.readframes(end_frame - start_frame)
+        params = source.getparams()
+
+    with wave.open(str(clip_path), "wb") as target:
+        target.setparams(params)
+        target.writeframes(frames)
+
+    global_start_s = segment_start_ms / 1000.0 + start_frame / max(frame_rate, 1)
+    global_end_s = segment_start_ms / 1000.0 + end_frame / max(frame_rate, 1)
+    return clip_path, {
+        "start_s": global_start_s,
+        "end_s": global_end_s,
+        "duration_s": max(0.0, global_end_s - global_start_s),
+    }

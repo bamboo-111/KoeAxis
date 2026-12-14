@@ -402,7 +402,6 @@ def call_mimo_nearby_audio_with_retries(
 OVERLAP_RESPONSE_SCHEMA: dict[str, Any] = {
     "type": "OBJECT",
     "properties": {
-        "has_unrecorded_overlap": {"type": "BOOLEAN"},
         "overlaps": {
             "type": "ARRAY",
             "items": {
@@ -418,7 +417,6 @@ OVERLAP_RESPONSE_SCHEMA: dict[str, Any] = {
                     "reason": {"type": "STRING"},
                 },
                 "required": [
-                    "parent_id",
                     "start_offset_s",
                     "end_offset_s",
                     "speaker",
@@ -430,7 +428,7 @@ OVERLAP_RESPONSE_SCHEMA: dict[str, Any] = {
             },
         },
     },
-    "required": ["has_unrecorded_overlap", "overlaps"],
+    "required": ["overlaps"],
 }
 
 
@@ -444,47 +442,50 @@ def call_mimo_overlap_audio(
     nearby_entries: dict[str, Any],
     members: list[str],
     glossary_entries: list[dict[str, str]],
+    hotspot_ids: set[str] | list[str] | None = None,
 ) -> tuple[str, Any]:
+    del hotspot_ids
     audio_data = base64.b64encode(clip_path.read_bytes()).decode("ascii")
     dur_s = round(max(0.2, float(clip_duration_s)), 3)
     compact_entries: dict[str, Any] = {}
     for cid, item in nearby_entries.items():
         if not isinstance(item, dict):
             continue
-        s_off = round((int(item.get("start_time", 0)) - clip_start_ms) / 1000.0, 3)
-        e_off = round((int(item.get("end_time", 0)) - clip_start_ms) / 1000.0, 3)
-        rec: dict[str, Any] = {
-            "clip_start_s": max(0.0, s_off),
-            "clip_end_s": min(dur_s, e_off),
+        raw_s = round((int(item.get("start_time", 0)) - clip_start_ms) / 1000.0, 3)
+        raw_e = round((int(item.get("end_time", 0)) - clip_start_ms) / 1000.0, 3)
+        s_off = max(0.0, raw_s)
+        e_off = min(dur_s, raw_e)
+        if e_off <= s_off:
+            continue
+        compact_entries[str(cid)] = {
+            "clip_start_s": s_off,
+            "clip_end_s": e_off,
             "speaker": str(item.get("speaker") or "") or "?",
             "original_subtitle": str(item.get("original_subtitle") or ""),
-            "translated_subtitle": str(item.get("translated_subtitle") or ""),
         }
-        alt_text = str(item.get("asr_alt_text") or "").strip()
-        if alt_text:
-            rec["asr_alt_text"] = alt_text[:160]
-        compact_entries[str(cid)] = rec
     prompt = (
-        "You are auditing a short Japanese radio podcast audio clip for UNRECORDED OVERLAPPING SPEECH.\n"
-        f"You HAVE the real audio clip (0.0s to {dur_s}s) and the existing main-track subtitle entries covering this clip.\n"
-        "Task: Listen carefully for ANY second speaker talking simultaneously / interrupting / interjecting "
-        "whose spoken Japanese words (>=3 Japanese kana/chars, not minimal 1-2 char backchannels like ね/はい/そう/うん) "
-        "are MISSING or DROPPED from the existing main-track original_subtitle entries.\n"
-        "Strict rules:\n"
-        "1. ONLY report an overlap if you clearly hear distinct spoken Japanese words from another speaker that are "
-        "NOT already covered in Nearby entries.\n"
-        "2. Do NOT report single-speaker monologue, background laughter, breathing/sighs without words, "
-        "minimal 1-2 char interjections (ね/はい/そう/うん), or phrases already present in Nearby entries. "
-        'In those cases return {"has_unrecorded_overlap":false,"overlaps":[]}.\n'
-        "3. Never guess or hallucinate unintelligible murmur; if unclear, omit it.\n"
-        f"4. Use offsets relative to the clip start (0.0 <= start_offset_s < end_offset_s <= {dur_s}).\n"
-        "5. Provide natural Simplified Chinese in translated_subtitle (NO Japanese kana).\n"
-        'Return ONLY valid JSON: {"has_unrecorded_overlap":true|false,"overlaps":[{"parent_id":"id",'
-        '"start_offset_s":0.0,"end_offset_s":0.0,"speaker":"member|unknown",'
-        '"original_subtitle":"...","translated_subtitle":"...","confidence":0.0,"reason":"..."}]}\n'
-        f"Glossary JSON: {prompt_json(glossary_entries)}\n"
+        f"Listen to this {dur_s:.2f}s Japanese radio podcast clip (0.0s to {dur_s:.2f}s) from start to finish.\n"
+        "This is a lively multi-host radio show where single-track ASR frequently drops simultaneous interjections, "
+        "interruptions, quiet background remarks, half-clauses, or unison lines from another speaker.\n"
+        "Task: Identify ALL overlapping speech, simultaneous interjections, interrupted reactions, or unison phrases "
+        "audible in the audio clip whose spoken Japanese words are MISSING or INCOMPLETE in Main-track subtitles JSON below.\n"
+        "Guidelines:\n"
+        "- Listen carefully across the full clip (0.0s.."
+        f"{dur_s:.2f}s) — even brief/quiet overlapping phrases spoken underneath another host's sentence count.\n"
+        "- Report every clearly heard overlap with lexical/semantic content (>=2-3 kana, e.g. denials, topic words, "
+        "short reactions, unfinished clauses, unison punchlines). Do NOT skip meaningful reactions (like 'そう、みんな…'); "
+        "downstream code handles deduplication.\n"
+        "- ONLY skip pure non-verbal laughter/sighs, totally unintelligible murmur, or isolated single-word filler acks "
+        "(standalone うん/はい/そう/あー/えー/ね/うーん).\n"
+        f"- Set start_offset_s and end_offset_s relative to clip start (0.0 <= start_offset_s < end_offset_s <= {dur_s:.2f}).\n"
+        "- Set parent_id to the overlapping main-track entry id if clear, otherwise empty string.\n"
+        "- Provide accurate Japanese original_subtitle and natural Simplified Chinese translated_subtitle (NO Japanese kana).\n"
+        "- Set speaker to a name in Active speakers JSON, '全員'/'合声' for unison, or 'unknown'.\n"
+        'Return ONLY valid JSON matching {"overlaps":[{"parent_id":"id","start_offset_s":0.0,"end_offset_s":0.0,'
+        '"speaker":"member|全員|unknown","original_subtitle":"...","translated_subtitle":"...","confidence":0.0,"reason":"..."}]}.\n'
         f"Active speakers JSON: {prompt_json(members)}\n"
-        f"Nearby entries JSON: {prompt_json(compact_entries)}"
+        f"Glossary JSON: {prompt_json(glossary_entries)}\n"
+        f"Main-track subtitles JSON: {prompt_json(compact_entries)}"
     )
     extra = dict(getattr(config, "extra_body", None) or {})
     extra["response_schema"] = OVERLAP_RESPONSE_SCHEMA
@@ -496,7 +497,6 @@ def call_mimo_overlap_audio(
             {
                 "role": "user",
                 "content": [
-                    {"type": "text", "text": maybe_disable_thinking_text(prompt, overlap_config)},
                     {
                         "type": "input_audio",
                         "input_audio": {
@@ -504,6 +504,7 @@ def call_mimo_overlap_audio(
                             "format": clip_path.suffix.lstrip(".") or "wav",
                         },
                     },
+                    {"type": "text", "text": maybe_disable_thinking_text(prompt, overlap_config)},
                 ],
             }
         ],
@@ -524,6 +525,7 @@ def call_mimo_overlap_audio_with_retries(
     max_retries: int,
     base_delay: float,
     max_delay: float,
+    hotspot_ids: set[str] | list[str] | None = None,
 ) -> tuple[str, Any]:
     return _call_with_transient_retries(
         lambda: call_mimo_overlap_audio(
@@ -535,6 +537,7 @@ def call_mimo_overlap_audio_with_retries(
             nearby_entries=nearby_entries,
             members=members,
             glossary_entries=glossary_entries,
+            hotspot_ids=hotspot_ids,
         ),
         max_retries=max_retries,
         base_delay=base_delay,

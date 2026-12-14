@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Any
@@ -13,8 +14,16 @@ from modules.official.common.speaker_assign import OTHERS_SPEAKER
 from modules.official.provider_text_llm.exceptions import LLMAuthError
 from modules.official.provider_text_llm.gemini_native import SmoothPacer
 from modules.official.provider_text_llm.llm_client import call_llm
+from modules.official.stage_split.bridge_guards import SPLIT_PROTECTED_SHORT_RESPONSE_NORMALIZED
 from modules.official.stage_split.splitter_boundaries import STRONG_SENTENCE_END
-from modules.official.stage_split.splitter_readability import is_dialogue_standalone_response
+from modules.official.stage_split.splitter_readability import (
+    _READABILITY_LEADING_FRAGMENTS,
+    _READABILITY_PREFIXES,
+    _READABILITY_SUFFIXES,
+    _READABILITY_TRAILING_FRAGMENTS,
+    is_dialogue_standalone_response,
+    normalize_filler_text,
+)
 
 MERGE_BATCH_RETRIES = 2
 
@@ -510,3 +519,162 @@ def _request_speaker_window(
         if chosen in cand and chosen != cur_spk:
             out[idx] = (chosen, round(min(max(conf, 0.0), 1.0), 3))
     return out
+
+
+_SHORT_NORM_STRIP_RE = re.compile(r"[\s、。．，,.!?！？「」『』（）()\-・…〜~～]+")
+_TRAILING_SPACE_OR_OPEN_QUOTE_RE = re.compile(r"(?:\s|[、。「『（(])$")
+_LEADING_SPACE_OR_CLOSE_PUNCT_RE = re.compile(r"^(?:\s|[、。！？!?」』）)])")
+
+
+def _norm_short_len(text: str) -> int:
+    return len(_SHORT_NORM_STRIP_RE.sub("", str(text or "")))
+
+
+def _join_same_speaker_segments(left: Any, right: Any) -> Any:
+    lt = str(getattr(left, "text", "") or "")
+    rt = str(getattr(right, "text", "") or "")
+    if lt and rt and not _TRAILING_SPACE_OR_OPEN_QUOTE_RE.search(lt) and not _LEADING_SPACE_OR_CLOSE_PUNCT_RE.search(rt):
+        joined_text = f"{lt} {rt}"
+    else:
+        joined_text = f"{lt}{rt}"
+
+    l_zh = str(getattr(left, "translated_text", "") or "")
+    r_zh = str(getattr(right, "translated_text", "") or "")
+    if l_zh and r_zh and not l_zh[-1].isspace() and not r_zh[0].isspace():
+        joined_zh = f"{l_zh} {r_zh}"
+    else:
+        joined_zh = f"{l_zh}{r_zh}"
+
+    merged = type(left)(
+        text=joined_text,
+        translated_text=joined_zh,
+        start_time=int(left.start_time),
+        end_time=int(right.end_time),
+    )
+    labelled = [seg for seg in (left, right) if getattr(seg, "speaker", None) is not None]
+    if labelled:
+        best = max(labelled, key=lambda seg: float(getattr(seg, "speaker_margin", 0.0)))
+        merged.speaker = best.speaker
+        merged.speaker_margin = float(getattr(best, "speaker_margin", 0.0))
+    return merged
+
+
+def _can_join_short_pair(
+    left: Any,
+    right: Any,
+    *,
+    min_margin: float,
+    max_gap_ms: int,
+    max_merged_chars: int,
+    max_merged_dur_ms: int,
+) -> bool:
+    l_spk = _confident_speaker(left, min_margin)
+    r_spk = _confident_speaker(right, min_margin)
+    if not l_spk or l_spk != r_spk or l_spk == OTHERS_SPEAKER:
+        return False
+    l_norm = normalize_filler_text(str(getattr(left, "text", "") or ""))
+    r_norm = normalize_filler_text(str(getattr(right, "text", "") or ""))
+    if l_norm in SPLIT_PROTECTED_SHORT_RESPONSE_NORMALIZED or r_norm in SPLIT_PROTECTED_SHORT_RESPONSE_NORMALIZED:
+        return False
+    gap = int(right.start_time) - int(left.end_time)
+    if gap < 0 or gap > max_gap_ms:
+        return False
+    dur = int(right.end_time) - int(left.start_time)
+    if dur > max_merged_dur_ms:
+        return False
+    if _norm_short_len(str(getattr(left, "text", "") or "")) + _norm_short_len(str(getattr(right, "text", "") or "")) > max_merged_chars:
+        return False
+    l_txt = str(getattr(left, "text", "") or "").rstrip()
+    if l_txt.endswith(("?", "？")) and is_dialogue_standalone_response(r_norm):
+        return False
+    return True
+
+
+def consolidate_same_speaker_short_cues(
+    segments: list[Any],
+    *,
+    min_margin: float = 0.08,
+    short_dur_ms: int = 750,
+    max_short_chars: int = 10,
+    max_gap_ms: int = 240,
+    max_merged_chars: int = 28,
+    max_merged_dur_ms: int = 5500,
+) -> tuple[list[Any], int]:
+    """Conservatively merge <750ms flash fragments into an adjacent same-speaker cue."""
+    if len(segments) < 2:
+        return list(segments), 0
+
+    current = list(segments)
+    total_merges = 0
+    while True:
+        merged_idx = -1
+        partner_side = ""
+        for idx, seg in enumerate(current):
+            dur = int(seg.end_time) - int(seg.start_time)
+            if dur >= short_dur_ms or _norm_short_len(str(getattr(seg, "text", "") or "")) > max_short_chars:
+                continue
+            spk = _confident_speaker(seg, min_margin)
+            if not spk or spk == OTHERS_SPEAKER:
+                continue
+            seg_norm = normalize_filler_text(str(getattr(seg, "text", "") or ""))
+            if seg_norm in SPLIT_PROTECTED_SHORT_RESPONSE_NORMALIZED:
+                continue
+
+            can_prev = idx > 0 and _can_join_short_pair(
+                current[idx - 1],
+                seg,
+                min_margin=min_margin,
+                max_gap_ms=max_gap_ms,
+                max_merged_chars=max_merged_chars,
+                max_merged_dur_ms=max_merged_dur_ms,
+            )
+            can_next = idx + 1 < len(current) and _can_join_short_pair(
+                seg,
+                current[idx + 1],
+                min_margin=min_margin,
+                max_gap_ms=max_gap_ms,
+                max_merged_chars=max_merged_chars,
+                max_merged_dur_ms=max_merged_dur_ms,
+            )
+            if not can_prev and not can_next:
+                continue
+            if can_prev and can_next:
+                prev_gap = int(seg.start_time) - int(current[idx - 1].end_time)
+                next_gap = int(current[idx + 1].start_time) - int(seg.end_time)
+                seg_txt = str(getattr(seg, "text", "") or "").rstrip()
+                prev_txt = str(getattr(current[idx - 1], "text", "") or "").rstrip()
+                is_lead = (
+                    seg_norm in _READABILITY_PREFIXES
+                    or seg_norm.startswith(_READABILITY_LEADING_FRAGMENTS)
+                    or seg_norm in {"そう", "ちょっと", "あの", "うーん", "いや"}
+                )
+                is_trail = (
+                    seg_norm in _READABILITY_SUFFIXES
+                    or seg_norm.endswith(_READABILITY_TRAILING_FRAGMENTS)
+                    or bool(STRONG_SENTENCE_END.search(seg_txt))
+                )
+                if is_lead and not is_trail:
+                    partner_side = "next"
+                elif is_trail and not is_lead:
+                    partner_side = "prev"
+                elif STRONG_SENTENCE_END.search(prev_txt) and not STRONG_SENTENCE_END.search(seg_txt):
+                    partner_side = "next"
+                elif next_gap < prev_gap:
+                    partner_side = "next"
+                else:
+                    partner_side = "prev"
+            else:
+                partner_side = "prev" if can_prev else "next"
+            merged_idx = idx
+            break
+
+        if merged_idx < 0:
+            break
+        if partner_side == "prev":
+            combined = _join_same_speaker_segments(current[merged_idx - 1], current[merged_idx])
+            current = [*current[: merged_idx - 1], combined, *current[merged_idx + 1 :]]
+        else:
+            combined = _join_same_speaker_segments(current[merged_idx], current[merged_idx + 1])
+            current = [*current[:merged_idx], combined, *current[merged_idx + 2 :]]
+        total_merges += 1
+    return current, total_merges

@@ -81,7 +81,7 @@ def select_overlap_hotspot_ids(
     secondary_payload: dict[str, Any] | None,
     speaker_track: Any,
     *,
-    max_cues: int = 80,
+    max_cues: int | None = None,
 ) -> dict[str, float]:
     """Identify multi-speaker cues most likely to hide unrecorded overlapping speech."""
     if speaker_track is None or not isinstance(translated, dict):
@@ -153,14 +153,15 @@ def select_overlap_hotspot_ids(
             score = 3.0 + min(sec_extra, 10) * 0.2 + frac_tie_active
         elif sec_extra >= 5:
             score = 2.5 + min(sec_extra, 10) * 0.2
-        elif strong_speakers >= 2 and frac_tie_active >= 0.25 and (end_ms - start_ms) >= 1200:
+        elif strong_speakers >= 2 and frac_tie_active >= 0.15 and (end_ms - start_ms) >= 750:
             score = 2.0 + frac_tie_active * 2.0
         else:
             continue
         scored[cid] = round(score, 4)
 
-    if max_cues > 0 and len(scored) > max_cues:
-        top_pairs = sorted(scored.items(), key=lambda kv: (-kv[1], int(kv[0])))[:max_cues]
+    resolved_max = max(80, min(160, len(cids) // 5)) if max_cues is None else int(max_cues)
+    if resolved_max > 0 and len(scored) > resolved_max:
+        top_pairs = sorted(scored.items(), key=lambda kv: (-kv[1], int(kv[0])))[:resolved_max]
         return dict(sorted(top_pairs, key=lambda kv: int(kv[0])))
     return scored
 
