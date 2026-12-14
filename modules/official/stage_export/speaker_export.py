@@ -40,8 +40,8 @@ STYLE_FORMAT = (
     "Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, "
     "MarginV, Encoding"
 )
-FALLBACK_STYLE = "{name},方正大黑_GBK,75,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,-1,0,0,0,100,100,0,0,1,5,1.2,2,10,10,10,1"
-OTHERS_STYLE = "others,方正准圆_GBK,68,&H00F2F4F8,&H000000FF,&H00181C24,&H64000000,0,0,0,0,100,100,0,0,1,3.2,1.0,2,20,20,18,1"
+FALLBACK_STYLE = "{name},思源黑体 Heavy,80,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,-1,0,0,0,100,100,0,0,1,4,1.2,2,10,10,10,1"
+OTHERS_STYLE = "others,思源黑体 Heavy,72,&H00F2F4F8,&H000000FF,&H00181C24,&H64000000,0,0,0,0,100,100,0,0,1,3.2,1.0,2,20,20,18,1"
 EVENT_FORMAT = "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text"
 
 
@@ -692,7 +692,7 @@ def build_speaker_ass(
     styles = member_styles(members, configured_styles)
     others_style_line = configured_styles.get(OTHERS_SPEAKER) or ("Style: " + OTHERS_STYLE)
     unison_style_line = configured_styles.get("unison")
-    info = {"WrapStyle": "0", "PlayResX": "640", "PlayResY": "480", "ScaledBorderAndShadow": "yes"}
+    info = {"WrapStyle": "0", "PlayResX": "1920", "PlayResY": "1080", "ScaledBorderAndShadow": "yes", "YCbCr Matrix": "None"}
     info.update({str(k): str(v) for k, v in (config.get("script_info") or {}).items()})
     events, used_default, used_others, used_unison = [], False, False, False
     sortable: list[tuple[int, int, int, str]] = []

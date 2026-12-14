@@ -480,3 +480,34 @@ def collect_dual_asr_hints(
         max_alt_chars=max_alt_chars,
     )
     return {cid: alt_text for cid, _, alt_text, _ in hits if alt_text}
+
+
+_DISPLAY_LEXICAL_PATTERN = re.compile(
+    r"https?://[^\s，。！？、；：））」』]+"
+    r"|[A-Za-z0-9._+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}"
+    r"|\b[A-Za-z0-9\-]+(?:\.[A-Za-z0-9\-]+)*\.[A-Za-z]{2,}\b"
+    r"|(?<!\d)\d+(?:[.,]\d+)+(?!\d)"
+    r"|\b[A-Za-z]+(?:['’\-][A-Za-z]+)+\b"
+)
+_DISPLAY_STRIPPED_PUNCT = frozenset("、，,。．｡､.")
+
+
+def strip_display_punctuation(text: str) -> str:
+    """Remove commas and full stops for display, keeping decimals, emails, URLs, and ?!."""
+    protected: set[int] = set()
+    for match in _DISPLAY_LEXICAL_PATTERN.finditer(text):
+        end = match.end()
+        if text[match.start():end].startswith(("http://", "https://")):
+            while end > match.start() and text[end - 1] in ".!?;":
+                end -= 1
+        protected.update(range(match.start(), end))
+    characters: list[str] = []
+    for index, char in enumerate(text):
+        if index in protected or char not in _DISPLAY_STRIPPED_PUNCT:
+            characters.append(char)
+            continue
+        before = "".join(characters).rstrip()[-1:]
+        after = text[index + 1:].lstrip()[:1]
+        if before.isalnum() and after.isalnum():
+            characters.append(" ")
+    return re.sub(r"\s+", " ", "".join(characters)).strip()

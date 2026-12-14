@@ -822,6 +822,15 @@ class DualAsrPhoneticDiffTests(unittest.TestCase):
                                 "confidence": 0.9,
                             },
                             {
+                                "id": "ov_punct",
+                                "start_time": 4300,
+                                "end_time": 5200,
+                                "speaker": "夕莉",
+                                "original_subtitle": "すごいね、togeradi@interfm.jp。",
+                                "translated_subtitle": "好厉害，确实！",
+                                "confidence": 0.9,
+                            },
+                            {
                                 "id": "ov_dup",
                                 "start_time": 2700,
                                 "end_time": 3900,
@@ -860,6 +869,7 @@ class DualAsrPhoneticDiffTests(unittest.TestCase):
             ass_zh = (wp.workdir / "export/subtitles.zh.ass").read_text(encoding="utf-8")
             ass_ja = (wp.workdir / "export/subtitles.ja.ass").read_text(encoding="utf-8")
             self.assertIn("Dialogue: 1,0:00:03.20,0:00:04.00,2.夕莉,重叠,0,0,0,,真的啊\\Nマジでさ", ass_bi)
+            self.assertIn("Dialogue: 1,0:00:04.30,0:00:05.20,2.夕莉,重叠,0,0,0,,好厉害 确实！\\Nすごいね togeradi@interfm.jp", ass_bi)
             self.assertIn("Dialogue: 1,0:00:03.20,0:00:04.00,2.夕莉,重叠,0,0,0,,真的啊", ass_zh)
             self.assertIn("Dialogue: 1,0:00:03.20,0:00:04.00,2.夕莉,重叠,0,0,0,,マジでさ", ass_ja)
             self.assertNotIn("真的夏天也", ass_bi)
@@ -1180,6 +1190,26 @@ class DualAsrPhoneticDiffTests(unittest.TestCase):
             parts = sent_payloads[0]["messages"][0]["content"]
             self.assertEqual(parts[0]["type"], "input_audio")
             self.assertEqual(parts[1]["type"], "text")
+
+            # Default ASS style follows 無名字幕组通用样式(2026.11.10) (1920x1080 + 思源黑体 Heavy)
+            from modules.official.common.asr_data import ASRDataSeg
+            from modules.official.common.speaker_assign import OTHERS_SPEAKER
+            from modules.official.stage_export.speaker_export import FALLBACK_STYLE, OTHERS_STYLE, CueSpeaker, build_speaker_ass
+
+            self.assertIn("思源黑体 Heavy,80", FALLBACK_STYLE)
+            self.assertIn("思源黑体 Heavy,72", OTHERS_STYLE)
+            default_ass = build_speaker_ass(
+                [ASRDataSeg("テスト", 1000, 2000, "测试"), ASRDataSeg("はい", 2500, 3000, "是的")],
+                [CueSpeaker("", 0.0), CueSpeaker(OTHERS_SPEAKER, 0.9)],
+                members=["理名", "夕莉"],
+                ass_config={},
+                title="style-check",
+            )
+            self.assertIn("PlayResX: 1920", default_ass)
+            self.assertIn("PlayResY: 1080", default_ass)
+            self.assertIn("YCbCr Matrix: None", default_ass)
+            self.assertIn("Style: Default,思源黑体 Heavy,80", default_ass)
+            self.assertIn("Style: others,思源黑体 Heavy,72", default_ass)
         finally:
             shutil.rmtree(tmp_dir, ignore_errors=True)
 

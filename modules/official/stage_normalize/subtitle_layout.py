@@ -6,6 +6,7 @@ import unicodedata
 from typing import Any
 
 from modules.official.common.asr_data import ASRDataSeg, is_dialogue_standalone_response
+from modules.official.common.text_utils import strip_display_punctuation
 
 _SENTENCE_END = re.compile(r"(?:[。！？!?]+|(?<!\d)\.(?![\dA-Za-z]))[」』）》】\"']*")
 _SOURCE_TAILS = (
@@ -16,14 +17,6 @@ _TARGET_TAILS = (
     "这个", "那个", "然后", "顺便说一下", "一定要", "拍到的照片", "将身体", "可以", "和", "与", "的", "把", "将",
 )
 _SOURCE_HEADS = ("位置", "は", "が", "を", "に", "です", "ます", "でした", "ました", "取りました")
-_LEXICAL_PATTERN = re.compile(
-    r"https?://[^\s，。！？、；：））」』]+"
-    r"|[A-Za-z0-9._+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}"
-    r"|\b[A-Za-z0-9\-]+(?:\.[A-Za-z0-9\-]+)*\.[A-Za-z]{2,}\b"
-    r"|(?<!\d)\d+(?:[.,]\d+)+(?!\d)"
-    r"|\b[A-Za-z]+(?:['’\-][A-Za-z]+)+\b"
-)
-_DISPLAY_STRIPPED = frozenset("、，,。．｡､.")
 
 
 def content_key(text: str) -> str:
@@ -32,27 +25,6 @@ def content_key(text: str) -> str:
 
 def ends_sentence(text: str) -> bool:
     return any(not text[match.end():].strip() for match in _SENTENCE_END.finditer(text))
-
-
-def strip_display_punctuation(text: str) -> str:
-    """Remove commas and full stops for display, not decimal points, email/URL syntax or word spelling."""
-    protected: set[int] = set()
-    for match in _LEXICAL_PATTERN.finditer(text):
-        end = match.end()
-        if text[match.start():end].startswith(("http://", "https://")):
-            while end > match.start() and text[end - 1] in ".!?;":
-                end -= 1
-        protected.update(range(match.start(), end))
-    characters: list[str] = []
-    for index, char in enumerate(text):
-        if index in protected or char not in _DISPLAY_STRIPPED:
-            characters.append(char)
-            continue
-        before = "".join(characters).rstrip()[-1:]
-        after = text[index + 1:].lstrip()[:1]
-        if before.isalnum() and after.isalnum():
-            characters.append(" ")
-    return re.sub(r"\s+", " ", "".join(characters)).strip()
 
 
 def _sentence_parts(text: str) -> list[str]:

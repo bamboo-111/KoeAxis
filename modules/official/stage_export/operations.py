@@ -16,7 +16,7 @@ from modules.official.common.align_validation import aligned_manifest_to_asr_dat
 from modules.official.common.asr_data import ASRData, ASRDataSeg, load_optimizer_export_source
 from modules.official.common.config_helpers import PROJECT_ROOT, ensure_work_inside_project
 from modules.official.common.models import WorkPaths
-from modules.official.common.text_utils import to_kana_reading
+from modules.official.common.text_utils import strip_display_punctuation, to_kana_reading
 from modules.official.common.storage import (
     ensure_directory,
     load_aligned_segments,
@@ -254,9 +254,11 @@ def _load_overlay_cues(work_paths: WorkPaths, segments: list[ASRDataSeg]) -> lis
         orig = str(item.get("original_subtitle") or "").strip()
         trans = str(item.get("translated_subtitle") or "").strip()
         speaker = str(item.get("speaker") or "").strip()
-        if e_ms <= s_ms or s_ms < 0 or not orig or not trans or not speaker:
+        orig_disp = strip_display_punctuation(orig)
+        trans_disp = strip_display_punctuation(trans)
+        if e_ms <= s_ms or s_ms < 0 or not orig_disp or not trans_disp or not speaker:
             continue
-        orig_kana = to_kana_reading(orig)
+        orig_kana = to_kana_reading(orig_disp)
         if len(orig_kana) < 3:
             continue
         near_kana = "".join(k for ss, ee, k in seg_kana if ee >= s_ms - 800 and ss <= e_ms + 800)
@@ -268,7 +270,7 @@ def _load_overlay_cues(work_paths: WorkPaths, segments: list[ASRDataSeg]) -> lis
             )
             if (matched / len(orig_kana)) >= 0.72:
                 continue
-        out.append((ASRDataSeg(orig, s_ms, e_ms, trans), CueSpeaker(speaker, 0.8)))
+        out.append((ASRDataSeg(orig_disp, s_ms, e_ms, trans_disp), CueSpeaker(speaker, 0.8)))
     return out
 
 
