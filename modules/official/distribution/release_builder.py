@@ -17,6 +17,13 @@ CATALOG = "module-registry/real_chain_runner/catalog-real-chain-runner-312.json"
 PROFILE = "module-registry/real_chain_runner/contracts-real-chain-runner-312.json"
 OPS_CATALOG = "module-registry/ops/catalog-ops.json"
 OPS_PROFILE = "module-registry/ops/contracts-ops.json"
+SYNC_CATALOGS = (
+    "module-registry/real_chain_runner/catalog-real-chain-runner.json",
+    "module-registry/real_chain_runner/catalog-real-chain-runner-312.json",
+    "module-registry/real_chain_runner/catalog-real-chain-runner-312-linux.json",
+    "module-registry/ops/catalog-ops.json",
+)
+_TEXT_EOL_SUFFIXES = (".py", ".json", ".md", ".csv", ".txt", ".yml", ".yaml", ".sh")
 EXCLUDED = {"runs", "ledger", "docs", "experiments", "verify-out", "tests", "verification_gold54", "temporary"}
 WORKSPACE_EXCEPTIONS = frozenset()
 LEGACY_EXCEPTIONS = frozenset()
@@ -313,6 +320,58 @@ def create_stage(result, root, legacy_root=None, stage=None, archive=None):
     return manifest
 
 
+def sync_catalogs(root: str | Path, catalogs: tuple[str, ...] | list[str] = SYNC_CATALOGS) -> dict[str, Any]:
+    """Recompute content_files[].sha256 & record content_digest across official catalogs and check LF."""
+    from host.contracts import digest as canonical_digest
+
+    root_path = Path(root)
+    counts: dict[str, int] = {}
+    crlf_seen: set[str] = set()
+    checked_paths: set[str] = set()
+
+    for rel_cat in catalogs:
+        cat_path = safe(root_path, rel_cat)
+        if not cat_path.is_file():
+            continue
+        data = json.loads(cat_path.read_text(encoding="utf-8"))
+        impls = data.get("implementations") if isinstance(data, dict) else None
+        if not isinstance(impls, list):
+            raise ValueError(f"Invalid implementations list in {rel_cat}")
+        updated = 0
+        for rec in impls:
+            if not isinstance(rec, dict):
+                continue
+            changed = False
+            for item in rec.get("content_files") or []:
+                rel = item.get("path") if isinstance(item, dict) else None
+                if not rel:
+                    continue
+                target = safe(root_path, rel)
+                if not target.is_file():
+                    continue
+                if rel not in checked_paths:
+                    checked_paths.add(rel)
+                    if rel.endswith(_TEXT_EOL_SUFFIXES) and b"\r\n" in target.read_bytes():
+                        crlf_seen.add(rel)
+                new_sha = digest(target)
+                if item.get("sha256") != new_sha:
+                    item["sha256"] = new_sha
+                    changed = True
+            if changed:
+                rec["content_digest"] = canonical_digest({k: v for k, v in rec.items() if k != "content_digest"})
+                updated += 1
+        if updated:
+            cat_path.write_text(
+                json.dumps(data, ensure_ascii=False, indent=2) + "\n",
+                encoding="utf-8",
+                newline="\n",
+            )
+        counts[rel_cat] = updated
+
+    crlf_files = sorted(crlf_seen)
+    return {"catalogs": counts, "crlf_files": crlf_files, "ok": not crlf_files}
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", default=str(ROOT))
@@ -323,11 +382,16 @@ def main(argv=None):
     group.add_argument("--check", action="store_true", help="read-only; emit audit JSON")
     group.add_argument("--audit-output", help="write audit JSON only")
     group.add_argument("--stage", help="create a new staging directory")
+    group.add_argument("--sync-catalogs", action="store_true", help="sync catalog sha256/content_digest and check LF")
     parser.add_argument("--archive", help="optional new deterministic tar.gz path, requires --stage")
     args = parser.parse_args(argv)
     try:
         if args.archive and not args.stage:
             raise ValueError("archive requires stage")
+        if args.sync_catalogs:
+            result = sync_catalogs(args.root)
+            sys.stdout.write(json.dumps(result, ensure_ascii=True, sort_keys=True, indent=2) + "\n")
+            return 0 if result["ok"] else 1
         result = analyze(args.root, args.catalog, args.profile, args.legacy_root)
         failed = bool(result["catalog_errors"] or result["policy_conflicts"] or result["parse_errors"])
         if args.stage and not failed:

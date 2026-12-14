@@ -282,6 +282,44 @@ class Phase4OpsTests(unittest.TestCase):
             saved = app.load(job["id"])
             self.assertEqual(saved["state"], "completed")
 
+    def test_sync_catalogs_recomputes_sha_and_digest(self):
+        from host.contracts import digest as canonical_digest
+
+        with tempfile.TemporaryDirectory(dir=os.environ.get("PI_SCRATCH_DIR")) as tmp:
+            root = Path(tmp)
+            src = root / "modules/official/demo.py"
+            src.parent.mkdir(parents=True)
+            src.write_text("VALUE = 1\n", encoding="utf-8", newline="\n")
+            cat_rel = "module-registry/real_chain_runner/catalog-demo.json"
+            cat_path = root / cat_rel
+            cat_path.parent.mkdir(parents=True)
+            rec = {
+                "module_id": "demo.mod",
+                "implementation_id": "official-demo",
+                "version": "0.1.0",
+                "content_files": [{"path": "modules/official/demo.py", "sha256": "0" * 64}],
+            }
+            rec["content_digest"] = "1" * 64
+            cat_path.write_text(
+                json.dumps({"implementations": [rec]}, ensure_ascii=False, indent=2) + "\n",
+                encoding="utf-8",
+                newline="\n",
+            )
+
+            res = release_builder.sync_catalogs(root, catalogs=[cat_rel])
+            self.assertTrue(res["ok"])
+            self.assertEqual(res["crlf_files"], [])
+            self.assertEqual(res["catalogs"], {cat_rel: 1})
+
+            synced = json.loads(cat_path.read_text(encoding="utf-8"))["implementations"][0]
+            expected_sha = hashlib.sha256(src.read_bytes()).hexdigest()
+            self.assertEqual(synced["content_files"][0]["sha256"], expected_sha)
+            self.assertEqual(
+                synced["content_digest"],
+                canonical_digest({k: v for k, v in synced.items() if k != "content_digest"}),
+            )
+            self.assertNotIn(b"\r\n", cat_path.read_bytes())
+
 
 if __name__ == "__main__":
     unittest.main()

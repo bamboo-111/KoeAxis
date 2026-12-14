@@ -46,6 +46,7 @@ from modules.official.provider_text_llm.telemetry import (
     resolve_llm_workers,
     resolve_stage_reasoning_effort,
     read_gemini_slots,
+    call_version,
     scrub,
     update_progress,
 )
@@ -60,15 +61,7 @@ SPEAKER_NPZ_ENV = "REAL_CHAIN_LLM_SPEAKER_NPZ"
 SOURCE_AUDIO_ENV = "REAL_CHAIN_LLM_SOURCE_AUDIO"
 SPEAKER_RESOURCE_ENVS = (SPEAKER_ENROLL_ENV, SPEAKER_NPZ_ENV, SOURCE_AUDIO_ENV)
 
-
-def _call_version(api: Any, target_op: str, default_version: str) -> str | None:
-    calls = (getattr(api, "declaration", None) or {}).get("calls") or []
-    for entry in calls:
-        text = str(entry)
-        op, _, ver = text.partition("@")
-        if op == target_op:
-            return ver or default_version
-    return None
+_call_version = call_version
 
 
 def _blank(

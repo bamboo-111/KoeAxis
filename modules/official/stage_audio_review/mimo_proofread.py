@@ -2,18 +2,25 @@
 from __future__ import annotations
 
 import copy
+import difflib
+import json
+import logging
+import re
 import time
 from concurrent.futures import Future, ThreadPoolExecutor, as_completed, wait
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Callable
 
-from modules.official.common.storage import ensure_directory
+from modules.official.common.speaker_assign import OTHERS_SPEAKER
+from modules.official.common.storage import ensure_directory, write_json_atomic
+from modules.official.common.text_utils import to_kana_reading
 from modules.official.provider_audio_llm import mimo_requests as _mimo_requests
 from modules.official.stage_audio_review import mimo_audio as _mimo_audio
 from modules.official.stage_audio_review import mimo_checkpoints as _mimo_checkpoints
 from modules.official.stage_audio_review import mimo_inputs as _mimo_inputs
 from modules.official.stage_audio_review import mimo_outputs as _mimo_outputs
+from modules.official.stage_audio_review.dual_asr_diff import select_overlap_hotspot_ids
 from modules.official.stage_audio_review.mimo_application import evaluate_stage2_suggestion
 from modules.official.stage_audio_review.mimo_candidates import (
     build_manifest_suspect_report,
@@ -47,6 +54,12 @@ from modules.official.stage_audio_review.mimo_guards import (
 )
 
 CACHE_PREWARM_DELAY_S = 2.0
+OVERLAP_CONFIDENCE_THRESHOLD = 0.85
+OVERLAP_MIN_KANA_LEN = 3
+OVERLAP_MAX_BATCHES = 24
+OVERLAP_MAIN_DEDUP_RECALL = 0.72
+_OVERLAP_KANA_RE = re.compile(r"[\u3040-\u30ff\uff66-\uff9d]")
+LOGGER = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -637,9 +650,372 @@ def _neighbor_item(
     return item
 
 
+def _parse_overlap_json(raw_text: str) -> dict[str, Any]:
+    text = str(raw_text or "").strip()
+    fenced = re.search(r"```(?:json)?\s*([\s\S]*?)\s*```", text)
+    if fenced:
+        text = fenced.group(1).strip()
+    try:
+        parsed = json.loads(text)
+    except json.JSONDecodeError:
+        start = text.find("{")
+        end = text.rfind("}")
+        if start >= 0 and end > start:
+            parsed = json.loads(text[start : end + 1])
+        else:
+            raise
+    if not isinstance(parsed, dict):
+        raise ValueError("Overlap response is not a JSON object")
+    return parsed
+
+
+def _resolve_complementary_speaker(
+    speaker_track: Any,
+    abs_start_ms: int,
+    abs_end_ms: int,
+    parent_speaker: str,
+    llm_speaker: str,
+) -> str:
+    members = [m for m in (getattr(speaker_track, "members", []) or []) if m != OTHERS_SPEAKER]
+    if speaker_track is not None and members:
+        scores = speaker_track.span_scores(abs_start_ms / 1000.0, abs_end_ms / 1000.0, pad=0.05)
+        raw_members = list(getattr(speaker_track, "members", []) or [])
+        ranked = sorted(
+            [(float(scores[idx]), name) for idx, name in enumerate(raw_members) if name != OTHERS_SPEAKER],
+            reverse=True,
+        )
+        if ranked:
+            if parent_speaker and ranked[0][1] == parent_speaker and len(ranked) >= 2:
+                return ranked[1][1]
+            return ranked[0][1]
+    clean_llm = str(llm_speaker or "").strip()
+    if clean_llm and clean_llm not in {"unknown", "?"} and (not members or clean_llm in members):
+        return clean_llm
+    return ""
+
+
+def _overlap_is_main_duplicate(orig_kana: str, abs_start_ms: int, abs_end_ms: int, branch: dict[str, Any]) -> bool:
+    if not orig_kana:
+        return True
+    chunks: list[str] = []
+    for key in sorted((str(k) for k in branch if str(k).isdigit()), key=int):
+        item = branch.get(key)
+        if not isinstance(item, dict):
+            continue
+        try:
+            s_ms = int(item.get("start_time", 0))
+            e_ms = int(item.get("end_time", 0))
+        except (TypeError, ValueError):
+            continue
+        if e_ms >= abs_start_ms - 800 and s_ms <= abs_end_ms + 800:
+            chunks.append(to_kana_reading(str(item.get("original_subtitle") or "")))
+    near_kana = "".join(chunks)
+    if not near_kana:
+        return False
+    if orig_kana in near_kana:
+        return True
+    matched = sum(
+        blk.size for blk in difflib.SequenceMatcher(None, orig_kana, near_kana, autojunk=False).get_matching_blocks()
+    )
+    return (matched / max(1, len(orig_kana))) >= OVERLAP_MAIN_DEDUP_RECALL
+
+
+def _attach_entry_speakers(entries: dict[str, Any], speaker_track: Any) -> dict[str, Any]:
+    if speaker_track is None:
+        return entries
+    raw_members = list(getattr(speaker_track, "members", []) or [])
+    non_other = [(idx, name) for idx, name in enumerate(raw_members) if name != OTHERS_SPEAKER]
+    if not non_other:
+        return entries
+    enriched: dict[str, Any] = {}
+    for cid, item in entries.items():
+        if not isinstance(item, dict):
+            enriched[cid] = item
+            continue
+        copy_item = dict(item)
+        if not str(copy_item.get("speaker") or "").strip():
+            try:
+                s_ms = int(item.get("start_time", 0))
+                e_ms = int(item.get("end_time", 0))
+                if e_ms > s_ms:
+                    sc = speaker_track.span_scores(s_ms / 1000.0, e_ms / 1000.0, pad=0.05)
+                    ranked = sorted([(float(sc[idx]), name) for idx, name in non_other], reverse=True)
+                    if len(ranked) >= 2 and (ranked[0][0] - ranked[1][0]) >= 0.05:
+                        copy_item["speaker"] = ranked[0][1]
+                    elif len(ranked) == 1:
+                        copy_item["speaker"] = ranked[0][1]
+            except (TypeError, ValueError):
+                pass
+        enriched[cid] = copy_item
+    return enriched
+
+
+def _resolve_overlap_max_batches(segments: list[dict[str, Any]], max_batches: int | None) -> int:
+    if max_batches is not None:
+        return int(max_batches)
+    max_end_s = 0.0
+    for seg in segments:
+        if not isinstance(seg, dict):
+            continue
+        try:
+            max_end_s = max(max_end_s, float(seg.get("global_end_time", 0.0) or 0.0))
+        except (TypeError, ValueError):
+            continue
+    if max_end_s <= 0.0:
+        return OVERLAP_MAX_BATCHES
+    return min(48, max(16, int(round(max_end_s / 60.0))))
+
+
+def _filter_overlap_candidates(
+    ordered_report: list[dict[str, Any]],
+    branch: dict[str, Any],
+    speaker_track: Any,
+    confidence_threshold: float,
+) -> list[dict[str, Any]]:
+    candidates: list[dict[str, Any]] = []
+    for b_rep in ordered_report:
+        if b_rep.get("status") != "completed":
+            continue
+        clip_start_ms = int(b_rep.get("clip_start_ms", 0) or 0)
+        clip_end_ms = int(b_rep.get("clip_end_ms", 0) or 0)
+        parent_speakers = b_rep.get("parent_speakers") if isinstance(b_rep.get("parent_speakers"), dict) else {}
+        for ov in b_rep.get("raw_overlaps") or []:
+            if not isinstance(ov, dict):
+                continue
+            conf = coerce_confidence(ov.get("confidence"), default=0.0)
+            if conf < confidence_threshold:
+                continue
+            orig = clean_placeholder_value(str(ov.get("original_subtitle") or ""))
+            trans = clean_placeholder_value(str(ov.get("translated_subtitle") or ""))
+            if not orig or not trans or bool(_OVERLAP_KANA_RE.search(trans)):
+                continue
+            orig_kana = to_kana_reading(orig)
+            if len(orig_kana) < OVERLAP_MIN_KANA_LEN:
+                continue
+            try:
+                s_off_ms = int(round(float(ov.get("start_offset_s", 0.0) or 0.0) * 1000))
+                e_off_ms = int(round(float(ov.get("end_offset_s", 0.0) or 0.0) * 1000))
+            except (TypeError, ValueError):
+                continue
+            abs_s = max(clip_start_ms, clip_start_ms + s_off_ms)
+            abs_e = min(clip_end_ms, clip_start_ms + e_off_ms)
+            dur = abs_e - abs_s
+            if dur < 250 or dur > 8000 or _overlap_is_main_duplicate(orig_kana, abs_s, abs_e, branch):
+                continue
+            parent_id = str(ov.get("parent_id") or "").strip()
+            parent_spk = str(parent_speakers.get(parent_id) or "")
+            if not parent_spk and parent_id in branch and isinstance(branch[parent_id], dict):
+                parent_spk = str(branch[parent_id].get("speaker") or "")
+            speaker = _resolve_complementary_speaker(
+                speaker_track,
+                abs_s,
+                abs_e,
+                parent_spk,
+                str(ov.get("speaker") or ""),
+            )
+            if not speaker:
+                continue
+            candidates.append({
+                "parent_id": parent_id,
+                "start_time": abs_s,
+                "end_time": abs_e,
+                "speaker": speaker,
+                "original_subtitle": orig,
+                "translated_subtitle": trans,
+                "confidence": round(conf, 3),
+                "reason": str(ov.get("reason") or "").strip()[:160],
+                "_kana": orig_kana,
+            })
+    return candidates
+
+
+def _dedupe_overlap_candidates(candidates: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    ranked = sorted(candidates, key=lambda c: (-c["confidence"], -len(c["_kana"]), c["start_time"]))
+    accepted: list[dict[str, Any]] = []
+    for cand in ranked:
+        if any(
+            prev["end_time"] >= cand["start_time"] - 500
+            and prev["start_time"] <= cand["end_time"] + 500
+            and difflib.SequenceMatcher(None, cand["_kana"], prev["_kana"], autojunk=False).ratio() >= 0.65
+            for prev in accepted
+        ):
+            continue
+        accepted.append(cand)
+    accepted.sort(key=lambda c: (c["start_time"], c["end_time"]))
+    final_items = []
+    for idx, item in enumerate(accepted, 1):
+        clean_item = {k: v for k, v in item.items() if k != "_kana"}
+        clean_item["id"] = f"ov_{idx}"
+        final_items.append(clean_item)
+    return final_items
+
+
+def run_overlap_recovery_pass(
+    *,
+    client: Any,
+    config: MiMoConfig,
+    segments: list[dict[str, Any]],
+    branch: dict[str, Any],
+    glossary: list[dict[str, str]],
+    output_dir: Path,
+    speaker_track: Any,
+    secondary_payload: dict[str, Any] | None,
+    workers: int = 4,
+    max_retries: int = 2,
+    base_delay: float = 2.0,
+    max_delay: float = 8.0,
+    confidence_threshold: float = OVERLAP_CONFIDENCE_THRESHOLD,
+    max_batches: int | None = None,
+    resume: bool = True,
+) -> dict[str, Any]:
+    """Run multimodal overlap speech recovery and persist sidecar overlap_subtitles.json."""
+    ensure_directory(output_dir)
+    sidecar_path = output_dir / "overlap_subtitles.json"
+    report_path = output_dir / "overlap_review_report.json"
+
+    members = [m for m in (getattr(speaker_track, "members", []) or []) if m != OTHERS_SPEAKER]
+    hotspot_scores = select_overlap_hotspot_ids(branch, secondary_payload, speaker_track)
+    if len(members) < 2 or not hotspot_scores:
+        write_json_atomic(sidecar_path, {"schema": "overlap-subtitles/v1", "items": []})
+        write_json_atomic(report_path, [])
+        return {"hotspots": len(hotspot_scores), "batches": 0, "items": 0}
+
+    effective_max_batches = _resolve_overlap_max_batches(segments, max_batches)
+    sorted_ids = sorted(hotspot_scores, key=int)
+    raw_batches = _mimo_audio.build_nearby_audio_batches(
+        subtitle_ids=sorted_ids,
+        segments=segments,
+        translated=branch,
+        context_subtitles=1,
+        batch_size=6,
+        max_gap_s=8.0,
+        max_span_s=22.0,
+    )
+    if effective_max_batches > 0 and len(raw_batches) > effective_max_batches:
+        scored_batches = sorted(
+            raw_batches,
+            key=lambda ids: (-max(hotspot_scores.get(cid, 0.0) for cid in ids), int(ids[0])),
+        )[:effective_max_batches]
+        batches = sorted(scored_batches, key=lambda ids: int(ids[0]))
+    else:
+        batches = raw_batches
+
+    existing_report: list[dict[str, Any]] = []
+    if resume and report_path.is_file():
+        try:
+            loaded = json.loads(report_path.read_text(encoding="utf-8"))
+            if isinstance(loaded, list):
+                existing_report = [r for r in loaded if isinstance(r, dict)]
+        except (OSError, ValueError):
+            existing_report = []
+
+    by_batch_id = {str(item.get("batch_id") or ""): item for item in existing_report if item.get("batch_id")}
+    clips_dir = output_dir / "overlap-audio-clips"
+    ensure_directory(clips_dir)
+
+    pending: list[tuple[str, list[str]]] = []
+    for batch_ids in batches:
+        bid = ",".join(batch_ids)
+        prev = by_batch_id.get(bid)
+        if prev is not None and prev.get("status") == "completed":
+            continue
+        pending.append((bid, batch_ids))
+
+    def _run_batch(bid: str, batch_ids: list[str]) -> dict[str, Any]:
+        started = time.monotonic()
+        anchor_id = batch_ids[0]
+        segment = _mimo_audio.segment_for_subtitle_id(anchor_id, segments, branch)
+        nearby = _mimo_audio.nearby_entries_for_subtitle_ids(batch_ids, branch, 1)
+        nearby = _attach_entry_speakers(nearby, speaker_track)
+        audio_path = Path(str(segment.get("audio_path", "")))
+        clip_path, clip_meta = _mimo_audio.write_nearby_audio_clip(
+            subtitle_id="ov_" + anchor_id,
+            segment=segment,
+            entries=nearby,
+            audio_path=audio_path,
+            clips_dir=clips_dir,
+            padding_s=1.5,
+        )
+        source_audio_path = Path(str(segment.get("source_audio_path", "")))
+        try:
+            using_source = source_audio_path.exists() and audio_path.resolve() == source_audio_path.resolve()
+        except OSError:
+            using_source = False
+        seg_global_start_ms = 0 if using_source else int(round(float(segment.get("global_start_time", 0.0)) * 1000))
+        clip_start_ms = seg_global_start_ms + int(round(clip_meta["start_s"] * 1000))
+        clip_end_ms = seg_global_start_ms + int(round(clip_meta["end_s"] * 1000))
+
+        relevant_glossary = _mimo_audio.filter_glossary(glossary, nearby, 60)
+        raw_content, usage = _mimo_requests.call_mimo_overlap_audio_with_retries(
+            client=client,
+            config=config,
+            clip_path=clip_path,
+            clip_start_ms=clip_start_ms,
+            clip_duration_s=clip_meta["duration_s"],
+            nearby_entries=nearby,
+            members=members,
+            glossary_entries=relevant_glossary,
+            max_retries=max_retries,
+            base_delay=base_delay,
+            max_delay=max_delay,
+        )
+        parsed = _parse_overlap_json(raw_content)
+        raw_overlaps = parsed.get("overlaps") if isinstance(parsed.get("overlaps"), list) else []
+        parent_speakers = {str(cid): str((item or {}).get("speaker") or "") for cid, item in nearby.items() if isinstance(item, dict)}
+        return {
+            "batch_id": bid,
+            "status": "completed",
+            "target_ids": batch_ids,
+            "clip_start_ms": clip_start_ms,
+            "clip_end_ms": clip_end_ms,
+            "clip_duration_s": clip_meta["duration_s"],
+            "parent_speakers": parent_speakers,
+            "usage": _mimo_requests.usage_to_dict(usage),
+            "elapsed_ms": int((time.monotonic() - started) * 1000),
+            "raw_overlaps": [ov for ov in raw_overlaps if isinstance(ov, dict)],
+        }
+
+    if pending:
+        with ThreadPoolExecutor(max_workers=max(1, workers)) as executor:
+            futures = _submit_with_cache_prewarm(
+                pending,
+                lambda pair: executor.submit(_run_batch, pair[0], pair[1]),
+            )
+            for future in as_completed(futures):
+                bid, batch_ids = futures[future]
+                try:
+                    item_report = future.result()
+                except Exception as exc:  # noqa: BLE001 - overlap pass degrades safely without failing audio_review
+                    LOGGER.warning("Overlap recovery batch %s degraded: %s", bid, exc)
+                    item_report = {
+                        "batch_id": bid,
+                        "status": "failed",
+                        "target_ids": batch_ids,
+                        "error": str(exc)[:240],
+                        "raw_overlaps": [],
+                    }
+                by_batch_id[bid] = item_report
+                ordered_report = [by_batch_id[",".join(b)] for b in batches if ",".join(b) in by_batch_id]
+                write_json_atomic(report_path, ordered_report)
+
+    ordered_report = [by_batch_id[",".join(b)] for b in batches if ",".join(b) in by_batch_id]
+    write_json_atomic(report_path, ordered_report)
+
+    candidates = _filter_overlap_candidates(ordered_report, branch, speaker_track, confidence_threshold)
+    final_items = _dedupe_overlap_candidates(candidates)
+
+    write_json_atomic(sidecar_path, {"schema": "overlap-subtitles/v1", "items": final_items})
+    return {
+        "hotspots": len(hotspot_scores),
+        "batches": len(batches),
+        "items": len(final_items),
+    }
+
+
 __all__ = [
     "CACHE_PREWARM_DELAY_S",
     "MiMoConfig",
+    "OVERLAP_CONFIDENCE_THRESHOLD",
     "SegmentResult",
     "SegmentTask",
     "load_pipeline_inputs",
@@ -648,6 +1024,7 @@ __all__ = [
     "parse_extra_body",
     "process_stage1_text_task",
     "process_stage2_nearby_audio_batch_task",
+    "run_overlap_recovery_pass",
     "run_two_stage_nearby",
     "suspect_types_need_audio_review",
     "translated_duration_ms",

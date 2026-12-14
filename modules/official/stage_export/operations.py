@@ -1,6 +1,7 @@
 """Official Host entry for stage.export/run (SRT, speaker ASS, canvas geometry, post-export quality)."""
 from __future__ import annotations
 
+import difflib
 import importlib.util
 import json
 import logging
@@ -15,6 +16,7 @@ from modules.official.common.align_validation import aligned_manifest_to_asr_dat
 from modules.official.common.asr_data import ASRData, ASRDataSeg, load_optimizer_export_source
 from modules.official.common.config_helpers import PROJECT_ROOT, ensure_work_inside_project
 from modules.official.common.models import WorkPaths
+from modules.official.common.text_utils import to_kana_reading
 from modules.official.common.storage import (
     ensure_directory,
     load_aligned_segments,
@@ -231,6 +233,45 @@ def _finalize_exports(
     return ready
 
 
+def _load_overlay_cues(work_paths: WorkPaths, segments: list[ASRDataSeg]) -> list[tuple[ASRDataSeg, CueSpeaker]]:
+    sidecar = work_paths.workdir / "experiments/mimo-proofread/overlap_subtitles.json"
+    if not sidecar.is_file():
+        return []
+    payload = read_json(sidecar, default={})
+    raw_items = payload.get("items") if isinstance(payload, dict) else None
+    if not isinstance(raw_items, list) or not raw_items:
+        return []
+    seg_kana = [(int(s.start_time), int(s.end_time), to_kana_reading(str(s.text or ""))) for s in segments]
+    out: list[tuple[ASRDataSeg, CueSpeaker]] = []
+    for item in raw_items:
+        if not isinstance(item, dict):
+            continue
+        try:
+            s_ms = int(item.get("start_time", 0))
+            e_ms = int(item.get("end_time", 0))
+        except (TypeError, ValueError):
+            continue
+        orig = str(item.get("original_subtitle") or "").strip()
+        trans = str(item.get("translated_subtitle") or "").strip()
+        speaker = str(item.get("speaker") or "").strip()
+        if e_ms <= s_ms or s_ms < 0 or not orig or not trans or not speaker:
+            continue
+        orig_kana = to_kana_reading(orig)
+        if len(orig_kana) < 3:
+            continue
+        near_kana = "".join(k for ss, ee, k in seg_kana if ee >= s_ms - 800 and ss <= e_ms + 800)
+        if near_kana:
+            if orig_kana in near_kana:
+                continue
+            matched = sum(
+                blk.size for blk in difflib.SequenceMatcher(None, orig_kana, near_kana, autojunk=False).get_matching_blocks()
+            )
+            if (matched / len(orig_kana)) >= 0.72:
+                continue
+        out.append((ASRDataSeg(orig, s_ms, e_ms, trans), CueSpeaker(speaker, 0.8)))
+    return out
+
+
 def _write_speaker_ass(
     work_paths: WorkPaths,
     asr_data: ASRData,
@@ -250,6 +291,7 @@ def _write_speaker_ass(
         segments = list(asr_data.segments)
         labels = list(assigner.label_cues(segments))
         norm_manifest = read_json(work_paths.normalized_manifest, default={})
+        explicit_indices: set[int] = set()
         if isinstance(norm_manifest, dict):
             norm_keys = sorted(
                 (str(k) for k in norm_manifest if isinstance(norm_manifest.get(k), dict)),
@@ -259,6 +301,41 @@ def _write_speaker_ass(
                 explicit = str((norm_manifest.get(key) or {}).get("speaker") or "").strip()
                 if explicit:
                     labels[idx] = CueSpeaker(speaker=explicit, margin=max(labels[idx].margin, 1.0))
+                    explicit_indices.add(idx)
+        split_manifest = read_json(work_paths.split_manifest, default={})
+        if isinstance(split_manifest, dict) and split_manifest:
+            llm_entries: list[tuple[int, int, str]] = []
+            for entry in split_manifest.values():
+                if not isinstance(entry, dict) or entry.get("speaker_source") != "llm":
+                    continue
+                llm_speaker = str(entry.get("speaker") or "").strip()
+                s_ms = int(entry.get("start_time", 0) or 0)
+                e_ms = int(entry.get("end_time", 0) or 0)
+                if llm_speaker and e_ms > s_ms:
+                    llm_entries.append((s_ms, e_ms, llm_speaker))
+            if llm_entries:
+                for idx, seg in enumerate(segments):
+                    if idx in explicit_indices:
+                        continue
+                    seg_s = int(seg.start_time)
+                    seg_e = int(seg.end_time)
+                    seg_dur = max(1, seg_e - seg_s)
+                    exact = [spk for s_ms, e_ms, spk in llm_entries if s_ms == seg_s and e_ms == seg_e]
+                    chosen_llm = ""
+                    if len(exact) == 1:
+                        chosen_llm = exact[0]
+                    elif not exact:
+                        overlaps = [
+                            spk
+                            for s_ms, e_ms, spk in llm_entries
+                            if min(seg_e, e_ms) - max(seg_s, s_ms) > 0
+                            and (min(seg_e, e_ms) - max(seg_s, s_ms)) / max(1, min(seg_dur, e_ms - s_ms)) >= 0.70
+                        ]
+                        if len(overlaps) == 1:
+                            chosen_llm = overlaps[0]
+                    if chosen_llm:
+                        labels[idx] = CueSpeaker(speaker=chosen_llm, margin=max(labels[idx].margin, 0.5))
+        overlay_cues = _load_overlay_cues(work_paths, segments)
         ass_config = load_enrollment(speaker_enroll).ass
         title = _load_project_metadata(work_paths).get("source_name", "") or work_paths.workdir.name
         text = build_speaker_ass(
@@ -267,6 +344,7 @@ def _write_speaker_ass(
             members=assigner.members,
             ass_config=ass_config,
             title=title,
+            overlay_cues=overlay_cues,
         )
         zh_text = build_speaker_ass(
             segments,
@@ -275,6 +353,7 @@ def _write_speaker_ass(
             ass_config=ass_config,
             title=title,
             language_mode="zh",
+            overlay_cues=overlay_cues,
         )
         ja_text = build_speaker_ass(
             segments,
@@ -283,6 +362,7 @@ def _write_speaker_ass(
             ass_config=ass_config,
             title=title,
             language_mode="ja",
+            overlay_cues=overlay_cues,
         )
     except Exception as exc:  # noqa: BLE001 - matching legacy optional ASS log behavior
         LOGGER.warning("Speaker ASS export skipped: %s", exc)

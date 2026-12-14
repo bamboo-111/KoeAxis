@@ -1,0 +1,887 @@
+"""Dual-ASR phonetic diff, direction 1-3, and overlap recovery tests."""
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+
+class DualAsrPhoneticDiffTests(unittest.TestCase):
+    def test_homophone_and_boundary_suppression_vs_real_mismatch(self):
+        from modules.official.stage_audio_review.dual_asr_diff import (
+            DUAL_ASR_SUSPECT_TYPE,
+            annotate_translated_with_dual_asr,
+            is_phonetic_mismatch,
+        )
+        from modules.official.stage_audio_review.mimo_candidates import build_manifest_suspect_report
+        from modules.official.provider_audio_llm.mimo_requests import _prompt_nearby_entries
+
+        # Pure kanji/kana or InterFM equivalence must NOT flag
+        flagged_eq, _ = is_phonetic_mismatch("InterFM、分かるかな。", "インターFMわかるかな", "インターFMわかるかな")
+        self.assertFalse(flagged_eq)
+
+        # Boundary shift covered in padded window must NOT flag
+        flagged_shift, _ = is_phonetic_mismatch("本当に大丈夫だよ", "本当に", "本当に大丈夫だよありがとう")
+        self.assertFalse(flagged_shift)
+
+        # Real misrecognition ("お座りなのかな" vs "お座りの方が", "猫だよ" vs "デコだよ") MUST flag
+        flagged_real, info = is_phonetic_mismatch("お座りなのかな", "お座りの方が", "お座りの方が")
+        self.assertTrue(flagged_real, info)
+
+        translated = {
+            "1": {
+                "start_time": 1000,
+                "end_time": 3000,
+                "original_subtitle": "お座りなのかな。",
+                "translated_subtitle": "是坐着吗。",
+            },
+            "2": {
+                "start_time": 3500,
+                "end_time": 5500,
+                "original_subtitle": "分かるよね。",
+                "translated_subtitle": "能明白吧。",
+            },
+        }
+        secondary_payload = {
+            "schema": "dual-asr-secondary-v1",
+            "words": [
+                {"start_ms": 1100, "end_ms": 1800, "text": "お座りの方が", "punctuation": "。"},
+                {"start_ms": 3600, "end_ms": 4800, "text": "わかるよね", "punctuation": "。"},
+            ],
+        }
+        stats = annotate_translated_with_dual_asr(translated, secondary_payload)
+        self.assertEqual(stats["mismatch_ids"], ["1"])
+        self.assertIn(DUAL_ASR_SUSPECT_TYPE, translated["1"]["suspect_types"])
+        self.assertEqual(translated["1"]["asr_alt_text"], "お座りの方が。")
+        self.assertNotIn(DUAL_ASR_SUSPECT_TYPE, translated["2"].get("suspect_types", []))
+
+        # Ensure funnel purification NEVER drops asr_dual_mismatch
+        report = build_manifest_suspect_report(
+            translated,
+            confidence_threshold=0.75,
+            filter_rule_only_entities=True,
+        )
+        self.assertEqual(report[0]["suspect_ids"], ["1"])
+
+        # Ensure asr_alt_text is forwarded to Stage-2 audio prompt for target IDs
+        compact = _prompt_nearby_entries(translated, {"1": translated["1"]})
+        self.assertEqual(compact["1"]["asr_alt_text"], "お座りの方が。")
+        self.assertNotIn("asr_alt_text", compact["2"])
+
+    def test_protected_short_adjacent_same_token_does_not_clamp_to_1ms(self):
+        from modules.official.common.asr_data import ASRDataSeg
+        from modules.official.stage_split import bridge_guards
+        from modules.official.stage_split.splitter_display import extend_protected_short_display_durations
+
+        normalize = lambda s: re.sub(r"[\s。、！？]", "", s)
+        src = [
+            ASRDataSeg("はい。", 556579, 556732),
+            ASRDataSeg("はい。", 556850, 556996),
+            ASRDataSeg("うん", 581741, 581940),
+            ASRDataSeg("うん。", 582059, 582292),
+        ]
+        res = [ASRDataSeg(s.text, s.start_time, s.end_time) for s in src]
+        res = bridge_guards.extract_protected_short_responses(
+            src, res, normalize_content=normalize,
+            new_asr_data_seg=lambda cls, **kw: cls(**kw),
+        )
+        res = extend_protected_short_display_durations(res)
+        res = bridge_guards.extract_protected_short_responses(
+            src, res, normalize_content=normalize,
+            new_asr_data_seg=lambda cls, **kw: cls(**kw),
+        )
+        for seg in res:
+            self.assertGreaterEqual(seg.end_time - seg.start_time, 140, seg)
+
+    def test_tiny_collapse_with_dual_asr_mismatch_flags_audio_review(self):
+        from modules.official.stage_audio_review.dual_asr_diff import (
+            DUAL_ASR_SUSPECT_TYPE,
+            annotate_translated_with_dual_asr,
+        )
+
+        translated = {
+            "241": {
+                "start_time": 515814,
+                "end_time": 515816,
+                "original_subtitle": "あー、おー。",
+                "translated_subtitle": "啊，哦。",
+            },
+            "284": {
+                "start_time": 581939,
+                "end_time": 581940,
+                "original_subtitle": "うん",
+                "translated_subtitle": "嗯",
+            },
+        }
+        sec = {
+            "words": [
+                {"start_ms": 515300, "end_ms": 515540, "text": "わ", "punctuation": ""},
+                {"start_ms": 515540, "end_ms": 516140, "text": "あ", "punctuation": ""},
+                {"start_ms": 516140, "end_ms": 517180, "text": "おお", "punctuation": ""},
+                {"start_ms": 581810, "end_ms": 582130, "text": "うん", "punctuation": ""},
+            ]
+        }
+        stats = annotate_translated_with_dual_asr(translated, sec)
+        self.assertIn("241", stats["mismatch_ids"])
+        self.assertIn(DUAL_ASR_SUSPECT_TYPE, translated["241"]["suspect_types"])
+        self.assertIn("timing_collapse_mismatch", translated["241"]["suspect_reason"])
+        self.assertNotIn("284", stats["mismatch_ids"])
+
+    def test_glossary_validation_whole_episode_prune_and_schema_threshold(self):
+        from modules.official.resources_llm.glossary import (
+            GlossaryEntry,
+            build_glossary_prompt,
+            filter_glossary_prompt_for_text,
+            is_valid_glossary_entry,
+            resolve_glossary_path,
+        )
+        from modules.official.stage_translate.translator import SubtitleTranslator
+
+        self.assertFalse(is_valid_glossary_entry(GlossaryEntry("通用日语", "1", "東京ワッショイ")))
+        self.assertFalse(is_valid_glossary_entry(GlossaryEntry("剧中成员名（日文）", "宮内沙弥", "s")))
+        self.assertFalse(is_valid_glossary_entry(GlossaryEntry("剧中成员名（日文）", "铃木荣奈", "N/A")))
+        self.assertFalse(is_valid_glossary_entry(GlossaryEntry("通用日语", "动画职位术语", "中文")))
+        self.assertTrue(is_valid_glossary_entry(GlossaryEntry("通用日语", "トゲラジ", "刺刺广播")))
+
+        prompt = build_glossary_prompt(resolve_glossary_path())
+        pruned = filter_glossary_prompt_for_text(prompt, "トゲラジで絵コンテの話をした")
+        self.assertIn("絵コンテ => 分镜脚本", pruned)
+        self.assertNotIn("リギングスーパーバイザー", pruned)
+        self.assertIn("トゲラジ => 刺刺广播", pruned)
+
+        tr = SubtitleTranslator(
+            1, 20, "gemini-4-hydrogen-xhigh", "https://ep.invalid/v1beta", "k", "简体中文", prompt_version="v2"
+        )
+        try:
+            self.assertIsNotNone(tr._build_chunk_response_schema({str(i): "a" for i in range(1, 9)}))
+            self.assertIsNone(tr._build_chunk_response_schema({str(i): "a" for i in range(1, 12)}))
+        finally:
+            tr.stop()
+
+    def test_audio_review_allow_partial_degraded_and_quality_warn(self):
+        from types import SimpleNamespace
+        from modules.official.common.models import WorkPaths
+        from modules.official.provider_audio_llm.telemetry import CircuitOpen
+        from modules.official.quality.final_quality_mimo import mimo_checkpoint_check
+        from modules.official.stage_audio_review import mimo_proofread, operations as ar_ops
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            out_rel = "runs/experiments/PARTIAL-AR-TEST"
+            out_dir = ROOT / out_rel
+            src = root / "upstream"
+            src.mkdir()
+            (src / "segments.json").write_text(json.dumps([{"segment_id": "s1", "start": 0.0, "end": 1.0, "text": "はい"}]), encoding="utf-8")
+            (src / "split_segments.json").write_text(json.dumps({"1": {"start_time": 0, "end_time": 1000, "original_subtitle": "はい", "translated_subtitle": "好"}}), encoding="utf-8")
+            (src / "translated_segments.json").write_text(json.dumps({
+                "1": {"start_time": 0, "end_time": 1000, "original_subtitle": "はい", "translated_subtitle": "好", "asr_suspect": True, "suspect_confidence": 0.4, "suspect_types": ["semantic"], "suspect_reason": "test"}
+            }), encoding="utf-8")
+            backend = {
+                "provider": "gemini",
+                "model_sent": "gemini-4-hydrogen-xhigh",
+                "base_url": "https://ep.invalid/v1beta",
+                "endpoint_source": "env",
+                "secrets": ["FAKE_K"],
+            }
+            try:
+                with patch.object(mimo_proofread, "run_two_stage_nearby", side_effect=CircuitOpen("quota")):
+                    rep_strict = ar_ops._execute_audio(
+                        "full", out_rel, "FAKE_K", src, "upstream", [], "", backend=backend, allow_partial=False
+                    )
+                    self.assertEqual(rep_strict["status"], "failed")
+                    rep_partial = ar_ops._execute_audio(
+                        "full", out_rel, "FAKE_K", src, "upstream", [], "", backend=backend, allow_partial=True
+                    )
+                    self.assertEqual(rep_partial["status"], "partial")
+                    self.assertTrue(rep_partial["business_ok"])
+                    self.assertTrue(rep_partial["partial_degraded"])
+
+                ar_dir = out_dir / "stages/audio-openai/experiments/mimo-proofread"
+                work = root / "qwork"
+                (work / "experiments/mimo-proofread").mkdir(parents=True)
+                (work / "translated_segments.json").write_text((src / "translated_segments.json").read_text(encoding="utf-8"), encoding="utf-8")
+                for fname in (
+                    "mimo_proofread_segments.json",
+                    "mimo_proofread_report.json",
+                    "mimo_stage1_text_suspect_report.json",
+                    "mimo_stage2_nearby_audio_report.json",
+                ):
+                    (work / "experiments/mimo-proofread" / fname).write_text((ar_dir / fname).read_text(encoding="utf-8"), encoding="utf-8")
+                chk = mimo_checkpoint_check(WorkPaths.from_workdir(work))
+                self.assertEqual(chk["status"], "WARN")
+                self.assertTrue(chk["partial_degraded"])
+            finally:
+                shutil.rmtree(out_dir, ignore_errors=True)
+
+    def test_collect_dual_asr_hints_and_translator_asr_alt_user_prompt(self):
+        from types import SimpleNamespace
+        from modules.official.common.asr_data import ASRDataSeg
+        from modules.official.stage_audio_review.dual_asr_diff import collect_dual_asr_hints
+        from modules.official.stage_translate.translate_runner import attach_dual_asr_hints
+        from modules.official.stage_translate.translator import SubtitleTranslator
+
+        split_payload = {
+            "1": {"start_time": 1000, "end_time": 3000, "original_subtitle": "だって香港探偵じゃないですか"},
+            "2": {"start_time": 3500, "end_time": 5500, "original_subtitle": "InterFM、分かるかな"},
+        }
+        sec_payload = {
+            "words": [
+                {"start_ms": 1100, "end_ms": 2800, "text": "高校生探偵", "punctuation": ""},
+                {"start_ms": 3600, "end_ms": 5000, "text": "インターFMわかるかな", "punctuation": ""},
+            ]
+        }
+        hints = collect_dual_asr_hints(split_payload, sec_payload)
+        self.assertEqual(hints, {"1": "高校生探偵"})
+
+        segs = [
+            ASRDataSeg("だって香港探偵じゃないですか", 1000, 3000),
+            ASRDataSeg("InterFM、分かるかな", 3500, 5500),
+        ]
+        attached = attach_dual_asr_hints(split_payload, sec_payload, segs)
+        self.assertEqual(attached, 1)
+        self.assertEqual(segs[0].asr_alt_text, "高校生探偵")
+        self.assertEqual(getattr(segs[1], "asr_alt_text", ""), "")
+
+        captured_messages = []
+
+        def fake_call_llm(*, messages, **kwargs):
+            captured_messages.append(messages)
+            return SimpleNamespace(
+                choices=[
+                    SimpleNamespace(
+                        message=SimpleNamespace(
+                            content=json.dumps({
+                                "1": {
+                                    "translation": "那不是高中生侦探吗",
+                                    "asr_suspect": True,
+                                    "needs_audio_review": True,
+                                    "suspect_types": ["entity"],
+                                    "reason": "likely 高校生探偵",
+                                    "confidence": 0.7,
+                                },
+                                "2": {"translation": "InterFM、能明白吗", "confidence": 0.95},
+                            }, ensure_ascii=False)
+                        )
+                    )
+                ]
+            )
+
+        tr = SubtitleTranslator(
+            1, 10, "gemini-4-hydrogen-xhigh", "https://ep.invalid/v1beta", "k", "简体中文", prompt_version="v2"
+        )
+        try:
+            sys_before = tr._system_prompt()
+            with patch("modules.official.stage_translate.translator.call_llm", side_effect=fake_call_llm):
+                tr._translate_chunk(segs)
+            self.assertEqual(tr._system_prompt(), sys_before)
+            self.assertEqual(len(captured_messages), 1)
+            user_msg = captured_messages[0][1]["content"]
+            sys_msg = captured_messages[0][0]["content"]
+            self.assertIn("<asr_alt>", user_msg)
+            self.assertIn("高校生探偵", user_msg)
+            self.assertNotIn("<asr_alt>{", sys_msg)
+            self.assertTrue(getattr(segs[0], "asr_suspect", False))
+        finally:
+            tr.stop()
+
+    def test_direction1_dual_asr_corroboration_and_readonly_alt_mount(self):
+        from modules.official.quality.final_quality_postproofread import post_proofread_original_change_issue
+        from modules.official.stage_audio_review.dual_asr_diff import annotate_translated_with_dual_asr
+        from modules.official.stage_audio_review.mimo_application import evaluate_stage2_suggestion
+        from modules.official.stage_audio_review.mimo_guards import is_dual_asr_corroborated_fix
+
+        self.assertTrue(
+            is_dual_asr_corroborated_fix(
+                "全身タイツでやって。",
+                "全身タイツじゃない？",
+                "全身タイツじゃない。",
+                confidence=0.90,
+            )[0]
+        )
+        self.assertTrue(
+            is_dual_asr_corroborated_fix(
+                "だって香港探偵じゃないですか",
+                "だって高校生探偵じゃないですか",
+                "だって高校生探偵じゃないですか",
+                confidence=0.90,
+            )[0]
+        )
+        self.assertFalse(
+            is_dual_asr_corroborated_fix(
+                "全身タイツでやって。",
+                "全身タイツじゃない？",
+                "全身タイツじゃない。",
+                confidence=0.85,
+            )[0]
+        )
+        self.assertFalse(
+            is_dual_asr_corroborated_fix(
+                "いやーそうちょっとさ",
+                "そう",
+                "いやーそうちょっとさ",
+                confidence=0.95,
+            )[0]
+        )
+        self.assertFalse(
+            is_dual_asr_corroborated_fix(
+                "全身タイツでやって。",
+                "全身タイツじゃない？",
+                "",
+                confidence=0.95,
+            )[0]
+        )
+
+        res = evaluate_stage2_suggestion(
+            subtitle_id="401",
+            normalized={
+                "id": "401",
+                "asr_suspect": True,
+                "needs_audio_review": False,
+                "suggested_original": "全身タイツじゃない？",
+                "suggested_translation": "不就是紧身衣吗？",
+                "confidence": 0.90,
+                "reason": "dual asr confirms ja nai",
+            },
+            current_item={
+                "original_subtitle": "全身タイツでやって。",
+                "translated_subtitle": "穿着紧身衣去做。",
+                "asr_alt_text": "全身タイツじゃない。",
+            },
+            apply_confidence_threshold=0.9,
+        )
+        self.assertIsNone(res.rejection, res.rejection)
+        self.assertEqual(res.updates.get("original_subtitle"), "全身タイツじゃない？")
+        self.assertTrue(res.evidence.get("dual_asr_corroborated"))
+
+        issue_ok = post_proofread_original_change_issue(
+            "401",
+            {
+                "changes": {"original_subtitle": {"before": "すごく長い文で誤認識された原文です。", "after": "短い正解。"}},
+                "evidence": {
+                    "dual_asr_corroborated": True,
+                    "ass_guard": {"accepted": True, "reason": "no-ass-dual-asr-corroborated", "current_score": None, "suggested_score": None},
+                },
+            },
+        )
+        self.assertIsNone(issue_ok)
+
+        issue_blocked = post_proofread_original_change_issue(
+            "402",
+            {
+                "changes": {"original_subtitle": {"before": "すごく長い文で誤認識された原文です。", "after": "短い正解。"}},
+                "evidence": {
+                    "dual_asr_corroborated": False,
+                    "ass_guard": {"accepted": True, "reason": "no-ass-reference-original-change", "current_score": None, "suggested_score": None},
+                },
+            },
+        )
+        self.assertIsNotNone(issue_blocked)
+        self.assertEqual(issue_blocked["type"], "content_regression_without_ass_support")
+
+        translated_manifest = {
+            "1": {"start_time": 1000, "end_time": 2500, "original_subtitle": "明日の予定を確認しますよ"},
+        }
+        sec_payload = {
+            "words": [
+                {"start_ms": 1000, "end_ms": 2500, "text": "明日の予定を確認しますね", "punctuation": ""},
+            ]
+        }
+        stats = annotate_translated_with_dual_asr(translated_manifest, sec_payload)
+        self.assertEqual(stats["mismatch_cues"], 0)
+        self.assertFalse(translated_manifest["1"].get("asr_suspect", False))
+        self.assertEqual(translated_manifest["1"].get("asr_alt_text"), "明日の予定を確認しますね")
+
+    def test_direction2_low_margin_llm_refine_export_inheritance_and_unison_fix(self):
+        from types import SimpleNamespace
+        from modules.official.common.asr_data import ASRData, ASRDataSeg
+        from modules.official.common.models import WorkPaths
+        from modules.official.common.speaker_assign import CueSpeaker
+        from modules.official.stage_export import operations as export_ops
+        from modules.official.stage_export.speaker_export import build_speaker_ass, is_fixed_unison_cue
+        from modules.official.stage_split.semantic_boundary_merge import refine_low_margin_speakers
+
+        segs = [
+            ASRDataSeg("今日のゲストは誰ですか？", 1000, 2000),
+            ASRDataSeg("はい、私です", 2100, 3000),
+            ASRDataSeg("そうなんですね", 3100, 4000),
+        ]
+        labels = [
+            CueSpeaker("理名", 0.25),
+            CueSpeaker("理名", 0.012),
+            CueSpeaker("夕莉", 0.040),
+        ]
+        top2 = [
+            ["理名", "夕莉"],
+            ["理名", "夕莉"],
+            ["夕莉", "理名"],
+        ]
+
+        captured = []
+
+        def fake_call_llm(messages, **kwargs):
+            captured.append(messages)
+            return SimpleNamespace(
+                choices=[
+                    SimpleNamespace(
+                        message=SimpleNamespace(
+                            content=json.dumps(
+                                {
+                                    "decisions": [
+                                        {"id": 2, "speaker": "夕莉", "confidence": 0.90},
+                                        {"id": 3, "speaker": "理名", "confidence": 0.95},
+                                    ]
+                                },
+                                ensure_ascii=False,
+                            )
+                        )
+                    )
+                ]
+            )
+
+        with patch("modules.official.stage_split.semantic_boundary_merge.call_llm", side_effect=fake_call_llm):
+            out = refine_low_margin_speakers(
+                segs,
+                labels,
+                top2,
+                model="gemini-4-hydrogen-xhigh",
+                base_url="https://ep.invalid/v1beta",
+                api_key="k",
+                workers=1,
+                disable_thinking=False,
+                llm_extra_body=None,
+                timeout=30.0,
+            )
+        self.assertEqual(len(captured), 1)
+        self.assertEqual(out, {1: ("夕莉", 0.9)})
+
+        def fake_hallucinate_llm(messages, **kwargs):
+            return SimpleNamespace(
+                choices=[
+                    SimpleNamespace(
+                        message=SimpleNamespace(
+                            content=json.dumps(
+                                {"decisions": [{"id": 2, "speaker": "朱李", "confidence": 0.99}]},
+                                ensure_ascii=False,
+                            )
+                        )
+                    )
+                ]
+            )
+
+        with patch("modules.official.stage_split.semantic_boundary_merge.call_llm", side_effect=fake_hallucinate_llm):
+            rejected = refine_low_margin_speakers(
+                segs,
+                labels,
+                top2,
+                model="gemini-4-hydrogen-xhigh",
+                base_url="https://ep.invalid/v1beta",
+                api_key="k",
+                workers=1,
+                disable_thinking=False,
+                llm_extra_body=None,
+                timeout=30.0,
+            )
+        self.assertEqual(rejected, {})
+
+        with patch(
+            "modules.official.stage_split.semantic_boundary_merge.call_llm",
+            side_effect=RuntimeError("transient failure"),
+        ), patch("modules.official.stage_split.semantic_boundary_merge.time.sleep", return_value=None):
+            fallback = refine_low_margin_speakers(
+                segs,
+                labels,
+                top2,
+                model="gemini-4-hydrogen-xhigh",
+                base_url="https://ep.invalid/v1beta",
+                api_key="k",
+                workers=1,
+                disable_thinking=False,
+                llm_extra_body=None,
+                timeout=30.0,
+            )
+        self.assertEqual(fallback, {})
+
+        # Stage export ASS inheritance from split_segments.json, with normalized_segments.json override precedence
+        tmp_work = ROOT / "unit-host-dir2-export-inherit"
+        shutil.rmtree(tmp_work, ignore_errors=True)
+        try:
+            tmp_work.mkdir(parents=True, exist_ok=True)
+            wp = WorkPaths.from_workdir(tmp_work)
+            wp.split_manifest.write_text(
+                json.dumps(
+                    {
+                        "1": {"start_time": 1000, "end_time": 2000, "speaker": "理名", "speaker_source": "voiceprint"},
+                        "2": {"start_time": 2100, "end_time": 3000, "speaker": "夕莉", "speaker_source": "llm", "speaker_llm_confidence": 0.91},
+                        "3": {"start_time": 3100, "end_time": 4000, "speaker": "夕莉", "speaker_source": "llm", "speaker_llm_confidence": 0.92},
+                    },
+                    ensure_ascii=False,
+                ),
+                encoding="utf-8",
+                newline="\n",
+            )
+            wp.normalized_manifest.write_text(
+                json.dumps(
+                    {
+                        "1": {"start_time": 1000, "end_time": 2000},
+                        "2": {"start_time": 2100, "end_time": 3000},
+                        "3": {"start_time": 3100, "end_time": 4000, "speaker": "理名"},
+                    },
+                    ensure_ascii=False,
+                ),
+                encoding="utf-8",
+                newline="\n",
+            )
+            wp.project_metadata.write_text(json.dumps({"source_name": "dir2-test"}), encoding="utf-8", newline="\n")
+            fake_assigner = SimpleNamespace(
+                members=["理名", "夕莉"],
+                label_cues=lambda _segs: [
+                    CueSpeaker("理名", 0.3),
+                    CueSpeaker("理名", 0.012),
+                    CueSpeaker("夕莉", 0.020),
+                ],
+            )
+            fake_enroll = SimpleNamespace(ass={"styles": {}, "script_info": {}})
+            asr_data = ASRData(
+                [
+                    ASRDataSeg("Line 1", 1000, 2000, "句1"),
+                    ASRDataSeg("Line 2", 2100, 3000, "句2"),
+                    ASRDataSeg("Line 3", 3100, 4000, "句3"),
+                ]
+            )
+            with (
+                patch.object(export_ops, "aligned_manifest_to_asr_data", return_value=ASRData([])),
+                patch.object(export_ops, "load_cached_speaker_track", return_value=object()),
+                patch.object(export_ops.SpeakerAssigner, "from_track", return_value=fake_assigner),
+                patch.object(export_ops, "load_enrollment", return_value=fake_enroll),
+            ):
+                ok = export_ops._write_speaker_ass(wp, asr_data, "dummy.json")
+            self.assertTrue(ok)
+            ass_content = export_ops._speaker_ass_path(wp).read_text(encoding="utf-8")
+            self.assertIn("Dialogue: 0,0:00:02.10,0:00:03.00,2.夕莉,", ass_content)
+            self.assertIn("Dialogue: 0,0:00:03.10,0:00:04.00,1.理名,", ass_content)
+        finally:
+            shutil.rmtree(tmp_work, ignore_errors=True)
+
+        # Unison misfire regression checks
+        mid_conv = [
+            ASRDataSeg("紹介できなかった", 278500, 279500, "没介绍到的"),
+            ASRDataSeg("声ログ", 279769, 280619, "声Log"),
+            ASRDataSeg("をですね", 280800, 281500, "那个啊"),
+        ]
+        self.assertFalse(is_fixed_unison_cue(mid_conv, 1))
+        jingle_conv = [
+            ASRDataSeg("トゲナシトゲアリのトゲラジ", 276000, 278000, "TogeRadi"),
+            ASRDataSeg("声ログ", 278500, 279500, "声Log"),
+            ASRDataSeg("お便り紹介します", 282000, 283500, "介绍来信"),
+        ]
+        self.assertTrue(is_fixed_unison_cue(jingle_conv, 1))
+
+        solo_otsutoge = [
+            ASRDataSeg("また来週", 1614000, 1615500, "下周见"),
+            ASRDataSeg("おつトゲ", 1615942, 1617074, "辛苦了刺"),
+        ]
+        ass_solo = build_speaker_ass(
+            solo_otsutoge,
+            [CueSpeaker("理名", 0.3), CueSpeaker("夕莉", 0.12)],
+            members=["理名", "夕莉"],
+        )
+        self.assertIn("Dialogue: 0,0:26:55.94,0:26:57.07,2.夕莉,,0,0,0,,辛苦了刺\\Nおつトゲ", ass_solo)
+
+    def test_direction3_overlap_hotspot_recovery_and_ass_export(self):
+        import wave
+        from types import SimpleNamespace
+        import numpy as np
+
+        from modules.official.common.asr_data import ASRData, ASRDataSeg
+        from modules.official.common.models import WorkPaths
+        from modules.official.common.speaker_assign import CueSpeaker, SpeakerTrack
+        from modules.official.provider_audio_llm.mimo_requests import OVERLAP_RESPONSE_SCHEMA
+        from modules.official.provider_audio_llm.telemetry import (
+            AUDIO_REVIEW_RESPONSE_SCHEMA,
+            GeminiNativeAudioClient,
+        )
+        from modules.official.stage_audio_review.dual_asr_diff import select_overlap_hotspot_ids
+        from modules.official.stage_audio_review.mimo_proofread import MiMoConfig, run_overlap_recovery_pass
+        from modules.official.stage_export import operations as export_ops
+
+        # 1. Hotspot selector: solo track -> {}, multi-speaker extra -> hit, boundary leak -> no false trigger
+        solo_track = SpeakerTrack(["理名"], np.ones((500, 1), dtype=np.float32) * 0.6, step=0.01)
+        translated_multi = {
+            "1": {"start_time": 1000, "end_time": 2500, "original_subtitle": "今日はですね", "translated_subtitle": "今天呢"},
+            "2": {"start_time": 2600, "end_time": 4200, "original_subtitle": "本当にね夏も短かった気が", "translated_subtitle": "真感觉夏天变短了"},
+            "3": {"start_time": 4300, "end_time": 5200, "original_subtitle": "するよね", "translated_subtitle": "是吧"},
+        }
+        sec_payload = {
+            "words": [
+                {"start_ms": 1100, "end_ms": 2650, "text": "今日はですね本当に", "punctuation": ""},
+                {"start_ms": 2700, "end_ms": 4000, "text": "本当にね夏もマジでさ短かった気が", "punctuation": ""},
+                {"start_ms": 4400, "end_ms": 5000, "text": "するよね", "punctuation": ""},
+            ]
+        }
+        self.assertEqual(select_overlap_hotspot_ids(translated_multi, sec_payload, solo_track), {})
+
+        scores_mat = np.zeros((600, 2), dtype=np.float32)
+        scores_mat[100:260, 0] = 0.70  # cue 1 solo 理名
+        scores_mat[260:340, 0] = 0.60
+        scores_mat[340:420, 1] = 0.62  # cue 2 has two strong speakers
+        scores_mat[350:380, 0] = 0.58  # tight tie region
+        multi_track = SpeakerTrack(["理名", "夕莉"], scores_mat, step=0.01)
+        hotspots = select_overlap_hotspot_ids(translated_multi, sec_payload, multi_track)
+        self.assertIn("2", hotspots)
+        self.assertNotIn("1", hotspots)  # '本当に' exists in next cue boundary -> absorbed
+        self.assertNotIn("3", hotspots)
+
+        # 2. GeminiNativeAudioClient extra_body response_schema override without mutating default
+        captured_schemas = []
+
+        def fake_generate_content(*, payload, **kwargs):
+            captured_schemas.append((payload.get("generationConfig") or {}).get("responseSchema"))
+            return SimpleNamespace(
+                choices=[SimpleNamespace(message=SimpleNamespace(content="{}"))],
+                usage=None,
+            )
+
+        audio_client = GeminiNativeAudioClient(base_url="https://ep.invalid/v1beta", api_key="k", timeout=30.0)
+        with patch("modules.official.provider_text_llm.gemini_native.generate_content", side_effect=fake_generate_content):
+            audio_client.chat.completions.create(
+                model="gemini-4-hydrogen-xhigh",
+                messages=[{"role": "user", "content": "hi"}],
+                extra_body={"response_schema": OVERLAP_RESPONSE_SCHEMA},
+            )
+            audio_client.chat.completions.create(
+                model="gemini-4-hydrogen-xhigh",
+                messages=[{"role": "user", "content": "hi2"}],
+            )
+        self.assertEqual(captured_schemas[0], OVERLAP_RESPONSE_SCHEMA)
+        self.assertEqual(captured_schemas[1], AUDIO_REVIEW_RESPONSE_SCHEMA)
+
+        # 3. run_overlap_recovery_pass: filters, complementary speaker, and graceful degradation
+        tmp_dir = ROOT / "unit-host-dir3-overlap"
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+        try:
+            tmp_dir.mkdir(parents=True, exist_ok=True)
+            wav_path = tmp_dir / "audio.wav"
+            with wave.open(str(wav_path), "wb") as wf:
+                wf.setnchannels(1)
+                wf.setsampwidth(2)
+                wf.setframerate(16000)
+                wf.writeframes(b"\x00\x00" * (16000 * 6))
+
+            segments = [
+                {
+                    "segment_id": "segment_000001",
+                    "global_start_time": 0.0,
+                    "global_end_time": 6.0,
+                    "audio_path": str(wav_path),
+                    "source_audio_path": str(wav_path),
+                }
+            ]
+            out_dir = tmp_dir / "mimo-proofread"
+            branch = {
+                k: {**v, "speaker": "理名" if k in {"1", "2"} else "夕莉"}
+                for k, v in translated_multi.items()
+            }
+            cfg = MiMoConfig(
+                base_url="https://ep.invalid/v1beta",
+                api_key="k",
+                model="gemini-4-hydrogen-xhigh",
+                timeout=30.0,
+                max_tokens=4096,
+                temperature=0.0,
+                disable_thinking=False,
+                extra_body=None,
+                compact_output=False,
+            )
+
+            mock_resp = json.dumps(
+                {
+                    "has_unrecorded_overlap": True,
+                    "overlaps": [
+                        {
+                            "parent_id": "2",
+                            "start_offset_s": 2.2,
+                            "end_offset_s": 3.0,
+                            "speaker": "unknown",
+                            "original_subtitle": "マジでさ",
+                            "translated_subtitle": "真的啊",
+                            "confidence": 0.90,
+                            "reason": "clear overlap",
+                        },
+                        {
+                            "parent_id": "2",
+                            "start_offset_s": 2.0,
+                            "end_offset_s": 2.3,
+                            "speaker": "unknown",
+                            "original_subtitle": "ね",
+                            "translated_subtitle": "对",
+                            "confidence": 0.95,
+                            "reason": "too short backchannel",
+                        },
+                        {
+                            "parent_id": "2",
+                            "start_offset_s": 1.6,
+                            "end_offset_s": 2.4,
+                            "speaker": "unknown",
+                            "original_subtitle": "本当にね夏も",
+                            "translated_subtitle": "真的夏天也",
+                            "confidence": 0.95,
+                            "reason": "duplicate of parent",
+                        },
+                        {
+                            "parent_id": "2",
+                            "start_offset_s": 2.5,
+                            "end_offset_s": 3.2,
+                            "speaker": "unknown",
+                            "original_subtitle": "いいねー",
+                            "translated_subtitle": "真いいね",
+                            "confidence": 0.95,
+                            "reason": "kana in zh translation",
+                        },
+                    ],
+                },
+                ensure_ascii=False,
+            )
+            with patch(
+                "modules.official.provider_audio_llm.mimo_requests.call_mimo_overlap_audio_with_retries",
+                return_value=(mock_resp, None),
+            ):
+                stats = run_overlap_recovery_pass(
+                    client=object(),
+                    config=cfg,
+                    segments=segments,
+                    branch=branch,
+                    glossary=[],
+                    output_dir=out_dir,
+                    speaker_track=multi_track,
+                    secondary_payload=sec_payload,
+                    workers=1,
+                    resume=False,
+                )
+            self.assertEqual(stats["items"], 1)
+            sidecar = json.loads((out_dir / "overlap_subtitles.json").read_text(encoding="utf-8"))
+            self.assertEqual(len(sidecar["items"]), 1)
+            self.assertEqual(sidecar["items"][0]["original_subtitle"], "マジでさ")
+            self.assertEqual(sidecar["items"][0]["speaker"], "夕莉")  # complementary to parent speaker 理名
+
+            # Graceful failure when audio call raises
+            out_dir_fail = tmp_dir / "mimo-proofread-fail"
+            with (
+                patch(
+                    "modules.official.provider_audio_llm.mimo_requests.call_mimo_overlap_audio_with_retries",
+                    side_effect=RuntimeError("429 upstream"),
+                ),
+            ):
+                stats_fail = run_overlap_recovery_pass(
+                    client=object(),
+                    config=cfg,
+                    segments=segments,
+                    branch=branch,
+                    glossary=[],
+                    output_dir=out_dir_fail,
+                    speaker_track=multi_track,
+                    secondary_payload=sec_payload,
+                    workers=1,
+                    max_retries=1,
+                    base_delay=0.0,
+                    max_delay=0.0,
+                    resume=False,
+                )
+            self.assertEqual(stats_fail["items"], 0)
+            self.assertTrue((out_dir_fail / "overlap_subtitles.json").is_file())
+
+            # 4. stage_export ASS dual-track rendering & dedup while keeping SRT untouched
+            export_work = tmp_dir / "export-work"
+            export_work.mkdir(parents=True, exist_ok=True)
+            wp = WorkPaths.from_workdir(export_work)
+            wp.project_metadata.write_text(json.dumps({"source_name": "dir3-test"}), encoding="utf-8", newline="\n")
+            ov_dir = wp.workdir / "experiments/mimo-proofread"
+            ov_dir.mkdir(parents=True, exist_ok=True)
+            (ov_dir / "overlap_subtitles.json").write_text(
+                json.dumps(
+                    {
+                        "schema": "overlap-subtitles/v1",
+                        "items": [
+                            {
+                                "id": "ov_1",
+                                "start_time": 3200,
+                                "end_time": 4000,
+                                "speaker": "夕莉",
+                                "original_subtitle": "マジでさ",
+                                "translated_subtitle": "真的啊",
+                                "confidence": 0.9,
+                            },
+                            {
+                                "id": "ov_dup",
+                                "start_time": 2700,
+                                "end_time": 3900,
+                                "speaker": "夕莉",
+                                "original_subtitle": "本当にね夏も",
+                                "translated_subtitle": "真的夏天也",
+                                "confidence": 0.9,
+                            },
+                        ],
+                    },
+                    ensure_ascii=False,
+                ),
+                encoding="utf-8",
+                newline="\n",
+            )
+            asr_data = ASRData(
+                [
+                    ASRDataSeg("今日はですね", 1000, 2500, "今天呢"),
+                    ASRDataSeg("本当にね夏も短かった気が", 2600, 4200, "真感觉夏天变短了"),
+                ]
+            )
+            fake_assigner = SimpleNamespace(
+                members=["理名", "夕莉"],
+                label_cues=lambda _segs: [CueSpeaker("理名", 0.4), CueSpeaker("理名", 0.35)],
+            )
+            fake_enroll = SimpleNamespace(ass={"styles": {}, "script_info": {}})
+            with (
+                patch.object(export_ops, "aligned_manifest_to_asr_data", return_value=ASRData([])),
+                patch.object(export_ops, "load_cached_speaker_track", return_value=object()),
+                patch.object(export_ops.SpeakerAssigner, "from_track", return_value=fake_assigner),
+                patch.object(export_ops, "load_enrollment", return_value=fake_enroll),
+            ):
+                ok = export_ops._write_speaker_ass(wp, asr_data, "dummy.json")
+            self.assertTrue(ok)
+            ass_bi = export_ops._speaker_ass_path(wp).read_text(encoding="utf-8")
+            ass_zh = (wp.workdir / "export/subtitles.zh.ass").read_text(encoding="utf-8")
+            ass_ja = (wp.workdir / "export/subtitles.ja.ass").read_text(encoding="utf-8")
+            self.assertIn("Dialogue: 1,0:00:03.20,0:00:04.00,2.夕莉,重叠,0,0,0,,真的啊\\Nマジでさ", ass_bi)
+            self.assertIn("Dialogue: 1,0:00:03.20,0:00:04.00,2.夕莉,重叠,0,0,0,,真的啊", ass_zh)
+            self.assertIn("Dialogue: 1,0:00:03.20,0:00:04.00,2.夕莉,重叠,0,0,0,,マジでさ", ass_ja)
+            self.assertNotIn("真的夏天也", ass_bi)
+            self.assertLess(ass_bi.index("0:00:02.60"), ass_bi.index("0:00:03.20"))
+            # SRT path stays strictly single-track without overlay cues
+            srt_text = asr_data.to_srt()
+            self.assertNotIn("マジでさ", srt_text)
+        finally:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+
+    def test_resolve_overlap_max_batches_scales_with_duration(self):
+        from modules.official.stage_audio_review.mimo_proofread import (
+            OVERLAP_MAX_BATCHES,
+            _resolve_overlap_max_batches,
+        )
+
+        self.assertEqual(_resolve_overlap_max_batches([], None), OVERLAP_MAX_BATCHES)
+        self.assertEqual(_resolve_overlap_max_batches([{"global_end_time": 600.0}], None), 16)
+        self.assertEqual(_resolve_overlap_max_batches([{"global_end_time": 1680.0}], None), 28)
+        self.assertEqual(_resolve_overlap_max_batches([{"global_end_time": 4200.0}], None), 48)
+        self.assertEqual(_resolve_overlap_max_batches([{"global_end_time": 4200.0}], 10), 10)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

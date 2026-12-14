@@ -399,7 +399,7 @@
         },
         {
           "path": "modules/official/workflow_job/launch.py",
-          "sha256": "b7b34de3378701e3c46262b17c10e78f83c453defad9e9340a833f62cf41d66c"
+          "sha256": "6424ea48117b6fef90ba391b9299044276c0f5b65852e14289c4c5a9b5ed59c0"
         },
         {
           "path": "modules/official/workflow_job/operations.py",
@@ -414,7 +414,7 @@
         "role": "control_retry",
         "interface_version": "0.2.0-ops"
       },
-      "content_digest": "a572a3d2851b843c64397acd49e451c4d4e6c5cc91a9853f7b93ac46a45424b6"
+      "content_digest": "e63bbc60fc06cfd33bf12a09f883cc064ad0427535bea9120724dba5e6662a2f"
     },
     {
       "module_id": "workflow.job",
@@ -465,7 +465,7 @@
         },
         {
           "path": "modules/official/workflow_job/launch.py",
-          "sha256": "b7b34de3378701e3c46262b17c10e78f83c453defad9e9340a833f62cf41d66c"
+          "sha256": "6424ea48117b6fef90ba391b9299044276c0f5b65852e14289c4c5a9b5ed59c0"
         },
         {
           "path": "modules/official/workflow_job/operations.py",
@@ -480,7 +480,7 @@
         "role": "workflow_job",
         "interface_version": "0.2.0-ops"
       },
-      "content_digest": "b4a67473fa5c3bc844d1876497b2f78953b14909038e968337cfaddbcce032ab"
+      "content_digest": "6b2b0f0b79182cc1486438a2efc4b55d91e010e17e580d0a9fd3638ac0d47fa0"
     },
     {
       "module_id": "distribution",
@@ -535,14 +535,14 @@
         },
         {
           "path": "modules/official/distribution/release_builder.py",
-          "sha256": "7c0a866156fed253654f4f4d912e6afc578331e8ddaadefa87529bc056d9f5cf"
+          "sha256": "b84fdffd6647a5742410510db44a359704d50c2e51a548c5d8652def87d2cbca"
         }
       ],
       "settings": {
         "role": "distribution",
         "interface_version": "0.2.0-ops"
       },
-      "content_digest": "d2dde65551711c516025d4454d7e6b21062ff156718ace5d330ee1cd0cd086e8"
+      "content_digest": "face9f1cfe28ad902155af3ebd34940f8f5ae7312c2ed3b9767cb10614e46f93"
     }
   ]
 }

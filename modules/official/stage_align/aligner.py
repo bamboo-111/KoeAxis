@@ -5,6 +5,7 @@ import importlib
 import logging
 import math
 import os
+import re
 import sys
 from dataclasses import dataclass
 from typing import Any, Sequence
@@ -230,7 +231,7 @@ class QwenForcedAligner:
                 return dp_output
         return self._model.align(
             audio=transcript_segment.audio_path,
-            text=transcript_segment.text,
+            text=_prepare_aligner_text(transcript_segment.text),
             language=transcript_segment.language,
         )
 
@@ -554,6 +555,23 @@ def _extract_ts_logits_single_pass(
         del inputs
 
 
+_ALIGNER_ASCII_SEP_RE = re.compile(r"([A-Za-z0-9])([@/。、！？!?,;:]+)([A-Za-z0-9])")
+_ALIGNER_ASCII_DOT_LEFT_RE = re.compile(r"([A-Za-z])(\.)([A-Za-z0-9])")
+_ALIGNER_ASCII_DOT_RIGHT_RE = re.compile(r"([A-Za-z0-9])(\.)([A-Za-z])")
+
+
+def _prepare_aligner_text(text: str) -> str:
+    """Separate ASCII-adjacent punctuation so Qwen3ForceAlignProcessor keeps word boundaries."""
+    current = text
+    while True:
+        updated = _ALIGNER_ASCII_SEP_RE.sub(r"\1 \2 \3", current)
+        updated = _ALIGNER_ASCII_DOT_LEFT_RE.sub(r"\1 \2 \3", updated)
+        updated = _ALIGNER_ASCII_DOT_RIGHT_RE.sub(r"\1 \2 \3", updated)
+        if updated == current:
+            return updated
+        current = updated
+
+
 def _align_with_dp_decoder(
     model: Any,
     transcript_segment: TranscriptSegment,
@@ -571,7 +589,7 @@ def _align_with_dp_decoder(
         return {"tokens": []}
 
     word_list, aligner_input_text = model.aligner_processor.encode_timestamp(
-        transcript_segment.text,
+        _prepare_aligner_text(transcript_segment.text),
         transcript_segment.language,
     )
     if not word_list:

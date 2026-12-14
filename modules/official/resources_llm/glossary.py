@@ -4,6 +4,7 @@ from __future__ import annotations
 import csv
 import os
 import re
+import unicodedata
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -45,6 +46,128 @@ class NormalizedGlossaryResult:
     entry_count: int
 
 
+_INVALID_GLOSSARY_TARGETS = frozenset({
+    "n/a",
+    "na",
+    "none",
+    "tbd",
+    "(未定)",
+    "（未定）",
+    "未定",
+    "中文",
+    "日文原文",
+})
+DEFAULT_DYNAMIC_GLOSSARY_GROUPS = frozenset({"日文"})
+
+
+def is_valid_glossary_entry(entry: GlossaryEntry) -> bool:
+    """Reject placeholder rows, section headers, pure digits, and single-ASCII targets."""
+    source = unicodedata.normalize("NFKC", entry.source).strip()
+    target = unicodedata.normalize("NFKC", entry.target).strip()
+    if not source or not target:
+        return False
+    if source.isdigit():
+        return False
+    if target.casefold() in _INVALID_GLOSSARY_TARGETS:
+        return False
+    if len(target) == 1 and target.isascii():
+        return False
+    return True
+
+
+def filter_entries_for_text(
+    entries: list[GlossaryEntry],
+    text: str,
+    *,
+    dynamic_groups: frozenset[str] = DEFAULT_DYNAMIC_GLOSSARY_GROUPS,
+) -> list[GlossaryEntry]:
+    """Keep core glossary groups always and retain rare dynamic groups only when present in `text`."""
+    haystack = unicodedata.normalize("NFKC", str(text or "")).casefold()
+    filtered: list[GlossaryEntry] = []
+    for entry in entries:
+        if entry.group not in dynamic_groups:
+            filtered.append(entry)
+            continue
+        needle = unicodedata.normalize("NFKC", entry.source).strip().casefold()
+        if needle and needle in haystack:
+            filtered.append(entry)
+    return filtered
+
+
+def format_glossary_prompt(entries: list[GlossaryEntry]) -> str:
+    """Render validated glossary entries into prompt terminology text."""
+    if not entries:
+        return ""
+    lines = [
+        "Use the following translation glossary when applicable.",
+        "Prefer these terms for names, titles, fixed phrases, and role labels.",
+        "If an entry contains notes, use them as contextual guidance.",
+    ]
+    current_group = None
+    for entry in entries[:MAX_PROMPT_ENTRIES]:
+        if entry.group != current_group:
+            current_group = entry.group
+            lines.append(f"\n[{current_group}]")
+        line = f"- {entry.source} => {entry.target}"
+        if entry.note:
+            line += f"; 说明：{entry.note}"
+        lines.append(line)
+
+    if len(entries) > MAX_PROMPT_ENTRIES:
+        lines.append(f"\nOnly the first {MAX_PROMPT_ENTRIES} glossary entries are shown.")
+
+    return "\n".join(lines).strip()
+
+
+def filter_glossary_prompt_for_text(
+    prompt_text: str,
+    text: str,
+    *,
+    dynamic_groups: frozenset[str] = DEFAULT_DYNAMIC_GLOSSARY_GROUPS,
+) -> str:
+    """Prune unreferenced entries in rare dynamic groups from a pre-rendered glossary prompt."""
+    raw = str(prompt_text or "").strip()
+    if not raw or not text:
+        return raw
+    haystack = unicodedata.normalize("NFKC", str(text or "")).casefold()
+    lines = raw.splitlines()
+    out: list[str] = []
+    current_group: str | None = None
+    group_header: str | None = None
+    group_lines: list[str] = []
+
+    def _flush_group() -> None:
+        nonlocal group_header, group_lines
+        if group_header is not None and group_lines:
+            out.append("")
+            out.append(group_header)
+            out.extend(group_lines)
+        group_header = None
+        group_lines = []
+
+    for line in lines:
+        stripped = line.strip()
+        if stripped.startswith("[") and stripped.endswith("]"):
+            _flush_group()
+            current_group = stripped[1:-1]
+            group_header = stripped
+            continue
+        if group_header is None:
+            if stripped or (out and out[-1]):
+                out.append(line)
+            continue
+        if not stripped:
+            continue
+        if current_group in dynamic_groups and stripped.startswith("- "):
+            source = stripped[2:].split(" => ", 1)[0].strip()
+            needle = unicodedata.normalize("NFKC", source).casefold()
+            if needle and needle not in haystack:
+                continue
+        group_lines.append(line)
+    _flush_group()
+    return "\n".join(out).strip()
+
+
 def read_csv_glossary(csv_path: str | Path) -> list[GlossaryEntry]:
     path = Path(csv_path)
     if not path.exists():
@@ -60,7 +183,7 @@ def read_csv_glossary(csv_path: str | Path) -> list[GlossaryEntry]:
                 note=(row.get("note") or "").strip(),
             )
             key = (entry.group, entry.source, entry.target)
-            if entry.source and entry.target and key not in seen:
+            if is_valid_glossary_entry(entry) and key not in seen:
                 seen.add(key)
                 out.append(entry)
     return out
@@ -121,29 +244,7 @@ def write_canonical_glossary_xlsx(
 
 def build_glossary_prompt(glossary_path: str | Path) -> str:
     """Read a CSV or XLSX glossary and render prompt text."""
-    entries = read_glossary(glossary_path)
-    if not entries:
-        return ""
-
-    lines = [
-        "Use the following translation glossary when applicable.",
-        "Prefer these terms for names, titles, fixed phrases, and role labels.",
-        "If an entry contains notes, use them as contextual guidance.",
-    ]
-    current_group = None
-    for entry in entries[:MAX_PROMPT_ENTRIES]:
-        if entry.group != current_group:
-            current_group = entry.group
-            lines.append(f"\n[{current_group}]")
-        line = f"- {entry.source} => {entry.target}"
-        if entry.note:
-            line += f"; 说明：{entry.note}"
-        lines.append(line)
-
-    if len(entries) > MAX_PROMPT_ENTRIES:
-        lines.append(f"\nOnly the first {MAX_PROMPT_ENTRIES} glossary entries are shown.")
-
-    return "\n".join(lines).strip()
+    return format_glossary_prompt(read_glossary(glossary_path))
 
 
 def read_xlsx_glossary(xlsx_path: str | Path) -> list[GlossaryEntry]:
@@ -171,10 +272,11 @@ def read_xlsx_glossary(xlsx_path: str | Path) -> list[GlossaryEntry]:
                 group = _get_cell(row, group_col) or sheet_name
                 note = _get_cell(row, note_col) if note_col is not None else ""
                 key = (group, source, target)
-                if key in seen:
+                entry = GlossaryEntry(group=group, source=source, target=target, note=note)
+                if not is_valid_glossary_entry(entry) or key in seen:
                     continue
                 seen.add(key)
-                entries.append(GlossaryEntry(group=group, source=source, target=target, note=note))
+                entries.append(entry)
             continue
         pairs = _detect_column_pairs(headers)
         used_columns = {col for pair in pairs for col in pair}
@@ -192,17 +294,16 @@ def read_xlsx_glossary(xlsx_path: str | Path) -> list[GlossaryEntry]:
                     if value and value not in {source, target}
                 )
                 key = (group, source, target)
-                if key in seen:
+                entry = GlossaryEntry(
+                    group=group,
+                    source=source,
+                    target=target,
+                    note=note,
+                )
+                if not is_valid_glossary_entry(entry) or key in seen:
                     continue
                 seen.add(key)
-                entries.append(
-                    GlossaryEntry(
-                        group=group,
-                        source=source,
-                        target=target,
-                        note=note,
-                    )
-                )
+                entries.append(entry)
         entries.extend(_reading_entries(sheet_name, headers, rows, used_columns, seen))
     return entries
 
@@ -500,10 +601,15 @@ def _column_name(index: int) -> str:
 
 
 __all__ = [
+    "DEFAULT_DYNAMIC_GLOSSARY_GROUPS",
     "DEFAULT_GLOSSARY_CSV",
     "GlossaryEntry",
     "NormalizedGlossaryResult",
     "build_glossary_prompt",
+    "filter_entries_for_text",
+    "filter_glossary_prompt_for_text",
+    "format_glossary_prompt",
+    "is_valid_glossary_entry",
     "read_csv_glossary",
     "read_glossary",
     "read_xlsx_glossary",

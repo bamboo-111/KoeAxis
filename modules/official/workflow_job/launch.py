@@ -78,6 +78,8 @@ def load_config(filename):
         raise ValueError("short_window_asr must be boolean")
     if config.get("on_content_mismatch", "fail") not in ("fail", "keep_initial"):
         raise ValueError("invalid on_content_mismatch")
+    if "allow_partial_audio_review" in config and type(config["allow_partial_audio_review"]) is not bool:
+        raise ValueError("allow_partial_audio_review must be boolean")
     if config.get("retry", False) is not False:
         raise ValueError("launcher creates a new Host; retry requires the same live Host")
     cloud = config.get("cloud_asr")
@@ -629,9 +631,6 @@ def main(argv=None, *, _cpu=None):
         from host.runtime import Host
 
         assembly_started = time.perf_counter()
-        legacy_root = os.environ.get("KOEAXIS_LEGACY_ROOT")
-        if legacy_root is not None and not Path(legacy_root).is_absolute():
-            raise LaunchOptionError("legacy_root_requires_absolute_path")
         host = Host(ROOT, args.output, registration)
         assembly_seconds = time.perf_counter() - assembly_started
         launch_output = ROOT / args.output

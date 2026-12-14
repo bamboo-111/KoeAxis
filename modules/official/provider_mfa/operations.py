@@ -188,7 +188,10 @@ def copy_mfa_root(work: str | Path, mfa_dict: Path, mfa_acoustic: Path) -> Path:
         target = root / relative
         target.parent.mkdir(parents=True, exist_ok=True)
         if not target.exists():
-            shutil.copy2(source, target)
+            try:
+                os.link(source, target)
+            except OSError:
+                shutil.copy2(source, target)
         assert_outside(target, "copied MFA resource")
     return root
 

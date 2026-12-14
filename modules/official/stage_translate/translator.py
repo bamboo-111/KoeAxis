@@ -247,6 +247,11 @@ class SubtitleTranslator:
                     "speaker": str(getattr(seg, "speaker", "") or ""),
                     "start": int(seg.start_time),
                     "end": int(seg.end_time),
+                    **(
+                        {"asr_alt": str(getattr(seg, "asr_alt_text", ""))}
+                        if getattr(seg, "asr_alt_text", "")
+                        else {}
+                    ),
                 }
                 for seg in chunk
             ],
@@ -291,6 +296,8 @@ class SubtitleTranslator:
         if not subtitle_dict:
             return None
         keys = list(subtitle_dict.keys())
+        if self.prompt_version != "v1" and len(keys) > 8:
+            return None
         if self.prompt_version == "v1":
             item_schema: Dict[str, Any] = {"type": "STRING"}
         else:
@@ -434,10 +441,17 @@ class SubtitleTranslator:
             for i, seg in enumerate(chunk, 1)
             if getattr(seg, "speaker", "")
         }
+        asr_alt = {
+            str(i): str(getattr(seg, "asr_alt_text", "")).strip()
+            for i, seg in enumerate(chunk, 1)
+            if str(getattr(seg, "asr_alt_text", "") or "").strip()
+        }
         before, after = self._chunk_context.get(id(chunk), ([], []))
         extra: Dict[str, Any] = {}
         if before or after:
             extra["context"] = (before, after)
+        if asr_alt:
+            extra["asr_alt"] = asr_alt
         if pacer is not None:
             pacer.wait_turn()
         if speakers:
@@ -457,6 +471,7 @@ class SubtitleTranslator:
         system_prompt: str,
         subtitle_dict: Dict[str, str],
         speakers: Optional[Dict[str, str]] = None,
+        asr_alt: Optional[Dict[str, str]] = None,
         context: Optional[Tuple[List[str], List[str]]] = None,
     ) -> Optional[Dict[str, Any]]:
         user_content = (
@@ -466,6 +481,8 @@ class SubtitleTranslator:
         )
         if speakers:
             user_content += f"<speakers>{json.dumps(speakers, ensure_ascii=False)}</speakers>"
+        if asr_alt:
+            user_content += f"<asr_alt>{json.dumps(asr_alt, ensure_ascii=False)}</asr_alt>"
         if context:
             before, after = context
             if before:

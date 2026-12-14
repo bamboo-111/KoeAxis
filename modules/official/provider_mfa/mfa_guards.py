@@ -5,6 +5,8 @@ import unicodedata
 from difflib import SequenceMatcher
 from typing import Any
 
+from modules.official.common.models import int_or_none
+
 
 def local_mfa_ass_guard(
     candidate: dict[str, Any],
@@ -182,13 +184,6 @@ def range_distance_ms(start_a: int, end_a: int, start_b: int, end_b: int) -> int
     if end_a < start_b:
         return start_b - end_a
     return start_a - end_b
-
-
-def int_or_none(value: Any) -> int | None:
-    try:
-        return int(value)
-    except (TypeError, ValueError):
-        return None
 
 
 def float_or_none(value: Any) -> float | None:

@@ -21,7 +21,10 @@ from modules.official.stage_split.repeat_chains import (
     move_degenerate_copies,
     rejoin_split_copies,
 )
-from modules.official.stage_split.semantic_boundary_merge import merge_adjacent_boundaries
+from modules.official.stage_split.semantic_boundary_merge import (
+    merge_adjacent_boundaries,
+    refine_low_margin_speakers,
+)
 from modules.official.stage_split.splitter import SubtitleSplitter
 from modules.official.stage_split.splitter_display import extend_protected_short_display_durations
 
@@ -151,11 +154,37 @@ def run_split_stage(
     )
     payload = result.to_json()
     if assigner is not None:
-        for index, label in enumerate(assigner.label_cues(result.segments), 1):
+        labels = assigner.label_cues(result.segments)
+        llm_overrides: dict[int, tuple[str, float]] = {}
+        non_other_members = [m for m in assigner.members if m != OTHERS_SPEAKER]
+        if len(non_other_members) >= 2 and llm_model and base_url and resolved_api_key:
+            top2_by_index = _cue_top2_candidates(assigner, result.segments)
+            llm_overrides = refine_low_margin_speakers(
+                result.segments,
+                labels,
+                top2_by_index,
+                model=llm_model,
+                base_url=base_url,
+                api_key=resolved_api_key,
+                workers=thread_num,
+                disable_thinking=disable_thinking,
+                llm_extra_body=llm_extra_body,
+                timeout=timeout,
+                slot_pool=slot_pool,
+            )
+            if llm_overrides:
+                LOGGER.info("LLM refined %d low-margin speaker labels", len(llm_overrides))
+        for index, label in enumerate(labels, 1):
             item = payload.get(str(index))
             if isinstance(item, dict):
-                eff_margin = min(speaker_min_margin, 0.04) if label.speaker == OTHERS_SPEAKER else speaker_min_margin
-                item["speaker"] = label.speaker if label.margin >= eff_margin else ""
+                override = llm_overrides.get(index - 1)
+                if override is not None:
+                    item["speaker"] = override[0]
+                    item["speaker_source"] = "llm"
+                    item["speaker_llm_confidence"] = override[1]
+                else:
+                    eff_margin = min(speaker_min_margin, 0.04) if label.speaker == OTHERS_SPEAKER else speaker_min_margin
+                    item["speaker"] = label.speaker if label.margin >= eff_margin else ""
                 item["speaker_margin"] = round(min(label.margin, 1.0), 3)
     write_json_atomic(work_paths.split_manifest, payload)
     work_paths.split_srt.write_text(result.to_srt(), encoding="utf-8")
@@ -184,6 +213,29 @@ def load_speaker_assigner(
         LOGGER.warning("Speaker identification unavailable, splitting without it: %s", exc)
         return None
     return SpeakerAssigner.from_track(track, tokens, min_margin=min_margin)
+
+
+def _cue_top2_candidates(assigner: SpeakerAssigner, segments: list[Any]) -> list[list[str]]:
+    """Return top-2 non-others speaker names for each cue based on mean token/span scores."""
+    by_cue, _ = assigner._tokens_by_cue([str(s.text) for s in segments])
+    member_indices = [i for i, m in enumerate(assigner.members) if m != OTHERS_SPEAKER]
+    out: list[list[str]] = []
+    for idx, seg in enumerate(segments):
+        tids = by_cue.get(idx, [])
+        if tids:
+            mean_scores = assigner.token_scores[tids].mean(axis=0)
+            scored = [(float(mean_scores[i]), assigner.members[i]) for i in member_indices]
+        elif assigner.track is not None and assigner.active_indices:
+            span = assigner.track.span_scores(int(seg.start_time) / 1000.0, int(seg.end_time) / 1000.0)
+            scored = [
+                (float(span[src_idx]), assigner.members[mem_idx])
+                for src_idx, mem_idx in zip(assigner.active_indices, member_indices)
+            ]
+        else:
+            scored = []
+        scored.sort(key=lambda pair: pair[0], reverse=True)
+        out.append([name for _, name in scored[:2]])
+    return out
 
 
 def attach_speakers(assigner: Any, segments: list[Any]) -> None:

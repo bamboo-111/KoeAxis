@@ -711,6 +711,66 @@ class ElevenLabsAndDualAsrTests(unittest.TestCase):
         degraded_rows = json.loads((self.root / 'dual_pri_fail.json').read_text(encoding='utf-8'))
         self.assertEqual([r['text'] for r in degraded_rows], ['りなちょ', 'デコ。'])
 
+        # Secondary success clears failed_block_index and runs concurrently with primary
+        self.assertIsNone(report['secondary_report']['failed_block_index'])
+
+    def test_dual_asr_runs_primary_and_secondary_concurrently(self):
+        import threading
+        from modules.official.provider_asr_cloud.operations import transcribe
+
+        entered = threading.Barrier(2, timeout=2.0)
+        el_words = [
+            {'text': 'りなちょ', 'start': 0.1, 'end': 0.6, 'type': 'word'},
+            {'text': '猫だよ。', 'start': 1.1, 'end': 1.5, 'type': 'word'},
+        ]
+        qw_words = [
+            {'begin_time': 100, 'end_time': 600, 'text': 'りなちょ', 'punctuation': ''},
+            {'begin_time': 1100, 'end_time': 1500, 'text': 'デコ', 'punctuation': '。'},
+        ]
+        base_factory = self._fake_el_factory(words=el_words)
+
+        class _BarrierClientFactory:
+            def __init__(self):
+                self._inner = base_factory
+
+            def __call__(self, *args, **kwargs):
+                entered.wait()
+                return self._inner(*args, **kwargs)
+
+        class _BarrierTransport(Transport):
+            def request(self, *args, **kwargs):
+                if len(self.calls) == 0:
+                    entered.wait()
+                return super().request(*args, **kwargs)
+
+        cfg = {
+            'protocol': 'elevenlabs',
+            'mode': 'whole',
+            'retries': 0,
+            'secondary': {
+                'protocol': 'filetrans',
+                'mode': 'block',
+                'fallback': 'none',
+                'poll_interval': 0,
+                'get_retry_limit': 0,
+            },
+        }
+        report = transcribe(
+            self.rows,
+            self.segments_dir,
+            self.root / 'dual_conc.json',
+            self.root / 'cache_conc',
+            cfg,
+            api_key='EL_KEY_1',
+            secondary_api_key='QW_KEY_2',
+            transport=_BarrierTransport(self._qwen_block_responses(qw_words)),
+            client_factory=_BarrierClientFactory(),
+            sleep=lambda _: None,
+        )
+        self.assertEqual(report['status'], 'completed')
+        self.assertEqual(report['secondary_report']['status'], 'completed')
+        self.assertIsNone(report['secondary_report']['failed_block_index'])
+
 
 if __name__ == '__main__':
     unittest.main()

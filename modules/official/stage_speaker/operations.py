@@ -26,6 +26,7 @@ def run_speaker(config: dict, legacy_root: str | Path | None = None) -> dict:
         audio = existing_path(paths.audio_path, "prepared audio")
         enrollment = existing_path(config["enrollment"], "speaker enrollment")
         weights = existing_path(config["weights"], "speaker weights")
+        guest_spans = voiceprint.detect_guest_corner_spans(paths.segments_manifest.parent)
         track = voiceprint.ensure_speaker_track(
             audio,
             paths.segments_manifest.parent,
@@ -33,6 +34,7 @@ def run_speaker(config: dict, legacy_root: str | Path | None = None) -> dict:
             speakers=None,
             weights=weights,
             device=config.get("device", "cpu"),
+            guest_spans=guest_spans or None,
         )
         artifact = paths.segments_manifest.parent / "speaker_scores.npz"
         existing_path(artifact, "speaker score cache")

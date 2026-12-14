@@ -87,10 +87,11 @@ def post_proofread_original_change_issue(subtitle_id: str, entry: dict[str, Any]
             current_score=current_score,
             suggested_score=suggested_score,
         )
-    if post_proofread_content_regressed(before, after) and str(ass_guard.get("reason", "")) not in {
-        "ass-improved",
-        "ass-high-score",
-    }:
+    if (
+        post_proofread_content_regressed(before, after)
+        and str(ass_guard.get("reason", "")) not in {"ass-improved", "ass-high-score"}
+        and not bool(evidence.get("dual_asr_corroborated"))
+    ):
         return post_guard_issue(
             subtitle_id,
             "content_regression_without_ass_support",

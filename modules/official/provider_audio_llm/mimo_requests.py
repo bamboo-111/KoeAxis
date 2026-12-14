@@ -5,6 +5,7 @@ import base64
 import json
 import re
 import time
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Callable
 
@@ -192,50 +193,6 @@ def compact_schema_prompt(config: Any) -> str:
     )
 
 
-def call_mimo(
-    *,
-    client: Any,
-    config: Any,
-    segment: dict[str, Any],
-    audio_path: Path,
-    subtitle_entries: dict[str, Any],
-    glossary_entries: list[dict[str, str]],
-) -> tuple[str, Any]:
-    audio_data = base64.b64encode(audio_path.read_bytes()).decode("ascii")
-    prompt = (
-        "You are proofreading Chinese subtitles for one Japanese audio segment.\n"
-        "Use the audio as the source of truth, then compare Japanese original text, "
-        "Chinese translation, and glossary.\n"
-        "Return ONLY a JSON array. Include only subtitle IDs that need correction.\n"
-        "If no correction is needed, return []. Keep IDs and timestamps unchanged.\n"
-        "Object schema: {id, original, translation, suggested_translation, reason, confidence}. Keep reason short.\n"
-        "Do not add markdown or prose outside JSON.\n"
-        f"Glossary JSON: {prompt_json(glossary_entries)}\n"
-        f"Segment JSON: {prompt_json(prompt_segment(segment))}\n"
-        f"Subtitle entries JSON: {prompt_json(subtitle_entries)}"
-    )
-    response = chat_completion_create(
-        client=client,
-        config=config,
-        messages=[
-            {
-                "role": "user",
-                "content": [
-                    {"type": "text", "text": maybe_disable_thinking_text(prompt, config)},
-                    {
-                        "type": "input_audio",
-                        "input_audio": {
-                            "data": audio_data,
-                            "format": audio_path.suffix.lstrip(".") or "wav",
-                        },
-                    },
-                ],
-            }
-        ],
-    )
-    return response.choices[0].message.content or "", response.usage
-
-
 def call_mimo_text_stage1(
     *,
     client: Any,
@@ -361,14 +318,9 @@ def call_mimo_nearby_audio(
     return response.choices[0].message.content or "", response.usage
 
 
-def call_mimo_with_retries(
+def _call_with_transient_retries(
+    fn: Callable[[], tuple[str, Any]],
     *,
-    client: Any,
-    config: Any,
-    segment: dict[str, Any],
-    audio_path: Path,
-    subtitle_entries: dict[str, Any],
-    glossary_entries: list[dict[str, str]],
     max_retries: int,
     base_delay: float,
     max_delay: float,
@@ -378,14 +330,7 @@ def call_mimo_with_retries(
     while True:
         attempt += 1
         try:
-            return call_mimo(
-                client=client,
-                config=config,
-                segment=segment,
-                audio_path=audio_path,
-                subtitle_entries=subtitle_entries,
-                glossary_entries=glossary_entries,
-            )
+            return fn()
         except Exception as exc:
             if attempt > max(1, max_retries) or not is_transient_error(exc):
                 raise
@@ -405,24 +350,18 @@ def call_mimo_text_stage1_with_retries(
     base_delay: float,
     max_delay: float,
 ) -> tuple[str, Any]:
-    attempt = 0
-    delay = max(0.0, base_delay)
-    while True:
-        attempt += 1
-        try:
-            return call_mimo_text_stage1(
-                client=client,
-                config=config,
-                segment=segment,
-                subtitle_entries=subtitle_entries,
-                glossary_entries=glossary_entries,
-            )
-        except Exception as exc:
-            if attempt > max(1, max_retries) or not is_transient_error(exc):
-                raise
-            wait_seconds = min(max_delay, delay or 1.0)
-            time.sleep(wait_seconds)
-            delay = min(max_delay, max(wait_seconds * 2.0, 1.0))
+    return _call_with_transient_retries(
+        lambda: call_mimo_text_stage1(
+            client=client,
+            config=config,
+            segment=segment,
+            subtitle_entries=subtitle_entries,
+            glossary_entries=glossary_entries,
+        ),
+        max_retries=max_retries,
+        base_delay=base_delay,
+        max_delay=max_delay,
+    )
 
 
 def call_mimo_nearby_audio_with_retries(
@@ -441,29 +380,166 @@ def call_mimo_nearby_audio_with_retries(
     max_delay: float,
     allow_neighbor_asr_fixes: bool = False,
 ) -> tuple[str, Any]:
-    attempt = 0
-    delay = max(0.0, base_delay)
-    while True:
-        attempt += 1
-        try:
-            return call_mimo_nearby_audio(
-                client=client,
-                config=config,
-                segment=segment,
-                target_ids=target_ids,
-                target_entries=target_entries,
-                nearby_entries=nearby_entries,
-                glossary_entries=glossary_entries,
-                clip_path=clip_path,
-                clip_meta=clip_meta,
-                allow_neighbor_asr_fixes=allow_neighbor_asr_fixes,
-            )
-        except Exception as exc:
-            if attempt > max(1, max_retries) or not is_transient_error(exc):
-                raise
-            wait_seconds = min(max_delay, delay or 1.0)
-            time.sleep(wait_seconds)
-            delay = min(max_delay, max(wait_seconds * 2.0, 1.0))
+    return _call_with_transient_retries(
+        lambda: call_mimo_nearby_audio(
+            client=client,
+            config=config,
+            segment=segment,
+            target_ids=target_ids,
+            target_entries=target_entries,
+            nearby_entries=nearby_entries,
+            glossary_entries=glossary_entries,
+            clip_path=clip_path,
+            clip_meta=clip_meta,
+            allow_neighbor_asr_fixes=allow_neighbor_asr_fixes,
+        ),
+        max_retries=max_retries,
+        base_delay=base_delay,
+        max_delay=max_delay,
+    )
+
+
+OVERLAP_RESPONSE_SCHEMA: dict[str, Any] = {
+    "type": "OBJECT",
+    "properties": {
+        "has_unrecorded_overlap": {"type": "BOOLEAN"},
+        "overlaps": {
+            "type": "ARRAY",
+            "items": {
+                "type": "OBJECT",
+                "properties": {
+                    "parent_id": {"type": "STRING"},
+                    "start_offset_s": {"type": "NUMBER"},
+                    "end_offset_s": {"type": "NUMBER"},
+                    "speaker": {"type": "STRING"},
+                    "original_subtitle": {"type": "STRING"},
+                    "translated_subtitle": {"type": "STRING"},
+                    "confidence": {"type": "NUMBER"},
+                    "reason": {"type": "STRING"},
+                },
+                "required": [
+                    "parent_id",
+                    "start_offset_s",
+                    "end_offset_s",
+                    "speaker",
+                    "original_subtitle",
+                    "translated_subtitle",
+                    "confidence",
+                    "reason",
+                ],
+            },
+        },
+    },
+    "required": ["has_unrecorded_overlap", "overlaps"],
+}
+
+
+def call_mimo_overlap_audio(
+    *,
+    client: Any,
+    config: Any,
+    clip_path: Path,
+    clip_start_ms: int,
+    clip_duration_s: float,
+    nearby_entries: dict[str, Any],
+    members: list[str],
+    glossary_entries: list[dict[str, str]],
+) -> tuple[str, Any]:
+    audio_data = base64.b64encode(clip_path.read_bytes()).decode("ascii")
+    dur_s = round(max(0.2, float(clip_duration_s)), 3)
+    compact_entries: dict[str, Any] = {}
+    for cid, item in nearby_entries.items():
+        if not isinstance(item, dict):
+            continue
+        s_off = round((int(item.get("start_time", 0)) - clip_start_ms) / 1000.0, 3)
+        e_off = round((int(item.get("end_time", 0)) - clip_start_ms) / 1000.0, 3)
+        rec: dict[str, Any] = {
+            "clip_start_s": max(0.0, s_off),
+            "clip_end_s": min(dur_s, e_off),
+            "speaker": str(item.get("speaker") or "") or "?",
+            "original_subtitle": str(item.get("original_subtitle") or ""),
+            "translated_subtitle": str(item.get("translated_subtitle") or ""),
+        }
+        alt_text = str(item.get("asr_alt_text") or "").strip()
+        if alt_text:
+            rec["asr_alt_text"] = alt_text[:160]
+        compact_entries[str(cid)] = rec
+    prompt = (
+        "You are auditing a short Japanese radio podcast audio clip for UNRECORDED OVERLAPPING SPEECH.\n"
+        f"You HAVE the real audio clip (0.0s to {dur_s}s) and the existing main-track subtitle entries covering this clip.\n"
+        "Task: Listen carefully for ANY second speaker talking simultaneously / interrupting / interjecting "
+        "whose spoken Japanese words (>=3 Japanese kana/chars, not minimal 1-2 char backchannels like ね/はい/そう/うん) "
+        "are MISSING or DROPPED from the existing main-track original_subtitle entries.\n"
+        "Strict rules:\n"
+        "1. ONLY report an overlap if you clearly hear distinct spoken Japanese words from another speaker that are "
+        "NOT already covered in Nearby entries.\n"
+        "2. Do NOT report single-speaker monologue, background laughter, breathing/sighs without words, "
+        "minimal 1-2 char interjections (ね/はい/そう/うん), or phrases already present in Nearby entries. "
+        'In those cases return {"has_unrecorded_overlap":false,"overlaps":[]}.\n'
+        "3. Never guess or hallucinate unintelligible murmur; if unclear, omit it.\n"
+        f"4. Use offsets relative to the clip start (0.0 <= start_offset_s < end_offset_s <= {dur_s}).\n"
+        "5. Provide natural Simplified Chinese in translated_subtitle (NO Japanese kana).\n"
+        'Return ONLY valid JSON: {"has_unrecorded_overlap":true|false,"overlaps":[{"parent_id":"id",'
+        '"start_offset_s":0.0,"end_offset_s":0.0,"speaker":"member|unknown",'
+        '"original_subtitle":"...","translated_subtitle":"...","confidence":0.0,"reason":"..."}]}\n'
+        f"Glossary JSON: {prompt_json(glossary_entries)}\n"
+        f"Active speakers JSON: {prompt_json(members)}\n"
+        f"Nearby entries JSON: {prompt_json(compact_entries)}"
+    )
+    extra = dict(getattr(config, "extra_body", None) or {})
+    extra["response_schema"] = OVERLAP_RESPONSE_SCHEMA
+    overlap_config = replace(config, extra_body=extra)
+    response = chat_completion_create(
+        client=client,
+        config=overlap_config,
+        messages=[
+            {
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": maybe_disable_thinking_text(prompt, overlap_config)},
+                    {
+                        "type": "input_audio",
+                        "input_audio": {
+                            "data": audio_data,
+                            "format": clip_path.suffix.lstrip(".") or "wav",
+                        },
+                    },
+                ],
+            }
+        ],
+    )
+    return response.choices[0].message.content or "", response.usage
+
+
+def call_mimo_overlap_audio_with_retries(
+    *,
+    client: Any,
+    config: Any,
+    clip_path: Path,
+    clip_start_ms: int,
+    clip_duration_s: float,
+    nearby_entries: dict[str, Any],
+    members: list[str],
+    glossary_entries: list[dict[str, str]],
+    max_retries: int,
+    base_delay: float,
+    max_delay: float,
+) -> tuple[str, Any]:
+    return _call_with_transient_retries(
+        lambda: call_mimo_overlap_audio(
+            client=client,
+            config=config,
+            clip_path=clip_path,
+            clip_start_ms=clip_start_ms,
+            clip_duration_s=clip_duration_s,
+            nearby_entries=nearby_entries,
+            members=members,
+            glossary_entries=glossary_entries,
+        ),
+        max_retries=max_retries,
+        base_delay=base_delay,
+        max_delay=max_delay,
+    )
 
 
 def is_transient_error(exc: Exception) -> bool:

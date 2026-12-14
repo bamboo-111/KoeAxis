@@ -445,96 +445,106 @@ def _resolve_resume_plan(host_output, state, signature, config):
     return {"stages": resumable, "prev_out": prev_out, "prev_work": prev_work, "mode": mode}
 
 
+_AUDIO_REVIEW_REPORT_FILES = (
+    "mimo_proofread_segments.json",
+    "mimo_proofread_report.json",
+    "mimo_stage1_text_suspect_report.json",
+    "mimo_stage2_nearby_audio_report.json",
+)
+_AUDIO_REVIEW_OPTIONAL_FILES = ("overlap_subtitles.json", "overlap_review_report.json")
+
+_STAGE_RESUME_SPEC: dict[str, dict[str, Any]] = {
+    "stage.prepare": {
+        "required": (("work", "audio.wav"), ("work", "segments.json")),
+        "raw_copies": (("work", "audio.wav", "work", "audio.wav"),),
+        "json_copies": (("work", "segments.json", "work", "segments.json"),),
+        "optional_json": (("work", "media-source.json", "work", "media-source.json"), ("work", "project.json", "work", "project.json")),
+        "trees": (("work", "segments", "work", "segments"),),
+    },
+    "stage.transcribe": {
+        "required": (("work", "transcript_segments.raw.json"),),
+        "json_copies": (("work", "transcript_segments.raw.json", "work", "transcript_segments.raw.json"),),
+        "optional_json": (
+            ("work", "asr_secondary_words.json", "work", "asr_secondary_words.json"),
+            ("work", "cloud-asr-usage.json", "work", "cloud-asr-usage.json"),
+        ),
+        "trees": (("work", "cloud-asr-cache", "work", "cloud-asr-cache"),),
+    },
+    "stage.correct": {
+        "required": (
+            ("out", "correct/raw-backup.json"),
+            ("out", "correct/transcript_segments.json"),
+            ("out", "correct/corrected_segments.json"),
+        ),
+        "json_copies": (
+            ("out", "correct/raw-backup.json", "out", "correct/raw-backup.json"),
+            ("out", "correct/transcript_segments.json", "out", "correct/transcript_segments.json"),
+            ("out", "correct/corrected_segments.json", "out", "correct/corrected_segments.json"),
+            ("out", "correct/transcript_segments.json", "work", "transcript_segments.corrected.json"),
+        ),
+    },
+    "stage.align": {
+        "required": (("work", "alignment/aligned_segments.json"),),
+        "trees": (("work", "alignment", "work", "alignment"),),
+        "post_json": (("work", "alignment/aligned_segments.json", "work", "aligned_segments.json"),),
+    },
+    "stage.speaker": {
+        "required": (("work", "speaker_scores.npz"),),
+        "raw_copies": (("work", "speaker_scores.npz", "work", "speaker_scores.npz"),),
+    },
+    "stage.split": {
+        "required": (("work", "split_segments.json"),),
+        "json_copies": (("work", "split_segments.json", "work", "split_segments.json"),),
+        "trees": (("out", "stages/split-a", "out", "stages/split-a"),),
+    },
+    "stage.translate": {
+        "required": (("work", "translated_segments.json"),),
+        "json_copies": (("work", "translated_segments.json", "work", "translated_segments.json"),),
+        "trees": (("out", "stages/translate-a", "out", "stages/translate-a"),),
+    },
+    "stage.audio_review": {
+        "required": tuple(("work", f"experiments/mimo-proofread/{name}") for name in _AUDIO_REVIEW_REPORT_FILES),
+        "trees": (
+            ("work", "experiments/mimo-proofread", "work", "experiments/mimo-proofread"),
+            ("out", "stages/audio-openai/experiments/mimo-proofread", "out", "stages/audio-openai/experiments/mimo-proofread"),
+        ),
+    },
+}
+
+
 def _restore_resumed_stage(stage_name, prev_out, prev_work, output, work):
-    if stage_name == "stage.prepare":
-        if not (prev_work / "audio.wav").is_file() or not (prev_work / "segments.json").is_file():
-            return False
-        work.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(prev_work / "audio.wav", work / "audio.wav")
-        _copy_json_rewritten(prev_work / "segments.json", work / "segments.json", prev_work, work)
-        for name in ("media-source.json", "project.json"):
-            if (prev_work / name).is_file():
-                _copy_json_rewritten(prev_work / name, work / name, prev_work, work)
-        _copy_tree_rewritten(prev_work / "segments", work / "segments", prev_work, work)
-        return True
-    if stage_name == "stage.transcribe":
-        if not (prev_work / "transcript_segments.raw.json").is_file():
-            return False
-        _copy_json_rewritten(
-            prev_work / "transcript_segments.raw.json",
-            work / "transcript_segments.raw.json",
-            prev_work,
-            work,
-        )
-        _copy_tree_rewritten(prev_work / "cloud-asr-cache", work / "cloud-asr-cache", prev_work, work)
-        return True
-    if stage_name == "stage.correct":
-        names = ("raw-backup.json", "transcript_segments.json", "corrected_segments.json")
-        if not all((prev_out / "correct" / n).is_file() for n in names):
-            return False
-        for n in names:
-            _copy_json_rewritten(prev_out / "correct" / n, output / "correct" / n, prev_work, work)
-        _copy_json_rewritten(
-            output / "correct/transcript_segments.json",
-            work / "transcript_segments.corrected.json",
-            prev_work,
-            work,
-        )
-        return True
-    if stage_name == "stage.align":
-        if not (prev_work / "alignment/aligned_segments.json").is_file():
-            return False
-        _copy_tree_rewritten(prev_work / "alignment", work / "alignment", prev_work, work)
-        _copy_json_rewritten(
-            work / "alignment/aligned_segments.json",
-            work / "aligned_segments.json",
-            prev_work,
-            work,
-        )
-        return True
-    if stage_name == "stage.speaker":
-        if not (prev_work / "speaker_scores.npz").is_file():
-            return False
-        shutil.copy2(prev_work / "speaker_scores.npz", work / "speaker_scores.npz")
-        return True
+    spec = _STAGE_RESUME_SPEC.get(stage_name)
+    if spec is None:
+        return False
+    src_roots = {"out": prev_out, "work": prev_work}
+    dst_roots = {"out": output, "work": work}
+    if not all((src_roots[root_k] / rel).is_file() for root_k, rel in spec.get("required", ())):
+        return False
+    for src_k, src_rel, dst_k, dst_rel in spec.get("raw_copies", ()):
+        dst = dst_roots[dst_k] / dst_rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src_roots[src_k] / src_rel, dst)
+    for src_k, src_rel, dst_k, dst_rel in spec.get("json_copies", ()):
+        _copy_json_rewritten(src_roots[src_k] / src_rel, dst_roots[dst_k] / dst_rel, prev_work, work)
+    for src_k, src_rel, dst_k, dst_rel in spec.get("optional_json", ()):
+        src = src_roots[src_k] / src_rel
+        if src.is_file():
+            _copy_json_rewritten(src, dst_roots[dst_k] / dst_rel, prev_work, work)
+    for src_k, src_rel, dst_k, dst_rel in spec.get("trees", ()):
+        _copy_tree_rewritten(src_roots[src_k] / src_rel, dst_roots[dst_k] / dst_rel, prev_work, work)
+    for src_k, src_rel, dst_k, dst_rel in spec.get("post_json", ()):
+        _copy_json_rewritten(dst_roots[src_k] / src_rel, dst_roots[dst_k] / dst_rel, prev_work, work)
     if stage_name == "stage.split":
-        if not (prev_work / "split_segments.json").is_file():
-            return False
-        _copy_json_rewritten(prev_work / "split_segments.json", work / "split_segments.json", prev_work, work)
-        _copy_tree_rewritten(prev_out / "stages/split-a", output / "stages/split-a", prev_work, work)
         if not (work / "transcript_segments.json").is_file() and (work / "transcript_segments.corrected.json").is_file():
             os.replace(work / "transcript_segments.corrected.json", work / "transcript_segments.json")
-        return True
-    if stage_name == "stage.translate":
-        if not (prev_work / "translated_segments.json").is_file():
-            return False
-        _copy_json_rewritten(
-            prev_work / "translated_segments.json",
-            work / "translated_segments.json",
-            prev_work,
-            work,
-        )
-        _copy_tree_rewritten(prev_out / "stages/translate-a", output / "stages/translate-a", prev_work, work)
-        return True
-    if stage_name == "stage.audio_review":
-        names = (
-            "mimo_proofread_segments.json",
-            "mimo_proofread_report.json",
-            "mimo_stage1_text_suspect_report.json",
-            "mimo_stage2_nearby_audio_report.json",
-        )
-        src_dir = prev_work / "experiments/mimo-proofread"
-        if not all((src_dir / n).is_file() for n in names):
-            return False
-        _copy_tree_rewritten(src_dir, work / "experiments/mimo-proofread", prev_work, work)
-        _copy_tree_rewritten(
-            prev_out / "stages/audio-openai/experiments/mimo-proofread",
-            output / "stages/audio-openai/experiments/mimo-proofread",
-            prev_work,
-            work,
-        )
-        return True
-    return False
+    return True
+
+
+def _best_effort(fn):
+    try:
+        fn()
+    except (OSError, ValueError, TypeError, RuntimeError):
+        pass
 
 
 def _seed_partial_stage_checkpoints(resume_plan, output, work):
@@ -592,10 +602,7 @@ def _run_attempt(
         if stage_name not in resumed_stages or prev_out is None or prev_work is None:
             return False
         if _restore_resumed_stage(stage_name, prev_out, prev_work, output, work):
-            try:
-                perf.stage(stage_name, 0.0)
-            except Exception:
-                pass
+            _best_effort(lambda: perf.stage(stage_name, 0.0))
             return True
         resumed_stages.discard(stage_name)
         return False
@@ -614,10 +621,7 @@ def _run_attempt(
             else:
                 response = api.call(target, args, artifacts) if artifacts is not None else api.call(target, args)
         finally:
-            try:
-                perf.timed_stage(module, started_unix, time.time(), time.perf_counter() - started)
-            except Exception:
-                pass
+            _best_effort(lambda: perf.timed_stage(module, started_unix, time.time(), time.perf_counter() - started))
         _record_unexpected_failure(response, module, checkpoint, state, attempt)
         report = returned(response).get("report")
         if not isinstance(report, dict):
@@ -811,10 +815,7 @@ def _run_attempt(
                 "overlapped_wall_seconds": overlapped_wall,
                 "released_before_align": True,
             }
-            try:
-                perf.timed_stage("stage.speaker", sp_collect_u0, sp_collect_u1, blocking_wall)
-            except Exception:
-                pass
+            _best_effort(lambda: perf.timed_stage("stage.speaker", sp_collect_u0, sp_collect_u1, blocking_wall))
             reports.append({"stage": "stage.speaker", "report": prefetched_speaker_report})
             speaker = prefetched_speaker_report
         else:
@@ -872,53 +873,28 @@ def _run_attempt(
     if _try_resume("stage.audio_review"):
         ar_work_dir = work / "experiments/mimo-proofread"
         ar_stage_dir = output / "stages/audio-openai/experiments/mimo-proofread"
-        mimo_dir = ar_stage_dir if all((ar_stage_dir / name).is_file() for name in (
-            "mimo_proofread_segments.json",
-            "mimo_proofread_report.json",
-            "mimo_stage1_text_suspect_report.json",
-            "mimo_stage2_nearby_audio_report.json",
-        )) else ar_work_dir
+        mimo_dir = ar_stage_dir if all((ar_stage_dir / name).is_file() for name in _AUDIO_REVIEW_REPORT_FILES) else ar_work_dir
         reports.append({"stage": "stage.audio_review", "report": {"status": "partial", "phase": "full", "business_ok": True, "resumed": True, "artifact": str(ar_work_dir / "mimo_proofread_segments.json")}})
-        mark(
-            "stage.audio_review",
-            [
-                mimo_dir / name
-                for name in (
-                    "mimo_proofread_segments.json",
-                    "mimo_proofread_report.json",
-                    "mimo_stage1_text_suspect_report.json",
-                    "mimo_stage2_nearby_audio_report.json",
-                )
-            ],
-        )
+        mark("stage.audio_review", [mimo_dir / name for name in _AUDIO_REVIEW_REPORT_FILES])
     else:
         mimo = call(
             "stage.audio_review",
             "run_bound",
             {"mode": "online", "phase": "full", "output": output_name, "upstream": str(work)},
         )
-        if mimo.get("phase") != "full" or mimo.get("business_ok") is not True:
+        if mimo.get("phase") != "full" or (
+            mimo.get("business_ok") is not True
+            and not (bool(config.get("allow_partial_audio_review", False)) and mimo.get("partial_degraded") is True)
+        ):
             raise ModuleError("StageIncomplete", "audio_review")
         _copy(_reported_path(mimo, output), work / "experiments/mimo-proofread/mimo_proofread_segments.json", output)
         mimo_dir = _reported_path(mimo, output).parent
-        for name in (
-            "mimo_proofread_report.json",
-            "mimo_stage1_text_suspect_report.json",
-            "mimo_stage2_nearby_audio_report.json",
-        ):
+        for name in _AUDIO_REVIEW_REPORT_FILES[1:]:
             _copy(mimo_dir / name, work / "experiments/mimo-proofread" / name, output)
-        mark(
-            "stage.audio_review",
-            [
-                mimo_dir / name
-                for name in (
-                    "mimo_proofread_segments.json",
-                    "mimo_proofread_report.json",
-                    "mimo_stage1_text_suspect_report.json",
-                    "mimo_stage2_nearby_audio_report.json",
-                )
-            ],
-        )
+        for opt_name in _AUDIO_REVIEW_OPTIONAL_FILES:
+            if (mimo_dir / opt_name).is_file():
+                _copy(mimo_dir / opt_name, work / "experiments/mimo-proofread" / opt_name, output)
+        mark("stage.audio_review", [mimo_dir / name for name in _AUDIO_REVIEW_REPORT_FILES])
 
     _prepare_finish_work(work)
     for module in ("stage.proofread_realign", "quality", "stage.normalize", "stage.export"):
@@ -962,15 +938,9 @@ def run_root(arguments, api, interface_version=VERSION):
         raise ModuleError("InvalidConfig", "performance_enabled must be boolean")
     sampler = (lambda: perfmod.sample_resources(cpu_only=True)) if cpu_only else perfmod.sample_resources
     perf = perfmod.Performance(sampler=sampler, enabled=enabled)
-    try:
-        perf.start_sampling()
-    except Exception:
-        pass
+    _best_effort(perf.start_sampling)
     if not _REGISTRY_LOCK.acquire(blocking=False):
-        try:
-            perf.stop_sampling()
-        except Exception:
-            pass
+        _best_effort(perf.stop_sampling)
         raise ModuleError("ConcurrentRoot", "another legacy operation is active in this process")
     host_output = None
     output = None
@@ -1001,6 +971,8 @@ def run_root(arguments, api, interface_version=VERSION):
             raise ModuleError("InvalidConfig", "short_window_asr must be boolean")
         if config.get("on_content_mismatch", "fail") not in ("fail", "keep_initial"):
             raise ModuleError("InvalidConfig", "invalid on_content_mismatch")
+        if "allow_partial_audio_review" in config and type(config["allow_partial_audio_review"]) is not bool:
+            raise ModuleError("InvalidConfig", "allow_partial_audio_review must be boolean")
         retry = config.get("retry", False)
         if not isinstance(retry, bool):
             raise ModuleError("InvalidConfig", "retry must be boolean")
@@ -1026,10 +998,7 @@ def run_root(arguments, api, interface_version=VERSION):
         try:
             signature = _input_signature(config, hash_stats, config_view=effective_config_view)
         finally:
-            try:
-                perf.stage("input_signature", time.perf_counter() - started)
-            except Exception:
-                pass
+            _best_effort(lambda: perf.stage("input_signature", time.perf_counter() - started))
         if retry:
             if not checkpoint.is_file():
                 raise ModuleError("InvalidResume", "no previous attempt")
@@ -1074,10 +1043,7 @@ def run_root(arguments, api, interface_version=VERSION):
         result.update(attempt=number, input_signature=signature)
         return result
     finally:
-        try:
-            perf.stop_sampling()
-        except Exception:
-            pass
+        _best_effort(perf.stop_sampling)
         if enabled and output is not None:
             try:
                 target = output

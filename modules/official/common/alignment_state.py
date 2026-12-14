@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 from typing import Any, Mapping
 
+from modules.official.common.models import int_or_none
 from modules.official.common.storage import read_json
 
 ALIGN_STATES = ("completed_exact", "completed_coarse", "failed")
@@ -84,13 +85,6 @@ def read_music_region_evidence(
 def seconds_to_ms(value: Any) -> int | None:
     try:
         return round(float(value) * 1000)
-    except (TypeError, ValueError):
-        return None
-
-
-def int_or_none(value: Any) -> int | None:
-    try:
-        return int(value)
     except (TypeError, ValueError):
         return None
 

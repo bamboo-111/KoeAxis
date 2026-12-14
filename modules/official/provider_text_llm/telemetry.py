@@ -59,7 +59,7 @@ def scrub(text: Any, secrets: Any = None) -> str:
             out = out.replace(secret, "[REDACTED]")
     out = re.sub(r"https?://\S+", "[url]", out)
     out = re.sub(
-        r"(?i)(x-goog-api-key|authorization|api[_-]?key)(['\"=: ]+)\S+",
+        r"(?i)(x-goog-api-key|x-api-key|authorization|api[_-]?key)(['\"=: ]+)\S+",
         r"\1\2[REDACTED]",
         out,
     )
@@ -80,6 +80,8 @@ def endpoint_view(url: Any) -> dict[str, str]:
         path_class = "native-versioned"
     elif path.rstrip("/").endswith("/v1"):
         path_class = "openai-v1"
+    elif path.rstrip("/").endswith("/anthropic"):
+        path_class = "anthropic-base"
     elif path:
         path_class = "other"
     else:
@@ -711,6 +713,17 @@ class RedactLog(logging.Filter):
         record.msg = scrub(text, self.secrets)
         record.args = ()
         return True
+
+
+def call_version(api: Any, target_op: str, default_version: str) -> str | None:
+    """Resolve bound interface version for `target_op` from `api.declaration['calls']`."""
+    calls = (getattr(api, "declaration", None) or {}).get("calls") or []
+    for entry in calls:
+        text = str(entry)
+        op, _, ver = text.partition("@")
+        if op == target_op:
+            return ver or default_version
+    return None
 
 
 def _positive_int(raw: Any, default: int) -> int:

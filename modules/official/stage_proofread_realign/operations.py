@@ -76,7 +76,17 @@ def mfa_externalized(work: str | Path, resources=None, *, legacy_root=None):
         source = resources[key] if resources is not None else base_old / "tools/mfa-root/pretrained_models" / name
         destination = target / "pretrained_models" / name
         destination.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(source, destination)
+        if destination.exists():
+            try:
+                if os.path.samefile(source, destination):
+                    continue
+            except OSError:
+                pass
+            destination.unlink()
+        try:
+            os.link(source, destination)
+        except OSError:
+            shutil.copyfile(source, destination)
     exe = (
         resources["mfa_exe"]
         if resources is not None

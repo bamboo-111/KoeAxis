@@ -1,6 +1,7 @@
 """Voiceprint embedding & sliding-window speaker scoring (ReDimNet-M)."""
 from __future__ import annotations
 
+import json
 import logging
 import wave
 from pathlib import Path
@@ -145,6 +146,104 @@ def detect_members(
     return present, stats
 
 
+_GUEST_CORNER_MARKERS = ("声ログ", "コエログ")
+_GUEST_CORNER_MIN_SPAN_S = 15.0
+_GUEST_CORNER_MAX_SPAN_S = 210.0
+_GUEST_MIN_HITS = 4
+_GUEST_MIN_SHARE = 0.02
+_GUEST_MIN_CONSECUTIVE_HITS = 3
+
+
+def _longest_consecutive_true(mask: np.ndarray) -> int:
+    best = 0
+    cur = 0
+    for flag in mask:
+        if bool(flag):
+            cur += 1
+            if cur > best:
+                best = cur
+        else:
+            cur = 0
+    return best
+
+
+def detect_guest_corner_spans(work_dir: Path | str) -> list[tuple[float, float]]:
+    """Locate bounded `声ログ` corner spans between opening and closing jingles."""
+    base = Path(work_dir)
+    manifest = base / "alignment/aligned_segments.json"
+    if not manifest.is_file():
+        manifest = base / "transcript_segments.json"
+    if not manifest.is_file():
+        return []
+    try:
+        rows = json.loads(manifest.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    if not isinstance(rows, list):
+        return []
+
+    markers: list[tuple[float, float]] = []
+    for seg in rows:
+        if not isinstance(seg, dict):
+            continue
+        text = str(seg.get("text") or "")
+        if not any(m in text for m in _GUEST_CORNER_MARKERS):
+            continue
+        toks = seg.get("tokens")
+        found_tok = False
+        if isinstance(toks, list) and toks:
+            tok_spans: list[tuple[str, float, float]] = []
+            for tok in toks:
+                if not isinstance(tok, dict):
+                    continue
+                t_txt = str(tok.get("text") or "")
+                s_val = float(tok.get("global_start_time", tok.get("start_time", 0.0)) or 0.0)
+                e_val = float(tok.get("global_end_time", tok.get("end_time", s_val)) or s_val)
+                if e_val > s_val and t_txt:
+                    tok_spans.append((t_txt, s_val, e_val))
+            full_tok_text = "".join(t for t, _, _ in tok_spans)
+            char_times: list[tuple[float, float]] = []
+            for t_txt, s_val, e_val in tok_spans:
+                for _ in t_txt:
+                    char_times.append((s_val, e_val))
+            matched_spans: list[tuple[float, float]] = []
+            for marker in _GUEST_CORNER_MARKERS:
+                pos = 0
+                while True:
+                    idx_hit = full_tok_text.find(marker, pos)
+                    if idx_hit < 0:
+                        break
+                    s_hit = char_times[idx_hit][0]
+                    e_hit = char_times[idx_hit + len(marker) - 1][1]
+                    matched_spans.append((s_hit, e_hit))
+                    pos = idx_hit + len(marker)
+            if matched_spans:
+                markers.extend(matched_spans)
+                found_tok = True
+        if not found_tok:
+            s_seg = float(seg.get("global_start_time", 0.0) or 0.0)
+            e_seg = float(seg.get("global_end_time", s_seg) or s_seg)
+            if e_seg > s_seg:
+                markers.append((s_seg, e_seg))
+
+    markers.sort(key=lambda pair: pair[0])
+    spans: list[tuple[float, float]] = []
+    idx = 0
+    while idx + 1 < len(markers):
+        open_start, open_end = markers[idx]
+        close_start, _close_end = markers[idx + 1]
+        gap_s = close_start - open_end
+        if _GUEST_CORNER_MIN_SPAN_S <= gap_s <= _GUEST_CORNER_MAX_SPAN_S:
+            spans.append((round(open_end, 2), round(close_start, 2)))
+            idx += 2
+        elif close_start - open_start < _GUEST_CORNER_MIN_SPAN_S:
+            # Two markers in the same intro sequence; advance by 1 to pair the later one cleanly.
+            idx += 1
+        else:
+            idx += 1
+    return spans
+
+
 def local_regions(
     window_scores: np.ndarray,
     members: list[str],
@@ -158,6 +257,7 @@ def local_regions(
     margin: float = DETECT_MARGIN,
     pad: float = LOCAL_PAD,
     win: float = 0.75,
+    guest_spans: list[tuple[float, float]] | None = None,
 ) -> dict[str, list[tuple[float, float]]]:
     """Locate localized stretches where an otherwise absent member dominates."""
     if len(members) < 2 or not len(window_scores):
@@ -182,6 +282,21 @@ def local_regions(
             if share[j] >= min_share and share[j] >= dominance * others:
                 hits = t[sel][conf[sel, j]]
                 spans.append([float(hits.min()) - pad, float(hits.max()) + max(win, hop * 4) + pad])
+        for gs, ge in guest_spans or ():
+            if ge <= gs:
+                continue
+            sel = (t >= float(gs)) & (t <= float(ge))
+            if not sel.any():
+                continue
+            strong_hits = int(conf[sel, j].sum())
+            span_share = float(conf[sel, j].mean())
+            consec_hits = _longest_consecutive_true(conf[sel, j])
+            if (
+                strong_hits >= _GUEST_MIN_HITS
+                and span_share >= _GUEST_MIN_SHARE
+                and consec_hits >= _GUEST_MIN_CONSECUTIVE_HITS
+            ):
+                spans.append([float(gs) - pad, float(ge) + pad])
         merged: list[list[float]] = []
         for a, b in sorted(spans):
             if merged and a <= merged[-1][1]:
@@ -201,10 +316,11 @@ def member_scores(
     win: float,
     hop: float,
     speakers: list[str] | None = None,
+    guest_spans: list[tuple[float, float]] | None = None,
 ) -> tuple[list[str], np.ndarray, dict[str, Any]]:
     """Convert window scores into gated per-10ms-frame speaker scores."""
     present, stats = detect_members(window_scores, members)
-    regions = {} if speakers else local_regions(window_scores, members, present, hop, win=win)
+    regions = {} if speakers else local_regions(window_scores, members, present, hop, win=win, guest_spans=guest_spans)
     chosen = list(speakers) if speakers else [name for name in members if name in present or name in regions]
     index = [members.index(name) for name in chosen]
     scores = frame_scores(window_scores[:, index], n_frames, win=win, hop=hop)
@@ -296,6 +412,7 @@ def compute_speaker_track(
     speakers: list[str] | None = None,
     weights: Path | str | None = None,
     device: str = "auto",
+    guest_spans: list[tuple[float, float]] | None = None,
 ) -> SpeakerTrack:
     """Run ReDimNet sliding-window inference and build a SpeakerTrack."""
     unknown = [name for name in speakers or [] if name not in enrollment.members]
@@ -315,7 +432,8 @@ def compute_speaker_track(
     window_scores = score_windows(emb, enrollment)
     n_frames = int(len(samples) / SAMPLE_RATE / STEP) + 1
     chosen, scores, info = member_scores(
-        window_scores, enrollment.members, n_frames, win=enrollment.win, hop=enrollment.hop, speakers=speakers
+        window_scores, enrollment.members, n_frames, win=enrollment.win, hop=enrollment.hop, speakers=speakers,
+        guest_spans=guest_spans,
     )
     info.update({"windows": int(len(emb)), "device": device})
     stats = info["detection"]
@@ -337,6 +455,7 @@ def ensure_speaker_track(
     speakers: list[str] | None = None,
     weights: Path | str | None = None,
     device: str = "auto",
+    guest_spans: list[tuple[float, float]] | None = None,
 ) -> SpeakerTrack:
     """Return cached speaker track or compute and persist speaker_scores.npz."""
     enrollment = load_enrollment(enrollment_path)
@@ -345,7 +464,9 @@ def ensure_speaker_track(
     track = SpeakerTrack.load(path, key)
     if track is not None:
         return track
-    track = compute_speaker_track(audio_path, enrollment, speakers=speakers, weights=weights, device=device)
+    track = compute_speaker_track(
+        audio_path, enrollment, speakers=speakers, weights=weights, device=device, guest_spans=guest_spans
+    )
     track.save(path, key)
     return track
 

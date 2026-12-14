@@ -1,4 +1,5 @@
 """Official per-segment, block, and Dual-ASR cloud transcription provider."""
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import io
 import json
@@ -735,32 +736,10 @@ def transcribe(
         transport = transport or RequestsTransport()
 
         rows = None
-        try:
-            rows, _ = _run_cloud_mode(
-                segments, audio_dir, cache_dir, cfg, transport, key, report, sleep, secrets,
-                client_factory=client_factory,
-            )
-        except Exception as primary_exc:
-            primary_code = primary_exc.code if isinstance(primary_exc, CloudError) else 'input_or_io_error'
-            if primary_code in _FATAL_CLOUD_CODES or not sec_cfg or not sec_key:
-                raise
-            # Degrade from failed primary cloud ASR to configured secondary cloud ASR before local fallback.
-            sec_report = {'requests': 0, 'failures': 0, 'retries': 0, 'cache_hits': 0, 'no_words': 0, 'audio_seconds': 0.0, 'failed_block_index': None}
-            rows, _ = _run_cloud_mode(
-                segments, audio_dir, cache_dir, sec_cfg, transport, sec_key, sec_report, sleep, secrets,
-                client_factory=client_factory,
-            )
-            for k_stat in ('requests', 'failures', 'retries', 'cache_hits', 'no_words'):
-                report[k_stat] += sec_report.get(k_stat, 0)
-            report['fallback'] = {'from': cfg['protocol'], 'to': sec_cfg['protocol'], 'reason': primary_code}
-            report['protocol'] = sec_cfg['protocol']
-            report['model'] = sec_cfg['model']
-            sec_cfg = None
-
-        write_json(artifact, rows)
-        report['failed_block_index'] = None
-
-        if sec_cfg is not None:
+        sec_report = None
+        sec_result = None
+        sec_exc = None
+        if sec_cfg is not None and sec_key:
             sec_report = {
                 'status': 'completed',
                 'protocol': sec_cfg['protocol'],
@@ -773,21 +752,101 @@ def transcribe(
                 'audio_seconds': 0.0,
                 'failed_block_index': None,
             }
-            try:
-                sec_rows, sec_words = _run_cloud_mode(
+
+            def _run_secondary():
+                return _run_cloud_mode(
                     segments, audio_dir, cache_dir, sec_cfg, transport, sec_key, sec_report, sleep, secrets,
                     client_factory=client_factory,
                 )
-                sec_path = _write_secondary_words(artifact, cfg, sec_cfg, sec_rows, sec_words, secrets)
-                sec_report['word_count'] = len(sec_words)
-                sec_report['artifact'] = str(sec_path)
-            except Exception as sec_exc:
+
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                pri_fut = pool.submit(
+                    _run_cloud_mode,
+                    segments, audio_dir, cache_dir, cfg, transport, key, report, sleep, secrets,
+                    client_factory=client_factory,
+                )
+                sec_fut = pool.submit(_run_secondary)
+                try:
+                    rows, _ = pri_fut.result()
+                except Exception as exc_pri:
+                    primary_exc = exc_pri
+                    try:
+                        sec_result = sec_fut.result()
+                    except Exception as exc_sec:
+                        sec_exc = exc_sec
+                else:
+                    primary_exc = None
+                    try:
+                        sec_result = sec_fut.result()
+                    except Exception as exc_sec:
+                        sec_exc = exc_sec
+
+            if primary_exc is not None:
+                primary_code = primary_exc.code if isinstance(primary_exc, CloudError) else 'input_or_io_error'
+                if primary_code in _FATAL_CLOUD_CODES:
+                    raise primary_exc
+                if sec_exc is not None:
+                    raise sec_exc
+                rows, _ = sec_result
+                for k_stat in ('requests', 'failures', 'retries', 'cache_hits', 'no_words'):
+                    report[k_stat] += sec_report.get(k_stat, 0)
+                report['fallback'] = {'from': cfg['protocol'], 'to': sec_cfg['protocol'], 'reason': primary_code}
+                report['protocol'] = sec_cfg['protocol']
+                report['model'] = sec_cfg['model']
+                sec_cfg = None
+        else:
+            try:
+                rows, _ = _run_cloud_mode(
+                    segments, audio_dir, cache_dir, cfg, transport, key, report, sleep, secrets,
+                    client_factory=client_factory,
+                )
+            except Exception as primary_exc:
+                primary_code = primary_exc.code if isinstance(primary_exc, CloudError) else 'input_or_io_error'
+                if primary_code in _FATAL_CLOUD_CODES or not sec_cfg or not sec_key:
+                    raise
+                sec_report = {'requests': 0, 'failures': 0, 'retries': 0, 'cache_hits': 0, 'no_words': 0, 'audio_seconds': 0.0, 'failed_block_index': None}
+                rows, _ = _run_cloud_mode(
+                    segments, audio_dir, cache_dir, sec_cfg, transport, sec_key, sec_report, sleep, secrets,
+                    client_factory=client_factory,
+                )
+                for k_stat in ('requests', 'failures', 'retries', 'cache_hits', 'no_words'):
+                    report[k_stat] += sec_report.get(k_stat, 0)
+                report['fallback'] = {'from': cfg['protocol'], 'to': sec_cfg['protocol'], 'reason': primary_code}
+                report['protocol'] = sec_cfg['protocol']
+                report['model'] = sec_cfg['model']
+                sec_cfg = None
+
+        write_json(artifact, rows)
+        report['failed_block_index'] = None
+
+        if sec_cfg is not None and sec_report is not None:
+            if sec_exc is not None:
                 sec_code = sec_exc.code if isinstance(sec_exc, CloudError) else 'input_or_io_error'
                 if sec_code in ('unsafe_url', 'secret_in_input', 'secret_in_response'):
                     raise CloudError(sec_code) from None
                 sec_report['status'] = 'failed'
                 sec_report['error_code'] = sec_code
+            else:
+                sec_rows, sec_words = sec_result
+                sec_report['failed_block_index'] = None
+                sec_path = _write_secondary_words(artifact, cfg, sec_cfg, sec_rows, sec_words, secrets)
+                sec_report['word_count'] = len(sec_words)
+                sec_report['artifact'] = str(sec_path)
             report['secondary_report'] = sec_report
+        elif sec_cfg is not None and not sec_key:
+            report['secondary_report'] = {
+                'status': 'failed',
+                'protocol': sec_cfg['protocol'],
+                'model': sec_cfg['model'],
+                'requests': 0,
+                'failures': 0,
+                'retries': 0,
+                'cache_hits': 0,
+                'no_words': 0,
+                'audio_seconds': 0.0,
+                'failed_block_index': None,
+                'error_code': 'missing_key',
+            }
 
         report.update({'status': 'completed', 'count': len(rows), 'artifact': str(artifact)})
     except Exception as exc:

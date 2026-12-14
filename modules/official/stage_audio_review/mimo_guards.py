@@ -9,6 +9,7 @@ from difflib import SequenceMatcher
 from functools import lru_cache
 from typing import Any, Callable
 
+from modules.official.common.text_utils import semi_global_edit_distance, to_kana_reading
 from modules.official.quality.content_quality import normalize_japanese
 from modules.official.quality.final_quality_postproofread import post_proofread_content_regressed
 from modules.official.stage_audio_review.mimo_candidates import coerce_bool, coerce_confidence
@@ -222,6 +223,37 @@ def _common_affix_lens(left: str, right: str) -> tuple[int, int]:
     return prefix, suffix
 
 
+def is_dual_asr_corroborated_fix(
+    current_original: str,
+    suggested_original: str,
+    secondary_asr_alt: str,
+    *,
+    confidence: float | None = None,
+) -> tuple[bool, str]:
+    """Allow substantial ASR rewrites when multimodal audio output is corroborated by secondary ASR."""
+    if confidence is None or float(confidence) < 0.88:
+        return False, ""
+    alt = str(secondary_asr_alt or "").strip()
+    if not alt:
+        return False, ""
+    cur_k = to_kana_reading(current_original)
+    sug_k = to_kana_reading(suggested_original)
+    alt_k = to_kana_reading(alt)
+    if len(sug_k) < 3 or len(alt_k) < 3 or cur_k == sug_k:
+        return False, ""
+    if len(sug_k) < max(3, int(len(alt_k) * 0.45)):
+        return False, ""
+    d_sug = semi_global_edit_distance(sug_k, alt_k)
+    d_cur = semi_global_edit_distance(cur_k, alt_k) if cur_k else len(alt_k)
+    sim_sug = SequenceMatcher(None, sug_k, alt_k).ratio()
+    sim_cur = SequenceMatcher(None, cur_k, alt_k).ratio() if cur_k else 0.0
+    corroborated = (d_sug / len(sug_k) <= 0.25) or (sim_sug >= 0.72)
+    closer_than_primary = (d_sug + 2 <= d_cur) or (sim_sug >= sim_cur + 0.15)
+    if corroborated and closer_than_primary:
+        return True, "dual-asr-corroborated-fix"
+    return False, ""
+
+
 def original_content_deletion_guard(
     *,
     current_original: str,
@@ -231,11 +263,21 @@ def original_content_deletion_guard(
     min_dropped_units: int = 3,
     glossary_terms: AbstractSet[str] | None = None,
     confidence: float | None = None,
+    secondary_asr_alt: str = "",
 ) -> dict[str, Any]:
     if not suggested_original or suggested_original == current_original:
         return {"accepted": True, "reason": "no-original-change"}
     if str(ass_guard.get("reason", "")) not in {"no-ass-reference", "no-original-change"}:
         return {"accepted": True, "reason": "ass-reference-accepted"}
+
+    corroborated, corroborated_reason = is_dual_asr_corroborated_fix(
+        current_original,
+        suggested_original,
+        secondary_asr_alt,
+        confidence=confidence,
+    )
+    if corroborated:
+        return {"accepted": True, "reason": corroborated_reason}
 
     if post_proofread_content_regressed(current_original, suggested_original):
         return {
@@ -259,6 +301,7 @@ def original_content_deletion_guard(
             suggested_original,
             glossary_terms,
             confidence=confidence,
+            secondary_asr_alt=secondary_asr_alt,
         )
         if grounded:
             return {"accepted": True, "reason": grounded_reason, "overlap": overlap}
@@ -462,11 +505,21 @@ def original_high_risk_replacement_guard(
     ass_guard: dict[str, Any],
     max_short_units: int = 3,
     min_expanded_units: int = 12,
+    secondary_asr_alt: str = "",
+    confidence: float | None = None,
 ) -> dict[str, Any]:
     if not suggested_original or suggested_original == current_original:
         return {"accepted": True, "reason": "no-original-change"}
     if str(ass_guard.get("reason", "")) not in {"no-ass-reference", "no-original-change"}:
         return {"accepted": True, "reason": "ass-reference-accepted"}
+    corroborated, corroborated_reason = is_dual_asr_corroborated_fix(
+        current_original,
+        suggested_original,
+        secondary_asr_alt,
+        confidence=confidence,
+    )
+    if corroborated:
+        return {"accepted": True, "reason": corroborated_reason}
     current_signal = japanese_signal(current_original)
     suggested_signal = japanese_signal(suggested_original)
     if not current_signal or not suggested_signal:
@@ -520,6 +573,7 @@ def original_no_ass_substantial_rewrite_guard(
     ass_guard: dict[str, Any],
     glossary_terms: AbstractSet[str] | None = None,
     confidence: float | None = None,
+    secondary_asr_alt: str = "",
 ) -> dict[str, Any]:
     if not suggested_original or suggested_original == current_original:
         return {"accepted": True, "reason": "no-original-change"}
@@ -538,6 +592,7 @@ def original_no_ass_substantial_rewrite_guard(
         suggested_original,
         glossary_terms,
         confidence=confidence,
+        secondary_asr_alt=secondary_asr_alt,
     )
     if grounded:
         return {"accepted": True, "reason": grounded_reason, "overlap": overlap}
@@ -947,8 +1002,17 @@ def is_grounded_no_ass_original_fix(
     *,
     max_residual_units: int = 2,
     confidence: float | None = None,
+    secondary_asr_alt: str = "",
 ) -> tuple[bool, str]:
-    """Allow no-ASS original edits when phonetically identical/adjacent, reduplicated, glossary-anchored, or high-conf local audio fixes."""
+    """Allow no-ASS original edits when phonetically identical/adjacent, reduplicated, glossary-anchored, dual-ASR corroborated, or high-conf local audio fixes."""
+    corroborated, corroborated_reason = is_dual_asr_corroborated_fix(
+        current_original,
+        suggested_original,
+        secondary_asr_alt,
+        confidence=confidence,
+    )
+    if corroborated:
+        return True, corroborated_reason
     cur = japanese_signal(current_original)
     sug = japanese_signal(suggested_original)
     if not cur or not sug:

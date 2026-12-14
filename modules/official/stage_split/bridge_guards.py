@@ -62,6 +62,9 @@ def extract_protected_short_responses(
         if segment_start is None or segment_end is None or segment_end <= segment_start:
             output.append(segment)
             continue
+        if normalize_content(str(getattr(segment, "text", ""))) in SPLIT_PROTECTED_SHORT_RESPONSE_NORMALIZED:
+            output.append(segment)
+            continue
         contained: list[dict[str, Any]] = []
         while cursor < len(protected) and protected[cursor]["end_ms"] <= segment_start - _PROTECTED_EDGE_NUDGE_TOLERANCE_MS:
             cursor += 1
@@ -163,6 +166,8 @@ def split_text_part_by_protected_item(
     after_text = text[span[1] :]
     has_before_content = bool(normalize_content(before_text))
     has_after_content = bool(normalize_content(after_text))
+    if not has_before_content and not has_after_content:
+        return [part]
     if not has_before_content and before_text:
         protected_text = before_text + protected_text
         before_text = ""

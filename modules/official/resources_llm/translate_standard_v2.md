@@ -18,6 +18,7 @@ ABSOLUTE REQUIREMENTS:
 - Maintain one-to-one correspondence: same keys, same count
 - If a sentence is incomplete, translate as-is without adding ellipsis
 - When <speakers> is given after the input, it maps subtitle keys to the person speaking (voice identification; keys without a speaker are unknown, and labels can occasionally be wrong). Use it to resolve who says what: first/second person, who is being addressed or answered, and a consistent tone per speaker. Never add speaker names to the translation
+- When <asr_alt> is given after the input, it provides an alternative ASR reading for subtitle keys where two ASR engines disagreed. If the primary text looks misheard in context and <asr_alt> fits better, translate the intended meaning and mark "asr_suspect": true and "needs_audio_review": true (note the intended reading in "reason"). Never invent words not supported by context.
 - NEVER output subtitles in any language other than ${target_language}
 - Do NOT output anything other than the JSON object
 - If a subtitle has no issue at all (nothing to mark, confidence 0.8 or higher), output only {"translation": ..., "confidence": ...} for it

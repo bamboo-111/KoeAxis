@@ -9,6 +9,7 @@ from typing import Any
 
 import json_repair
 
+from modules.official.common.speaker_assign import OTHERS_SPEAKER
 from modules.official.provider_text_llm.exceptions import LLMAuthError
 from modules.official.provider_text_llm.gemini_native import SmoothPacer
 from modules.official.provider_text_llm.llm_client import call_llm
@@ -259,6 +260,39 @@ def _merge_allowed(
     )
 
 
+SPEAKER_REFINE_MARGIN_THRESHOLD = 0.025
+SPEAKER_REFINE_ACCEPT_CONFIDENCE = 0.85
+SPEAKER_REFINE_MAX_WINDOW = 45
+SPEAKER_REFINE_CONTEXT_PADDING = 4
+
+SPEAKER_REFINE_RESPONSE_SCHEMA: dict[str, Any] = {
+    "type": "OBJECT",
+    "properties": {
+        "decisions": {
+            "type": "ARRAY",
+            "items": {
+                "type": "OBJECT",
+                "properties": {
+                    "id": {"type": "INTEGER"},
+                    "speaker": {"type": "STRING"},
+                    "confidence": {"type": "NUMBER"},
+                },
+                "required": ["id", "speaker", "confidence"],
+            },
+        }
+    },
+    "required": ["decisions"],
+}
+
+SPEAKER_REFINE_SYSTEM_PROMPT = """你正在对日语广播对话台词进行低置信度说话人消歧。
+你会收到一段连续对话，大多数句子已有高置信度说话人（"speaker" 字段）；标记为 "?" 且附带 "candidates"（仅 2 个声纹极接近的候选人）的句子是声纹平局句（"acoustic_top1" 为声纹微弱领先的第一名）。
+请只对附带 "candidates" 的句子，结合前后高置信度锚点的对话逻辑判断实际说话人：
+1. 必须在对应句子的 "candidates" 列表中二选一。
+2. 仅当上下文对话关系明确指向某人时（如一问一答、接续同一长句、自报姓名/回应点名、明确承接上一句主语），才给出 confidence >= 0.85；若是独立短叹词或无把握，confidence 给 < 0.70（此时下游会保留声纹结果）。
+3. 只输出 JSON：{"decisions":[{"id":行号,"speaker":"候选人名","confidence":0.0到1.0}]}。
+"""
+
+
 def _merged_segment(selected: list[Any]) -> Any:
     if len(selected) == 1:
         return selected[0]
@@ -275,3 +309,204 @@ def _merged_segment(selected: list[Any]) -> Any:
         merged.speaker = best.speaker
         merged.speaker_margin = float(getattr(best, "speaker_margin", 0.0))
     return merged
+
+
+def refine_low_margin_speakers(
+    segments: list[Any],
+    labels: list[Any],
+    top2_by_index: list[list[str]],
+    *,
+    model: str,
+    base_url: str,
+    api_key: str,
+    workers: int,
+    disable_thinking: bool,
+    llm_extra_body: dict[str, Any] | None,
+    timeout: float,
+    margin_threshold: float = SPEAKER_REFINE_MARGIN_THRESHOLD,
+    accept_confidence: float = SPEAKER_REFINE_ACCEPT_CONFIDENCE,
+    anchor_margin: float = 0.10,
+    slot_pool: Any = None,
+) -> dict[int, tuple[str, float]]:
+    """Disambiguate true voiceprint tie cues (margin < threshold) using dialogue context."""
+    if not segments or len(segments) != len(labels) or len(segments) != len(top2_by_index):
+        return {}
+    targets: list[int] = []
+    for idx, (seg, lbl) in enumerate(zip(segments, labels, strict=True)):
+        speaker = str(getattr(lbl, "speaker", "") or "")
+        margin = float(getattr(lbl, "margin", 0.0) or 0.0)
+        if (
+            speaker != OTHERS_SPEAKER
+            and 0.0 <= margin < margin_threshold
+            and len(top2_by_index[idx]) >= 2
+            and str(getattr(seg, "text", "") or "").strip()
+        ):
+            targets.append(idx)
+    if not targets:
+        return {}
+
+    windows: list[tuple[int, int, set[int]]] = []
+    cluster: list[int] = [targets[0]]
+    for t in targets[1:]:
+        left = max(0, cluster[0] - SPEAKER_REFINE_CONTEXT_PADDING)
+        right = min(len(segments), t + 1 + SPEAKER_REFINE_CONTEXT_PADDING)
+        if t - cluster[-1] <= 10 and (right - left) <= SPEAKER_REFINE_MAX_WINDOW:
+            cluster.append(t)
+        else:
+            win_start = max(0, cluster[0] - SPEAKER_REFINE_CONTEXT_PADDING)
+            win_end = min(len(segments), cluster[-1] + 1 + SPEAKER_REFINE_CONTEXT_PADDING)
+            windows.append((win_start, win_end, set(cluster)))
+            cluster = [t]
+    win_start = max(0, cluster[0] - SPEAKER_REFINE_CONTEXT_PADDING)
+    win_end = min(len(segments), cluster[-1] + 1 + SPEAKER_REFINE_CONTEXT_PADDING)
+    windows.append((win_start, win_end, set(cluster)))
+
+    decisions: dict[int, tuple[str, float]] = {}
+    pacer = SmoothPacer(0.15) if len(windows) > 1 else None
+    with ThreadPoolExecutor(max_workers=max(1, workers)) as executor:
+        futures = {
+            executor.submit(
+                _request_speaker_window_or_empty,
+                segments,
+                labels,
+                top2_by_index,
+                win_start,
+                win_end,
+                target_set,
+                model=model,
+                base_url=base_url,
+                api_key=api_key,
+                disable_thinking=disable_thinking,
+                llm_extra_body=llm_extra_body,
+                timeout=timeout,
+                accept_confidence=accept_confidence,
+                anchor_margin=anchor_margin,
+                slot_pool=slot_pool,
+                pacer=pacer,
+            ): win_start
+            for win_start, win_end, target_set in windows
+        }
+        for future in as_completed(futures):
+            decisions.update(future.result())
+    return decisions
+
+
+def _request_speaker_window_or_empty(
+    segments: list[Any],
+    labels: list[Any],
+    top2_by_index: list[list[str]],
+    win_start: int,
+    win_end: int,
+    target_set: set[int],
+    *,
+    retries: int = 1,
+    **kwargs: Any,
+) -> dict[int, tuple[str, float]]:
+    for attempt in range(retries + 1):
+        try:
+            return _request_speaker_window(
+                segments,
+                labels,
+                top2_by_index,
+                win_start,
+                win_end,
+                target_set,
+                **kwargs,
+            )
+        except LLMAuthError:
+            raise
+        except Exception as exc:
+            LOGGER.warning(
+                "Speaker tie refinement window [%d:%d] failed (attempt %d/%d): %s",
+                win_start,
+                win_end,
+                attempt + 1,
+                retries + 1,
+                exc,
+            )
+            if attempt < retries:
+                time.sleep(2**attempt)
+    return {}
+
+
+def _request_speaker_window(
+    segments: list[Any],
+    labels: list[Any],
+    top2_by_index: list[list[str]],
+    win_start: int,
+    win_end: int,
+    target_set: set[int],
+    *,
+    model: str,
+    base_url: str,
+    api_key: str,
+    disable_thinking: bool,
+    llm_extra_body: dict[str, Any] | None,
+    timeout: float,
+    accept_confidence: float,
+    anchor_margin: float,
+    slot_pool: Any = None,
+    pacer: SmoothPacer | None = None,
+) -> dict[int, tuple[str, float]]:
+    payload: list[dict[str, Any]] = []
+    for idx in range(win_start, win_end):
+        lbl = labels[idx]
+        spk = str(getattr(lbl, "speaker", "") or "")
+        margin = float(getattr(lbl, "margin", 0.0) or 0.0)
+        entry: dict[str, Any] = {
+            "id": idx + 1,
+            "start_ms": int(segments[idx].start_time),
+            "end_ms": int(segments[idx].end_time),
+            "text": str(segments[idx].text),
+            "speaker": spk if (spk == OTHERS_SPEAKER or margin >= anchor_margin) else "?",
+        }
+        if idx in target_set:
+            entry["candidates"] = list(top2_by_index[idx][:2])
+            entry["acoustic_top1"] = spk
+            entry["margin"] = round(margin, 4)
+        payload.append(entry)
+
+    if pacer is not None:
+        pacer.wait_turn()
+    active_base, active_key = slot_pool.acquire_slot() if slot_pool is not None else (base_url, api_key)
+    response = call_llm(
+        [
+            {"role": "system", "content": SPEAKER_REFINE_SYSTEM_PROMPT},
+            {"role": "user", "content": json.dumps(payload, ensure_ascii=False, separators=(",", ":"))},
+        ],
+        model=model,
+        temperature=0.0,
+        base_url=active_base,
+        api_key=active_key,
+        disable_thinking=disable_thinking,
+        require_json=True,
+        llm_extra_body=llm_extra_body,
+        timeout=timeout,
+        response_schema=SPEAKER_REFINE_RESPONSE_SCHEMA,
+    )
+    content = response.choices[0].message.content or ""
+    try:
+        parsed = json.loads(content)
+    except json.JSONDecodeError:
+        parsed = json_repair.loads(content)
+    raw_decisions = parsed.get("decisions") if isinstance(parsed, dict) else None
+    if not isinstance(raw_decisions, list):
+        raise RuntimeError("Speaker refinement returned invalid decisions payload")
+
+    out: dict[int, tuple[str, float]] = {}
+    for item in raw_decisions:
+        if not isinstance(item, dict):
+            continue
+        try:
+            idx = int(item.get("id", -1)) - 1
+            conf = float(item.get("confidence", 0.0) or 0.0)
+        except (TypeError, ValueError):
+            continue
+        if idx not in target_set or conf < accept_confidence:
+            continue
+        chosen = str(item.get("speaker") or "").strip()
+        cand = top2_by_index[idx][:2]
+        cur_spk = str(getattr(labels[idx], "speaker", "") or "")
+        if chosen in cand and chosen != cur_spk:
+            out[idx] = (chosen, round(min(max(conf, 0.0), 1.0), 3))
+    return out

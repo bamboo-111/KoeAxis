@@ -8,6 +8,7 @@ from typing import Any
 from modules.official.stage_audio_review.mimo_candidates import coerce_bool, coerce_confidence
 from modules.official.stage_audio_review.mimo_guards import (
     ass_acceptance_guard,
+    is_dual_asr_corroborated_fix,
     original_content_deletion_guard,
     original_high_risk_replacement_guard,
     original_neighbor_duplication_guard,
@@ -56,6 +57,13 @@ def evaluate_stage2_suggestion(
         current,
         field="translated_subtitle",
     )
+    secondary_asr_alt = str(current_item.get("asr_alt_text", "") or "").strip()
+    dual_corroborated, _ = is_dual_asr_corroborated_fix(
+        current_original,
+        suggested_original,
+        secondary_asr_alt,
+        confidence=confidence,
+    )
 
     ass_guard = ass_acceptance_guard(
         current_item,
@@ -81,6 +89,7 @@ def evaluate_stage2_suggestion(
         ass_guard=ass_guard,
         glossary_terms=glossary_terms,
         confidence=confidence,
+        secondary_asr_alt=secondary_asr_alt,
     )
     if not deletion_guard["accepted"]:
         return SuggestionApplication(
@@ -134,6 +143,8 @@ def evaluate_stage2_suggestion(
         current_original=current_original,
         suggested_original=suggested_original,
         ass_guard=ass_guard,
+        secondary_asr_alt=secondary_asr_alt,
+        confidence=confidence,
     )
     if not high_risk_guard["accepted"]:
         return SuggestionApplication(
@@ -155,6 +166,7 @@ def evaluate_stage2_suggestion(
         ass_guard=ass_guard,
         glossary_terms=glossary_terms,
         confidence=confidence,
+        secondary_asr_alt=secondary_asr_alt,
     )
     if not no_ass_rewrite_guard["accepted"]:
         return SuggestionApplication(
@@ -202,7 +214,7 @@ def evaluate_stage2_suggestion(
         )
 
     fields: dict[str, Any] = {}
-    original_apply_threshold = max(0.9, apply_confidence_threshold)
+    original_apply_threshold = 0.88 if dual_corroborated else max(0.9, apply_confidence_threshold)
     if (
         suggested_original
         and suggested_original != current_original
@@ -223,6 +235,7 @@ def evaluate_stage2_suggestion(
         "needs_audio_review": needs_audio_review,
         "reason": str(normalized.get("reason", "")).strip(),
         "ass_guard": ass_guard,
+        "dual_asr_corroborated": dual_corroborated,
         "before": {
             "original_subtitle": current_original,
             "translated_subtitle": current,

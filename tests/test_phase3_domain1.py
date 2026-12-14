@@ -149,7 +149,7 @@ def _populate_fixture_workdir(work: Path, enrollment_path: Path) -> tuple[str, s
             "audio_path": "s1.wav",
             "global_start_time": 0.1,
             "global_end_time": 1.8,
-            "text": "トゲラシ togeraji @ interfm . j p シュリーさん",
+            "text": "トゲラシ togeradi @ interfm . j p シュリーさん",
             "language": "Japanese",
             "status": "completed",
         },
@@ -183,11 +183,11 @@ def _populate_fixture_workdir(work: Path, enrollment_path: Path) -> tuple[str, s
                 "audio_path": "s1.wav",
                 "global_start_time": 0.1,
                 "global_end_time": 1.8,
-                "text": "トゲラジtogeraji@interfm.jp朱李さん",
+                "text": "トゲラジtogeradi@interfm.jp朱李さん",
                 "status": "completed",
                 "tokens": [
                     {"text": "トゲラジ", "start_time": 0.1, "end_time": 0.6},
-                    {"text": "togeraji@interfm.jp", "start_time": 0.6, "end_time": 1.3},
+                    {"text": "togeradi@interfm.jp", "start_time": 0.6, "end_time": 1.3},
                     {"text": "朱李さん", "start_time": 1.3, "end_time": 1.8},
                 ],
             },
@@ -222,8 +222,8 @@ def _populate_fixture_workdir(work: Path, enrollment_path: Path) -> tuple[str, s
         "1": {
             "start_time": 100,
             "end_time": 1800,
-            "original_subtitle": "トゲラジ togeraji@interfm.jp 朱李さん、",
-            "translated_subtitle": "刺猬广播 togeraji@interfm.jp 朱李",
+            "original_subtitle": "トゲラジ togeradi@interfm.jp 朱李さん、",
+            "translated_subtitle": "刺猬广播 togeradi@interfm.jp 朱李",
             "speaker": "理名",
             "asr_suspect": False,
             "needs_audio_review": False,
@@ -277,7 +277,7 @@ def _populate_fixture_workdir(work: Path, enrollment_path: Path) -> tuple[str, s
     ass_ref.write_text(
         "[Script Info]\nScriptType: v4.00+\n[Events]\n"
         "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
-        "Dialogue: 0,0:00:00.10,0:00:01.80,1.理名,,0,0,0,,トゲラジ togeraji@interfm.jp 朱李さん\n",
+        "Dialogue: 0,0:00:00.10,0:00:01.80,1.理名,,0,0,0,,トゲラジ togeradi@interfm.jp 朱李さん\n",
         encoding="utf-8",
         newline="\n",
     )

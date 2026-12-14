@@ -7,7 +7,11 @@ from typing import Any
 from modules.official.common.asr_data import ASRData
 from modules.official.common.models import WorkPaths
 from modules.official.common.storage import read_json, write_json_atomic, write_progress
-from modules.official.resources_llm.glossary import build_glossary_prompt
+from modules.official.common.text_utils import collect_dual_asr_hints
+from modules.official.resources_llm.glossary import (
+    build_glossary_prompt,
+    filter_glossary_prompt_for_text,
+)
 from modules.official.stage_translate.translator import SubtitleTranslator
 
 ALIGNMENT_REPAIRED_SUSPECT_TYPE = "alignment_repaired"
@@ -32,6 +36,7 @@ def run_translate_stage(
     program_context: str = "",
     slot_pool: Any = None,
     resume_batches: bool = True,
+    secondary_asr_path: Path | str | None = None,
 ) -> int:
     if not work_paths.split_manifest.exists():
         raise RuntimeError("split_segments.json is missing. Run split first.")
@@ -39,10 +44,18 @@ def run_translate_stage(
     split_payload = read_json(work_paths.split_manifest, default={})
     asr_data = ASRData.from_json(split_payload)
     with_speakers = attach_manifest_speakers(split_payload, asr_data.segments)
+    if secondary_asr_path:
+        sec_path = Path(secondary_asr_path)
+        if sec_path.is_file():
+            sec_payload = read_json(sec_path, default={})
+            attach_dual_asr_hints(split_payload, sec_payload, asr_data.segments)
     prompt_parts = [custom_prompt.strip()] if custom_prompt.strip() else []
     resolved_glossary_prompt = glossary_prompt.strip()
     if not resolved_glossary_prompt and glossary_xlsx:
         resolved_glossary_prompt = build_glossary_prompt(glossary_xlsx).strip()
+    if resolved_glossary_prompt:
+        corpus_text = "\n".join(str(getattr(seg, "text", "") or "") for seg in asr_data.segments)
+        resolved_glossary_prompt = filter_glossary_prompt_for_text(resolved_glossary_prompt, corpus_text)
     if resolved_glossary_prompt:
         prompt_parts.append(resolved_glossary_prompt)
 
@@ -108,6 +121,30 @@ def attach_manifest_speakers(payload: Any, segments: list[Any]) -> bool:
     for segment in segments:
         segment.speaker = labels.get((int(segment.start_time), int(segment.end_time), str(segment.text)), "")
     return True
+
+
+def attach_dual_asr_hints(payload: Any, secondary_payload: Any, segments: list[Any]) -> int:
+    """Attach secondary ASR alternative readings onto split segments where phones diverge."""
+    if not isinstance(payload, dict) or not isinstance(secondary_payload, dict):
+        return 0
+    hints = collect_dual_asr_hints(payload, secondary_payload)
+    if not hints:
+        return 0
+    by_key: dict[tuple[int, int, str], str] = {}
+    for cid, alt_text in hints.items():
+        item = payload.get(cid)
+        if not isinstance(item, dict):
+            continue
+        k = (int(item.get("start_time", 0)), int(item.get("end_time", 0)), str(item.get("original_subtitle", "")))
+        by_key[k] = alt_text
+    attached = 0
+    for segment in segments:
+        k = (int(segment.start_time), int(segment.end_time), str(segment.text))
+        alt = by_key.get(k)
+        if alt:
+            segment.asr_alt_text = alt
+            attached += 1
+    return attached
 
 
 def mark_alignment_repaired_suspects(payload: dict[str, Any], aligned_payload: Any) -> int:

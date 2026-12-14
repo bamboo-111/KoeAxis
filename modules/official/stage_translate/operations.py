@@ -41,6 +41,7 @@ from modules.official.provider_text_llm.telemetry import (
     read_gemini_slots,
     resolve_llm_workers,
     resolve_stage_reasoning_effort,
+    call_version,
     scrub,
     update_progress,
 )
@@ -53,16 +54,7 @@ REUSE_TRANSLATE_ENV = "REAL_CHAIN_LLM_REUSE_TRANSLATE"
 GEMINI4_TRANSLATE_BATCH_NUM = 36
 GEMINI4_TRANSLATE_CONTEXT_LINES = 3
 _MISSING = object()
-
-
-def _call_version(api: Any, target_op: str, default_version: str) -> str | None:
-    calls = (getattr(api, "declaration", None) or {}).get("calls") or []
-    for entry in calls:
-        text = str(entry)
-        op, _, ver = text.partition("@")
-        if op == target_op:
-            return ver or default_version
-    return None
+_call_version = call_version
 
 
 def _blank(
@@ -369,6 +361,9 @@ def _execute_translate(
         capture.set_total((total + batch_num - 1) // batch_num)
         slot = slots[0]
         slot_pool = GeminiSlotPool(slots) if len(slots) > 1 else None
+        secondary_asr_path = source_dir / "asr_secondary_words.json"
+        if not secondary_asr_path.is_file():
+            secondary_asr_path = None
         resumed_chunks = run_translate_stage(
             work_paths=WorkPaths.from_workdir(work),
             target_language="简体中文",
@@ -386,6 +381,7 @@ def _execute_translate(
             context_lines=context_lines,
             program_context=context,
             slot_pool=slot_pool,
+            secondary_asr_path=secondary_asr_path,
         )
         manifest = work / "translated_segments.json"
         counts = {"items": _count_manifest(manifest), "requests": capture.completed, "resumed_chunks": resumed_chunks}
@@ -423,6 +419,7 @@ def _execute_translate(
             "business_complete": _stage_business_complete(manifest, capture, resumed_chunks=resumed_chunks),
             "reused_responses": capture.reused_count,
             "resumed_chunks": resumed_chunks,
+            "dual_asr_hints_enabled": secondary_asr_path is not None,
         })
         return _finish(report)
     except CircuitOpen as exc:

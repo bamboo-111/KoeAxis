@@ -11,10 +11,15 @@ import time
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
-from urllib.parse import urlparse
 
 from host.contracts import ModuleError
 from modules.official.provider_audio_llm import mimo_requests
+from modules.official.provider_text_llm.telemetry import (
+    CircuitOpen,
+    RedactLog,
+    endpoint_view,
+    scrub,
+)
 
 ROOT = Path(__file__).resolve().parents[3]
 WORKERS = 4
@@ -30,51 +35,6 @@ DETERMINISTIC = frozenset({
 })
 BOUND_OPERATION = "stage.audio_review/run_bound"
 BOUND_FILES = ("segments.json", "translated_segments.json", "split_segments.json")
-
-
-class CircuitOpen(BaseException):
-    """Stops one protocol immediately. BaseException so legacy except Exception cannot retry it."""
-
-    def __init__(self, failure_class: str) -> None:
-        super().__init__(failure_class)
-        self.failure_class = failure_class
-
-
-def scrub(text: Any, secrets: Any = None) -> str:
-    out = "" if text is None else str(text)
-    for secret in secrets or []:
-        if secret and secret in out:
-            out = out.replace(secret, "[REDACTED]")
-    out = re.sub(r"https?://\S+", "[url]", out)
-    out = re.sub(
-        r"(?i)(x-api-key|authorization|api[_-]?key)(['\"=: ]+)\S+",
-        r"\1\2[REDACTED]",
-        out,
-    )
-    return out
-
-
-def endpoint_view(url: Any) -> dict[str, str]:
-    parsed = urlparse(str(url or ""))
-    host = parsed.hostname or ""
-    path = parsed.path or ""
-    if re.fullmatch(r"\d+(?:\.\d+){3}", host) or ":" in host:
-        kind = "numeric"
-    elif host:
-        kind = "named"
-    else:
-        kind = "absent"
-    if "/v1beta" in path or "/v1alpha" in path:
-        path_class = "native-versioned"
-    elif path.rstrip("/").endswith("/v1"):
-        path_class = "openai-v1"
-    elif path.rstrip("/").endswith("/anthropic"):
-        path_class = "anthropic-base"
-    elif path:
-        path_class = "other"
-    else:
-        path_class = "empty"
-    return {"scheme": parsed.scheme or "absent", "host_kind": kind, "path_class": path_class}
 
 
 def classify_message(text: str, status: Any = None) -> dict[str, Any]:
@@ -582,21 +542,6 @@ class AudioLlmCapture:
         })
 
 
-class RedactLog(logging.Filter):
-    def __init__(self, secrets: list[str]) -> None:
-        super().__init__()
-        self.secrets = secrets
-
-    def filter(self, record: logging.LogRecord) -> bool:
-        try:
-            text = record.getMessage()
-        except (TypeError, ValueError):
-            text = str(record.msg)
-        record.msg = scrub(text, self.secrets)
-        record.args = ()
-        return True
-
-
 AUDIO_REVIEW_RESPONSE_SCHEMA: dict[str, Any] = {
     "type": "ARRAY",
     "items": {
@@ -628,7 +573,7 @@ def _split_audio_system_prefix(messages: list[dict[str, Any]]) -> list[dict[str,
             out.append(msg)
             continue
         content = msg.get("content")
-        if isinstance(content, str) and content.startswith("You are stage ") and marker in content:
+        if isinstance(content, str) and content.startswith(("You are stage ", "You are auditing ")) and marker in content:
             prefix, rest = content.split(marker, 1)
             hoisted.append(prefix)
             out.append({"role": "user", "content": "Glossary JSON:" + rest})
@@ -642,7 +587,7 @@ def _split_audio_system_prefix(messages: list[dict[str, Any]]) -> list[dict[str,
                     and isinstance(part, dict)
                     and part.get("type") == "text"
                     and isinstance(part.get("text"), str)
-                    and part["text"].startswith("You are stage ")
+                    and part["text"].startswith(("You are stage ", "You are auditing "))
                     and marker in part["text"]
                 ):
                     prefix, rest = part["text"].split(marker, 1)
@@ -686,6 +631,7 @@ class _GeminiNativeAudioCompletions:
         temperature = float(kwargs.get("temperature", 0.0))
         max_tokens = kwargs.get("max_tokens")
         extra_body = dict(kwargs.get("extra_body") or {}) if kwargs.get("extra_body") else {}
+        custom_schema = extra_body.pop("response_schema", None)
         if self.reasoning_effort and "reasoning_effort" not in extra_body:
             extra_body["reasoning_effort"] = self.reasoning_effort
         active_base, active_key = self.slot_pool.acquire_slot() if self.slot_pool is not None else (self.base_url, self.api_key)
@@ -693,7 +639,7 @@ class _GeminiNativeAudioCompletions:
         endpoint_key = (norm_root, model)
         with llm_client._SCHEMA_UNSUPPORTED_LOCK:
             schema_blocked = endpoint_key in llm_client._SCHEMA_UNSUPPORTED_ENDPOINTS
-        use_schema = None if schema_blocked else AUDIO_REVIEW_RESPONSE_SCHEMA
+        use_schema = None if schema_blocked else (custom_schema or AUDIO_REVIEW_RESPONSE_SCHEMA)
         system_text = "\n".join(
             str(m.get("content") or "")
             for m in messages

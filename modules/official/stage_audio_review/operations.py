@@ -1,6 +1,7 @@
 """Host entry for official stage.audio_review/run_bound (zero qwen_asr/optimizer imports)."""
 from __future__ import annotations
 
+import copy
 import json
 import logging
 import os
@@ -11,6 +12,8 @@ from typing import Any
 
 from host.contracts import ModuleError, ref, returned
 from modules.official.common.config_helpers import config_entry
+from modules.official.common.speaker_assign import SpeakerTrack
+from modules.official.common.storage import write_json_atomic
 from modules.official.provider_audio_llm.telemetry import (
     BOUND_FILES,
     BOUND_OPERATION,
@@ -39,7 +42,7 @@ from modules.official.provider_audio_llm.telemetry import (
     scrub,
     update_progress,
 )
-from modules.official.provider_text_llm.telemetry import RELAY_GEMINI_MODEL
+from modules.official.provider_text_llm.telemetry import RELAY_GEMINI_MODEL, call_version
 from modules.official.resources_llm.glossary import read_glossary, resolve_glossary_path
 from modules.official.resources_llm.program_context import resolve_content_glossary
 from modules.official.stage_audio_review import (
@@ -54,16 +57,7 @@ from modules.official.stage_audio_review import (
 
 REUSE_CALLS_ENV = "REAL_CHAIN_MIMO_REUSE_CALLS"
 _MISSING = object()
-
-
-def _call_version(api: Any, target_op: str, default_version: str) -> str | None:
-    calls = (getattr(api, "declaration", None) or {}).get("calls") or []
-    for entry in calls:
-        text = str(entry)
-        op, _, ver = text.partition("@")
-        if op == target_op:
-            return ver or default_version
-    return None
+_call_version = call_version
 
 
 def _blank(
@@ -422,6 +416,7 @@ def _execute_audio(
     reuse_raw: str,
     *,
     backend: dict[str, Any] | None = None,
+    allow_partial: bool = False,
 ) -> dict[str, Any]:
     started = time.perf_counter()
     copied: dict[str, str] = {}
@@ -457,6 +452,11 @@ def _execute_audio(
     for name in ("httpx", "httpcore"):
         logging.getLogger(name).setLevel(logging.ERROR)
     work: Path | None = None
+    output_dir: Path | None = None
+    translated: dict[str, Any] | None = None
+    stage1: list[dict[str, Any]] = []
+    suspect_ids: list[str] = []
+    batches: list[list[str]] = []
     try:
         capture.install()
         directory = _output_dir(output)
@@ -481,19 +481,21 @@ def _execute_audio(
         })
         segments, translated = mimo_proofread.load_pipeline_inputs(work)
         dual_asr_stats = {"evaluated_cues": 0, "mismatch_cues": 0, "mismatch_ids": []}
+        secondary_payload: dict[str, Any] | None = None
         secondary_words_path = source_dir / "asr_secondary_words.json"
         if secondary_words_path.is_file():
             try:
                 secondary_payload = json.loads(secondary_words_path.read_text(encoding="utf-8"))
                 dual_asr_stats = dual_asr_diff.annotate_translated_with_dual_asr(translated, secondary_payload)
             except (OSError, ValueError, TypeError):
-                pass
+                secondary_payload = None
         args = _stage_args(resume=phase == "full", provider=active_provider, workers=int((backend or {}).get("workers") or WORKERS))
         stage1, suspect_ids, batches = _review_batches(segments, translated, args)
         capture.set_total(len(batches) if phase == "full" else min(1, len(batches)))
         client = _client(key, backend)
         config = _config(key, backend)
         results: list[mimo_proofread.SegmentResult] = []
+        overlap_stats: dict[str, Any] = {"hotspots": 0, "batches": 0, "items": 0}
         code = 1
         output_dir = work / "experiments" / "mimo-proofread"
         (output_dir / ".resume_seed").unlink(missing_ok=True)
@@ -516,6 +518,34 @@ def _execute_audio(
                 report_path=output_dir / "mimo_proofread_report.json",
                 srt_path=output_dir / "subtitles.mimo-proofread.srt",
             )
+            if code == 0 and not capture.circuit_open:
+                speaker_track = (
+                    SpeakerTrack.load(source_dir / "speaker_scores.npz")
+                    if (source_dir / "speaker_scores.npz").is_file()
+                    else None
+                )
+                if speaker_track is not None:
+                    try:
+                        branch = mimo_checkpoints.load_existing_branch(
+                            output_dir / "mimo_proofread_segments.json", translated
+                        )
+                        overlap_stats = mimo_proofread.run_overlap_recovery_pass(
+                            client=client,
+                            config=config,
+                            segments=segments,
+                            branch=branch,
+                            glossary=glossary,
+                            output_dir=output_dir,
+                            speaker_track=speaker_track,
+                            secondary_payload=secondary_payload,
+                            workers=max(1, int(args.nearby_audio_workers)),
+                            max_retries=int(args.max_retries),
+                            base_delay=float(args.retry_base_delay),
+                            max_delay=float(args.retry_max_delay),
+                            resume=True,
+                        )
+                    except (CircuitOpen, Exception) as exc:  # noqa: BLE001 - overlap sidecar degrades safely
+                        logging.getLogger(__name__).warning("Overlap recovery pass skipped/degraded: %s", exc)
             detail = "full two-stage-nearby resume exit=%s suspects=%s batches=%s" % (code, len(suspect_ids), len(batches))
 
         business_ok = (
@@ -564,6 +594,8 @@ def _execute_audio(
             "suspect_count": len(suspect_ids),
             "dual_asr_mismatch_count": dual_asr_stats["mismatch_cues"],
             "dual_asr_mismatch_ids": dual_asr_stats["mismatch_ids"],
+            "overlap_batches": overlap_stats["batches"],
+            "overlap_count": overlap_stats["items"],
             "cue_count": len(translated) if isinstance(translated, dict) else 0,
             "artifact": "stages/audio-openai/experiments/mimo-proofread/mimo_proofread_segments.json",
             "argv": None,
@@ -579,6 +611,75 @@ def _execute_audio(
         return _finish(report)
     except CircuitOpen as exc:
         failure = exc.failure_class or "circuit"
+        if allow_partial and phase == "full" and output_dir is not None and isinstance(translated, dict):
+            manifest_file = output_dir / "mimo_proofread_segments.json"
+            report_file = output_dir / "mimo_proofread_report.json"
+            stage1_file = output_dir / "mimo_stage1_text_suspect_report.json"
+            stage2_file = output_dir / "mimo_stage2_nearby_audio_report.json"
+            srt_file = output_dir / "subtitles.mimo-proofread.srt"
+            if not manifest_file.is_file():
+                mimo_outputs.write_two_stage_outputs(
+                    manifest_file,
+                    report_file,
+                    stage1_file,
+                    stage2_file,
+                    srt_file,
+                    copy.deepcopy(translated),
+                    stage1,
+                    [],
+                    started=started,
+                    translated=translated,
+                )
+            try:
+                existing_pr = json.loads(report_file.read_text(encoding="utf-8")) if report_file.is_file() else {}
+            except (OSError, ValueError):
+                existing_pr = {}
+            if not isinstance(existing_pr, dict):
+                existing_pr = {}
+            existing_pr["partial_degraded"] = True
+            existing_pr["circuit_open"] = True
+            existing_pr["partial_reason"] = failure
+            write_json_atomic(report_file, existing_pr)
+            report = _blank(
+                "stage.audio_review/run",
+                "online",
+                "partial",
+                failure,
+                f"partial degraded on circuit_open ({failure})",
+                model_sent=active_model,
+            )
+            report["audio_provider"] = active_provider
+            report["business_ok"] = True
+            report["partial_degraded"] = True
+            report.update({
+                "live": capture.completed > 0,
+                "phase": phase,
+                "attempts": capture.completed,
+                "failures": capture.failures,
+                "circuit_open": True,
+                "endpoint": endpoint_view(active_base),
+                "endpoint_source": active_endpoint_source,
+                "tokens": {"prompt_tokens": capture.tokens_in, "completion_tokens": capture.tokens_out},
+                "elapsed_s": round(time.perf_counter() - started, 3),
+                "calls": capture.calls,
+                "batch_count": len(batches),
+                "suspect_count": len(suspect_ids),
+                "cue_count": len(translated),
+                "artifact": "stages/audio-openai/experiments/mimo-proofread/mimo_proofread_segments.json",
+                "argv": None,
+            })
+            update_progress(
+                output,
+                "audio-openai",
+                phase,
+                capture.completed,
+                capture.total if capture.total_known else capture.completed,
+                failure,
+                "partial",
+                total_known=True,
+                archive=archive,
+            )
+            return _finish(report)
         report = _blank("stage.audio_review/run", "online", "failed", failure, "deterministic stop", model_sent=active_model)
         report["audio_provider"] = active_provider
         report.update({
@@ -684,6 +785,7 @@ class Implementation:
         except (ModuleError, OSError, ValueError, json.JSONDecodeError) as exc:
             return {"report": _audio_bound_failure(output, phase, "invalid_upstream", str(exc))}, []
 
-        report = _execute_audio(phase, output, key, source, label, glossary, reuse_raw, backend=backend)
+        allow_partial = bool(config_entry(api, "allow_partial_audio_review", False))
+        report = _execute_audio(phase, output, key, source, label, glossary, reuse_raw, backend=backend, allow_partial=allow_partial)
         report["env_mimo_base_url"] = base_state
         return {"report": report}, []

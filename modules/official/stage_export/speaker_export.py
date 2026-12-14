@@ -32,6 +32,7 @@ UNKNOWN = ""
 
 SPEAKER_UNSURE = "说话人待确认"
 SPEAKER_UNISON_NAME = "齐声"
+SPEAKER_OVERLAP_NAME = "重叠"
 UNSURE_MARGIN = 0.05
 DEFAULT_STYLE_NAME = "Default"
 STYLE_FORMAT = (
@@ -589,8 +590,25 @@ def is_fixed_unison_cue(segments: Sequence[Any], index: int) -> bool:
         return False
     folded = norm.casefold()
     start_ms = int(getattr(seg, "start_time", 0) or 0)
+    end_ms = int(getattr(seg, "end_time", 0) or 0)
     if norm == "声ログ":
-        return True
+        if len(segments) == 1 or start_ms <= 45000:
+            return True
+        if index > 0:
+            prev = segments[index - 1]
+            prev_folded = _normalize_unison_text(getattr(prev, "text", "")).casefold()
+            if prev_folded in _UNISON_STATION_JINGLES and (start_ms - int(getattr(prev, "end_time", 0) or 0)) <= 3500:
+                return True
+        if index + 1 < len(segments):
+            nxt = segments[index + 1]
+            nxt_folded = _normalize_unison_text(getattr(nxt, "text", "")).casefold()
+            if nxt_folded in _UNISON_STATION_JINGLES and (int(getattr(nxt, "start_time", 0) or 0) - end_ms) <= 3500:
+                return True
+        left_isolated = index == 0 or (start_ms - int(getattr(segments[index - 1], "end_time", 0) or 0)) >= 1500
+        right_isolated = (
+            index + 1 == len(segments) or (int(getattr(segments[index + 1], "start_time", 0) or 0) - end_ms) >= 1500
+        )
+        return left_isolated and right_isolated
     if len(norm) <= 18 and folded in _UNISON_STATION_JINGLES:
         if start_ms <= 45000:
             return True
@@ -640,6 +658,22 @@ def is_fixed_unison_cue(segments: Sequence[Any], index: int) -> bool:
     return False
 
 
+def _is_solo_high_margin_otsutoge(segments: Sequence[Any], index: int, label: Any) -> bool:
+    if len(segments) <= 1 or float(getattr(label, "margin", 0.0) or 0.0) < 0.11:
+        return False
+    seg = segments[index]
+    folded = _normalize_unison_text(getattr(seg, "text", "")).casefold()
+    if folded not in {"おつトゲ", "おつトゲー", "おつトゲさま", "おつとげ", "おつとげー", "おつとげさま"}:
+        return False
+    if index > 0:
+        prev = segments[index - 1]
+        prev_norm = _normalize_unison_text(getattr(prev, "text", ""))
+        prev_gap = int(getattr(seg, "start_time", 0) or 0) - int(getattr(prev, "end_time", 0) or 0)
+        if prev_norm == "せーの" and prev_gap <= 2500:
+            return False
+    return True
+
+
 def build_speaker_ass(
     segments: Sequence[Any],
     labels: Sequence[Any],
@@ -649,6 +683,7 @@ def build_speaker_ass(
     unsure_margin: float = UNSURE_MARGIN,
     title: str = "",
     language_mode: str = "bilingual",
+    overlay_cues: Sequence[tuple[Any, Any]] | None = None,
 ) -> str:
     if language_mode not in VALID_LANGUAGE_MODES:
         raise ValueError(f"Unsupported subtitle language_mode: {language_mode!r}")
@@ -660,9 +695,14 @@ def build_speaker_ass(
     info = {"WrapStyle": "0", "PlayResX": "640", "PlayResY": "480", "ScaledBorderAndShadow": "yes"}
     info.update({str(k): str(v) for k, v in (config.get("script_info") or {}).items()})
     events, used_default, used_others, used_unison = [], False, False, False
+    sortable: list[tuple[int, int, int, str]] = []
     for index, (segment, label) in enumerate(zip(segments, labels, strict=True)):
         speaker = getattr(label, "speaker", "") or ""
-        if len(members) >= 2 and is_fixed_unison_cue(segments, index):
+        if (
+            len(members) >= 2
+            and is_fixed_unison_cue(segments, index)
+            and not _is_solo_high_margin_otsutoge(segments, index, label)
+        ):
             if unison_style_line:
                 style = _style_name(unison_style_line)
                 used_unison = True
@@ -684,10 +724,35 @@ def build_speaker_ass(
             str(getattr(segment, "translated_text", "") or ""),
             language_mode=language_mode,
         )
-        events.append(
+        line = (
             f"Dialogue: 0,{_ass_time(int(segment.start_time))},{_ass_time(int(segment.end_time))},{style},{name},"
             f"0,0,0,,{_ass_text(text)}"
         )
+        events.append(line)
+        sortable.append((int(segment.start_time), int(segment.end_time), 0, line))
+    if overlay_cues:
+        for ov_seg, ov_label in overlay_cues:
+            ov_spk = getattr(ov_label, "speaker", "") or ""
+            if ov_spk in styles:
+                ov_style = _style_name(styles[ov_spk])
+            elif ov_spk == OTHERS_SPEAKER:
+                ov_style = _style_name(others_style_line)
+                used_others = True
+            else:
+                ov_style = DEFAULT_STYLE_NAME
+                used_default = True
+            ov_text = format_bilingual_subtitle(
+                str(ov_seg.text or ""),
+                str(getattr(ov_seg, "translated_text", "") or ""),
+                language_mode=language_mode,
+            )
+            ov_line = (
+                f"Dialogue: 1,{_ass_time(int(ov_seg.start_time))},{_ass_time(int(ov_seg.end_time))},{ov_style},{SPEAKER_OVERLAP_NAME},"
+                f"0,0,0,,{_ass_text(ov_text)}"
+            )
+            sortable.append((int(ov_seg.start_time), int(ov_seg.end_time), 1, ov_line))
+        sortable.sort(key=lambda row: (row[0], row[1], row[2]))
+        events = [row[3] for row in sortable]
     style_lines = [styles[m] for m in members]
     if used_others and OTHERS_SPEAKER not in styles:
         style_lines.append(others_style_line)

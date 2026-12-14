@@ -58,6 +58,22 @@ def mimo_checkpoint_check(work_paths: WorkPaths) -> dict[str, Any]:
                 pending_audio_review=pending_audio_review,
                 suspect_report_count=suspect_report_count,
             )
+        partial_degraded = bool(report.get("partial_degraded"))
+        missing_evidence_count = mimo_applied_without_evidence_count(work_paths)
+        if partial_degraded and not failed_count and completed_count < candidate_count and missing_evidence_count == 0:
+            return {
+                "name": "mimo_checkpoint",
+                "status": "WARN",
+                "message": (
+                    f"MiMo 疑点复核部分降级：候选 {candidate_count}，完成 {completed_count}"
+                    f"，未解决 {unresolved_count}，因上游熔断按配置放行继续导出"
+                ),
+                "candidate_count": candidate_count,
+                "completed_count": completed_count,
+                "unresolved_count": unresolved_count,
+                "missing_evidence_count": missing_evidence_count,
+                "partial_degraded": True,
+            }
         if failed_count or completed_count < candidate_count:
             return fail(
                 "mimo_checkpoint",
@@ -66,7 +82,6 @@ def mimo_checkpoint_check(work_paths: WorkPaths) -> dict[str, Any]:
                 completed_count=completed_count,
                 failed_count=failed_count,
             )
-        missing_evidence_count = mimo_applied_without_evidence_count(work_paths)
         status = "WARN" if unresolved_count or missing_evidence_count else "PASS"
         return {
             "name": "mimo_checkpoint",

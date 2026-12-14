@@ -179,6 +179,11 @@ def _resolve_config_view(arguments, api, interface_version):
     if llm_routes:
         record_source("llm_routes", "env", sorted(llm_routes))
 
+    allow_partial_audio_review = cfg.get("allow_partial_audio_review", False)
+    if type(allow_partial_audio_review) is not bool:
+        raise ModuleError("InvalidConfig", "allow_partial_audio_review must be boolean")
+    record_source("allow_partial_audio_review", "config" if "allow_partial_audio_review" in cfg else "default")
+
     record_source("secret_refs", "credentials", sorted(secret_refs))
     record_source("online_flags", "credentials", sorted(online_flags))
 
@@ -193,6 +198,7 @@ def _resolve_config_view(arguments, api, interface_version):
         "cpu_threads": cpu_threads,
         "audio_review_provider": audio_review_provider,
         "audio_review_model": audio_review_model,
+        "allow_partial_audio_review": allow_partial_audio_review,
         **effort_values,
         "llm_routes": llm_routes,
         "secret_refs": secret_refs,
