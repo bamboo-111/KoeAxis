@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import re
 from typing import Any
 
 from modules.official.common.asr_data import (
@@ -124,7 +125,172 @@ def normalize_asr_data(
     for segment in result:
         segment.text = strip_display_punctuation(segment.text)
         segment.translated_text = strip_display_punctuation(segment.translated_text)
-    return ASRData([segment for segment in result if content_key(segment.text) or content_key(segment.translated_text)])
+    result = [segment for segment in result if content_key(segment.text) or content_key(segment.translated_text)]
+    result = _merge_split_spelled_email_cues(result)
+    result = _consolidate_tiny_l0_fillers(result, min_duration_ms=params.min_duration_ms)
+    _reanchor_split_email_suffix_cues(result)
+    return ASRData(result)
+
+
+_EMAIL_TOKEN_PIECE_RE = re.compile(r"^[A-Za-z0-9.@_+\-・,\s]+$")
+_VALID_EMAIL_RE = re.compile(r"^[A-Za-z0-9._+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}$")
+
+
+def _compact_email_piece(text: str) -> str:
+    return re.sub(r"[・,\s]", "", str(text or ""))
+
+
+def _merge_split_spelled_email_cues(segments: list[ASRDataSeg]) -> list[ASRDataSeg]:
+    """Merge consecutive short fragments (e.g. `TOGER` + `ADI@` + `interfm.jp`) into one email cue."""
+    out: list[ASRDataSeg] = []
+    idx = 0
+    while idx < len(segments):
+        merged_Seg: ASRDataSeg | None = None
+        for span in (3, 2):
+            if idx + span > len(segments):
+                continue
+            window = segments[idx : idx + span]
+            if any(
+                window[k + 1].start_time - window[k].end_time > 1600
+                for k in range(span - 1)
+            ):
+                continue
+            raw_texts = [str(s.text or "").strip() for s in window]
+            if not all(t and _EMAIL_TOKEN_PIECE_RE.fullmatch(t) for t in raw_texts):
+                continue
+            compacts = [_compact_email_piece(t) for t in raw_texts]
+            if not all(1 <= len(c) <= 16 for c in compacts):
+                continue
+            if any(_VALID_EMAIL_RE.fullmatch(c) for c in compacts):
+                continue
+            combined = "".join(compacts)
+            if not _VALID_EMAIL_RE.fullmatch(combined):
+                continue
+            canonical = combined.lower()
+            merged_Seg = ASRDataSeg(
+                text=canonical,
+                translated_text=canonical,
+                start_time=int(window[0].start_time),
+                end_time=int(window[-1].end_time),
+            )
+            idx += span
+            break
+        if merged_Seg is not None:
+            out.append(merged_Seg)
+        else:
+            out.append(segments[idx])
+            idx += 1
+    return out
+
+
+def _consolidate_tiny_l0_fillers(segments: list[ASRDataSeg], *, min_duration_ms: int = 500) -> list[ASRDataSeg]:
+    """Merge adjacent tiny identical fillers and eliminate sub-500ms flash cues without overlap."""
+    if not segments or min_duration_ms <= 0:
+        return list(segments)
+    cur = list(segments)
+    changed = True
+    while changed:
+        changed = False
+        nxt_list: list[ASRDataSeg] = []
+        idx = 0
+        while idx < len(cur):
+            if idx + 1 < len(cur):
+                a, b = cur[idx], cur[idx + 1]
+                ka, kb = content_key(a.text), content_key(b.text)
+                gap = b.start_time - a.end_time
+                if (
+                    ka
+                    and ka == kb
+                    and len(ka) <= 3
+                    and gap <= 50
+                    and (a.end_time - a.start_time) < min_duration_ms
+                    and (b.end_time - b.start_time) < min_duration_ms + 100
+                ):
+                    za = str(a.translated_text or "").strip()
+                    zb = str(b.translated_text or "").strip()
+                    if za and zb and za == zb and len(za) <= 2:
+                        z_merged = f"{za}{zb}"
+                    else:
+                        z_merged = za or zb
+                    nxt_list.append(
+                        ASRDataSeg(
+                            text=f"{a.text}{b.text}",
+                            translated_text=z_merged,
+                            start_time=a.start_time,
+                            end_time=max(a.end_time, b.end_time),
+                        )
+                    )
+                    idx += 2
+                    changed = True
+                    continue
+            nxt_list.append(cur[idx])
+            idx += 1
+        cur = nxt_list
+
+    for idx, seg in enumerate(cur):
+        dur = seg.end_time - seg.start_time
+        if dur >= min_duration_ms:
+            continue
+        next_start = cur[idx + 1].start_time if idx + 1 < len(cur) else seg.start_time + min_duration_ms
+        if next_start > seg.end_time:
+            seg.end_time = min(seg.start_time + min_duration_ms, next_start)
+        dur = seg.end_time - seg.start_time
+        if dur >= min_duration_ms:
+            continue
+        prev_end = cur[idx - 1].end_time if idx > 0 else 0
+        if seg.start_time > prev_end:
+            seg.start_time = max(prev_end, seg.end_time - min_duration_ms)
+        dur = seg.end_time - seg.start_time
+        if dur < min_duration_ms and idx + 1 < len(cur):
+            nxt = cur[idx + 1]
+            if nxt.end_time - nxt.start_time >= min_duration_ms + 250 and nxt.start_time == seg.end_time:
+                borrow = min(min_duration_ms - dur, (nxt.end_time - nxt.start_time) - min_duration_ms)
+                if borrow > 0:
+                    seg.end_time += borrow
+                    nxt.start_time += borrow
+                    dur = seg.end_time - seg.start_time
+        if dur < min_duration_ms and idx > 0:
+            prev = cur[idx - 1]
+            if prev.end_time - prev.start_time >= min_duration_ms + 250 and prev.end_time == seg.start_time:
+                borrow = min(min_duration_ms - dur, (prev.end_time - prev.start_time) - min_duration_ms)
+                if borrow > 0:
+                    prev.end_time -= borrow
+                    seg.start_time -= borrow
+    return cur
+
+
+def _reanchor_split_email_suffix_cues(segments: list[ASRDataSeg]) -> None:
+    """Fix spelled-out radio email windows followed by `SNS` or isolated short ASCII suffixes before a long gap."""
+    for idx in range(len(segments) - 2):
+        prev_seg = segments[idx]
+        cur_seg = segments[idx + 1]
+        next_seg = segments[idx + 2]
+        prev_text = str(prev_seg.text or "")
+        cur_text = str(cur_seg.text or "")
+        if "@" not in prev_text or "." not in prev_text.split("@", 1)[-1]:
+            continue
+        gap_ms = next_seg.start_time - cur_seg.end_time
+        if "@" in cur_text and "." in cur_text.split("@", 1)[-1]:
+            cur_dur = cur_seg.end_time - cur_seg.start_time
+            next_txt = str(next_seg.text or "").lstrip()
+            if 0 < cur_dur < 2800 and 2000 <= gap_ms <= 7500 and next_txt.startswith(("SNS", "ＳＮＳ")):
+                cur_seg.end_time = min(next_seg.start_time - 200, cur_seg.start_time + 6500)
+            continue
+        short_key = content_key(cur_text)
+        if not (1 <= len(short_key) <= 4 and short_key.isascii()):
+            continue
+        if gap_ms < 1500:
+            continue
+        next_txt = str(next_seg.text or "").lstrip()
+        if not next_txt.startswith(("での", "の", "で", "は", "が", "を", "に")):
+            continue
+        orig_dur = max(0, cur_seg.end_time - cur_seg.start_time)
+        anchored_dur = max(500, min(900, orig_dur or 600))
+        new_short_start = max(cur_seg.start_time, next_seg.start_time - anchored_dur)
+        if prev_seg.end_time == cur_seg.start_time or cur_seg.start_time - prev_seg.end_time <= 400:
+            prev_seg.end_time = new_short_start
+        cur_seg.start_time = new_short_start
+        cur_seg.end_time = next_seg.start_time
 
 
 def _borrow_short_display_from_previous(segments: list[ASRDataSeg], minimum: int) -> None:

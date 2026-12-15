@@ -889,3 +889,224 @@ def _repair_window(
     right = tokens[high + 1].start_time if high + 1 < len(tokens) else global_end_time
     chars = sum(max(len(tokens[index].text.strip()), 1) for index in range(low, high + 1))
     return left, right, chars
+
+
+_SILERO_CACHE: Any = None
+_LEADING_PARTICLE_CHARS = frozenset("がをはにでのとも")
+_EMAIL_MARKER_RE = re.compile(r"(?:interfm|togeradi|togeraji|togerati|@)", re.IGNORECASE)
+_MERGED_INTERFM_SNS_RE = re.compile(r"^(.+?interfm\.?jp)(sns)$", re.IGNORECASE)
+
+
+def _silero_speech_intervals(audio_path: str | os.PathLike[str], start_s: float, end_s: float) -> list[tuple[float, float]]:
+    """Run Silero VAD over `[max(0, start_s - 1.0), end_s + 1.5]` returning global `(s, e)` speech spans."""
+    global _SILERO_CACHE
+    try:
+        import soundfile as sf
+        import torch
+        from silero_vad import get_speech_timestamps, load_silero_vad
+    except ImportError:
+        return []
+    path_str = str(audio_path)
+    if not path_str or not os.path.isfile(path_str):
+        return []
+    try:
+        info = sf.info(path_str)
+        sr = int(info.samplerate)
+        total_frames = int(info.frames)
+        if sr <= 0 or total_frames <= 0:
+            return []
+        pad_pre_s = 1.0
+        pad_post_s = 1.5
+        win_start_s = max(0.0, float(start_s) - pad_pre_s)
+        win_end_s = min(total_frames / sr, float(end_s) + pad_post_s)
+        frame_start = max(0, int(round(win_start_s * sr)))
+        frame_count = max(0, int(round(win_end_s * sr)) - frame_start)
+        if frame_count <= 0:
+            return []
+        wav, read_sr = sf.read(path_str, start=frame_start, frames=frame_count, dtype="float32", always_2d=False)
+        if isinstance(wav, np.ndarray) and wav.ndim > 1:
+            wav = wav.mean(axis=1)
+        if read_sr != 16000:
+            import torchaudio.functional as AF  # pragma: no cover
+
+            wav = AF.resample(torch.from_numpy(np.asarray(wav, dtype=np.float32)), read_sr, 16000).numpy()
+            eval_sr = 16000
+        else:
+            eval_sr = read_sr
+        if _SILERO_CACHE is None:
+            _SILERO_CACHE = load_silero_vad()
+        timestamps = get_speech_timestamps(
+            torch.from_numpy(np.asarray(wav, dtype=np.float32)),
+            model=_SILERO_CACHE,
+            threshold=0.35,
+            sampling_rate=eval_sr,
+            min_speech_duration_ms=150,
+            min_silence_duration_ms=250,
+            speech_pad_ms=60,
+            return_seconds=True,
+        )
+        return [(win_start_s + float(item["start"]), win_start_s + float(item["end"])) for item in timestamps]
+    except Exception:  # pragma: no cover - defensive audio read guard
+        LOGGER.debug("VAD slice check skipped for %s [%.2f, %.2f]", path_str, start_s, end_s, exc_info=True)
+        return []
+
+
+def trim_leading_bgm_and_gap_drift(
+    aligned_rows: list[dict[str, Any]],
+    source_audio_path: str | os.PathLike[str] | None = None,
+    *,
+    vad_detector: Any = None,
+    enable_vad: bool = True,
+) -> int:
+    """Repair anomalous leading BGM token onsets, overlapping leading phrases across long gaps, and email+SNS drift."""
+    changes = 0
+    detector = vad_detector
+    if detector is None and enable_vad:
+        detector = _silero_speech_intervals
+
+    def _row_audio(row: dict[str, Any]) -> str:
+        p = str(source_audio_path or "") if source_audio_path else ""
+        if p and os.path.isfile(p):
+            return p
+        return str(row.get("audio_path") or "")
+
+    # Pass 1: Leading BGM long-token onset tightening & overlapped prefix across internal laughter/silence gaps.
+    prev_last_tok_end: float | None = None
+    for row in aligned_rows:
+        if not isinstance(row, dict) or row.get("status") not in {None, "completed"}:
+            continue
+        toks = row.get("tokens")
+        if not isinstance(toks, list) or not toks:
+            continue
+
+        # Rule A: Super-long leading token (or post-silence token >= 1.2s gap) pulled early by BGM.
+        tok0 = toks[0]
+        if isinstance(tok0, dict):
+            t0_s = float(tok0.get("start_time", 0.0) or 0.0)
+            t0_e = float(tok0.get("end_time", t0_s) or t0_s)
+            t0_txt = str(tok0.get("text") or "").strip()
+            t0_dur = t0_e - t0_s
+            threshold_s = max(2.4, 0.30 * max(1, len(t0_txt)))
+            gap_from_prev = (t0_s - prev_last_tok_end) if prev_last_tok_end is not None else 99.0
+            if t0_txt and t0_dur > threshold_s and gap_from_prev >= 1.2 and detector is not None:
+                audio_p = _row_audio(row)
+                vad_spans = detector(audio_p, t0_s, t0_e) if audio_p else []
+                overlapping = [(vs, ve) for vs, ve in vad_spans if ve > t0_s and vs <= t0_e + 0.15]
+                new_s: float | None = None
+                if overlapping:
+                    first_vs, _ = min(overlapping, key=lambda pair: pair[0])
+                    if first_vs > t0_s + 0.50 and (t0_e - first_vs) >= 0.20:
+                        min_word_span = max(0.35, 0.05 * len(t0_txt))
+                        new_s = max(t0_s, min(first_vs - 0.08, t0_e - min_word_span))
+                elif t0_dur > 3.5:
+                    new_s = max(t0_s, t0_e - max(1.5, 0.22 * len(t0_txt)))
+                if new_s is not None and new_s > t0_s + 0.15 and new_s < t0_e - 0.15:
+                    tok0["start_time"] = round(new_s, 3)
+                    changes += 1
+
+        # Rule B: Segment-leading 1..3 tokens overlapped onto previous segment + followed by >=1.5s gap + particle.
+        if prev_last_tok_end is not None and len(toks) >= 2:
+            first_s = float(toks[0].get("start_time", 0.0) or 0.0)
+            if first_s < prev_last_tok_end - 0.05:
+                for k in range(1, min(4, len(toks))):
+                    prefix = toks[:k]
+                    nxt = toks[k]
+                    pre_end = float(prefix[-1].get("end_time", 0.0) or 0.0)
+                    nxt_s = float(nxt.get("start_time", 0.0) or 0.0)
+                    prefix_dur = pre_end - first_s
+                    prefix_chars = sum(len(str(t.get("text") or "").strip()) for t in prefix)
+                    nxt_txt = str(nxt.get("text") or "").strip()
+                    gap_s = nxt_s - pre_end
+                    if (
+                        0.05 <= prefix_dur <= 1.2
+                        and 1 <= prefix_chars <= 12
+                        and gap_s >= 1.5
+                        and nxt_txt
+                        and nxt_txt[0] in _LEADING_PARTICLE_CHARS
+                    ):
+                        target_span = min(1.0, max(0.50, 0.075 * prefix_chars))
+                        new_start = max(pre_end, nxt_s - target_span)
+                        weights = [max(1, len(str(t.get("text") or "").strip())) for t in prefix]
+                        total_w = max(1, sum(weights))
+                        cursor = new_start
+                        for idx_p, (ptok, w) in enumerate(zip(prefix, weights, strict=True)):
+                            piece_end = nxt_s if idx_p == len(prefix) - 1 else cursor + (nxt_s - new_start) * (w / total_w)
+                            ptok["start_time"] = round(cursor, 3)
+                            ptok["end_time"] = round(piece_end, 3)
+                            cursor = piece_end
+                        changes += 1
+                        break
+
+        prev_last_tok_end = max(float(t.get("end_time", 0.0) or 0.0) for t in toks)
+
+    # Pass 2: Email + isolated short ASCII/SNS token anchored before long blank followed by continuation particle.
+    flat_refs: list[tuple[dict[str, Any], int]] = []
+    for row in aligned_rows:
+        if not isinstance(row, dict) or row.get("status") not in {None, "completed"}:
+            continue
+        toks = row.get("tokens")
+        if isinstance(toks, list):
+            for idx_t in range(len(toks)):
+                flat_refs.append((row, idx_t))
+
+    idx = 0
+    while idx + 1 < len(flat_refs):
+        row_a, i_a = flat_refs[idx]
+        tok_a = row_a["tokens"][i_a]
+        txt_a = str(tok_a.get("text") or "").strip()
+        row_next, i_next = flat_refs[idx + 1]
+        tok_next = row_next["tokens"][i_next]
+        nxt_txt = str(tok_next.get("text") or "").strip()
+        recent_email = any(
+            _EMAIL_MARKER_RE.search(str(flat_refs[idx - off][0]["tokens"][flat_refs[idx - off][1]].get("text") or ""))
+            for off in range(1, min(4, idx + 1))
+        )
+        m_merged = _MERGED_INTERFM_SNS_RE.match(txt_a)
+        if (
+            m_merged
+            and recent_email
+            and nxt_txt
+            and nxt_txt[0] in _LEADING_PARTICLE_CHARS
+        ):
+            t_s = float(tok_a.get("start_time", 0.0) or 0.0)
+            t_e = float(tok_a.get("end_time", t_s) or t_s)
+            nxt_s = float(tok_next.get("start_time", 0.0) or 0.0)
+            if nxt_s - t_e >= 1.5:
+                sns_dur = 0.55
+                new_mid = round(max(t_s + 0.5, nxt_s - sns_dur), 3)
+                tok_a["text"] = m_merged.group(1)
+                tok_a["end_time"] = new_mid
+                sns_tok = {"text": m_merged.group(2), "start_time": new_mid, "end_time": round(nxt_s, 3)}
+                row_a["tokens"].insert(i_a + 1, sns_tok)
+                flat_refs = [
+                    (r, j)
+                    for r in aligned_rows
+                    if isinstance(r, dict) and r.get("status") in {None, "completed"} and isinstance(r.get("tokens"), list)
+                    for j in range(len(r["tokens"]))
+                ]
+                changes += 1
+                idx += 2
+                continue
+        if (
+            txt_a.casefold() == "sns"
+            and recent_email
+            and nxt_txt
+            and nxt_txt[0] in _LEADING_PARTICLE_CHARS
+            and idx > 0
+        ):
+            t_s = float(tok_a.get("start_time", 0.0) or 0.0)
+            t_e = float(tok_a.get("end_time", t_s) or t_s)
+            nxt_s = float(tok_next.get("start_time", 0.0) or 0.0)
+            if nxt_s - t_e >= 1.5:
+                row_prev, i_prev = flat_refs[idx - 1]
+                tok_prev = row_prev["tokens"][i_prev]
+                sns_dur = min(0.75, max(0.45, t_e - t_s))
+                new_sns_s = round(max(t_s, nxt_s - sns_dur), 3)
+                if _EMAIL_MARKER_RE.search(str(tok_prev.get("text") or "")):
+                    tok_prev["end_time"] = max(float(tok_prev.get("end_time", 0.0) or 0.0), new_sns_s)
+                tok_a["start_time"] = new_sns_s
+                tok_a["end_time"] = round(nxt_s, 3)
+                changes += 1
+        idx += 1
+
+    return changes

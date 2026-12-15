@@ -35,6 +35,12 @@ LOCAL_STEP = 5.0
 LOCAL_MIN_SHARE = 0.15
 LOCAL_DOMINANCE = 1.5
 LOCAL_PAD = 2.0
+SHORT_LOCAL_BLOCK = 10.0
+SHORT_LOCAL_STEP = 2.0
+SHORT_LOCAL_MIN_HITS = 4
+SHORT_LOCAL_MIN_ABS = 0.42
+SHORT_LOCAL_MARGIN = 0.12
+SHORT_LOCAL_MIN_CONSECUTIVE = 3
 BLOCKED_SCORE = -1.0
 
 
@@ -297,6 +303,15 @@ def local_regions(
                 and consec_hits >= _GUEST_MIN_CONSECUTIVE_HITS
             ):
                 spans.append([float(gs) - pad, float(ge) + pad])
+        short_strong = (best == j) & (gap > SHORT_LOCAL_MARGIN) & (window_scores[:, j] >= SHORT_LOCAL_MIN_ABS)
+        for b0 in np.arange(0.0, max(total - SHORT_LOCAL_BLOCK, 0.0) + SHORT_LOCAL_STEP, SHORT_LOCAL_STEP):
+            sel = (t >= b0) & (t < b0 + SHORT_LOCAL_BLOCK)
+            if not sel.any():
+                continue
+            mask = short_strong[sel]
+            if int(mask.sum()) >= SHORT_LOCAL_MIN_HITS and _longest_consecutive_true(mask) >= SHORT_LOCAL_MIN_CONSECUTIVE:
+                hits = t[sel][mask]
+                spans.append([float(hits.min()) - pad, float(hits.max()) + max(win, hop * 4) + pad])
         merged: list[list[float]] = []
         for a, b in sorted(spans):
             if merged and a <= merged[-1][1]:

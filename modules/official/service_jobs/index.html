@@ -610,6 +610,7 @@
             </select>
             <button type="button" class="subtle sm" id="revDlSrt">下载 SRT</button>
             <button type="button" class="subtle sm" id="revDlAss">下载 ASS</button>
+            <button type="button" class="subtle sm" id="revDlBundle">下载校对包 (.zip)</button>
             <button type="button" class="primary sm" id="revSaveBtn" disabled>保存并重导出 (0)</button>
           </div>
         </div>
@@ -1262,6 +1263,7 @@ async function openReviewWorkspace(jobId, title) {
   $("revSearch").value = "";
   $("revDlSrt").onclick = () => dl(jobId, "srt", "srt", $("revExportLang").value);
   $("revDlAss").onclick = () => dl(jobId, "ass", "ass", $("revExportLang").value);
+  if ($("revDlBundle")) $("revDlBundle").onclick = () => dl(jobId, "review_bundle", "zip", "bilingual", { audio: "clips" });
 
   const renderStats = () => {
     $("revStats").innerHTML = `
@@ -1407,12 +1409,19 @@ function optText(o) {
   if (o.custom_prompt) parts.push("含追加提示词");
   return parts.join(" · ");
 }
-async function dl(id, file, ext, lang = "bilingual") {
-  const q = new URLSearchParams({ file, lang });
+async function dl(id, file, ext, lang = "bilingual", extra = {}) {
+  const q = new URLSearchParams({ file, lang, ...extra });
   const r = await api(`/jobs/${id}/result?${q.toString()}`);
   if (!r.ok) { alert("下载失败"); return; }
-  const suffix = lang === "bilingual" ? `.${ext}` : `-${lang}.${ext}`;
-  const a = document.createElement("a"); a.href = URL.createObjectURL(await r.blob()); a.download = `subtitles-${id}${suffix}`; a.click();
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(await r.blob());
+  if (file === "review_bundle") {
+    a.download = extra.audio === "none" ? `review-bundle-${id}-lite.zip` : `review-bundle-${id}.zip`;
+  } else {
+    const suffix = lang === "bilingual" ? `.${ext}` : `-${lang}.${ext}`;
+    a.download = `subtitles-${id}${suffix}`;
+  }
+  a.click();
 }
 async function act(id, what) {
   try { await json(`/jobs/${id}${what === "delete" ? "" : "/" + what}`, { method: what === "delete" ? "DELETE" : "POST" }); }
@@ -1497,7 +1506,7 @@ function renderJobsDom(rawList) {
         <div class="note muted" style="margin-top:6px"></div>
         <div class="job-foot">
           <div class="row">
-            ${j.state === "completed" ? `<button type="button" class="accent-soft sm" data-a="review">审校与微调</button><select class="dl-lang" title="导出语言" style="width:auto;min-height:28px;padding:0 8px;font-size:12px"><option value="bilingual">双语（中/日）</option><option value="zh">仅中文</option><option value="ja">仅日语</option></select><button type="button" class="subtle sm" data-a="srt">下载 SRT</button><button type="button" class="subtle sm" data-a="ass">下载 ASS</button>` : ""}
+            ${j.state === "completed" ? `<button type="button" class="accent-soft sm" data-a="review">审校与微调</button><select class="dl-lang" title="导出语言" style="width:auto;min-height:28px;padding:0 8px;font-size:12px"><option value="bilingual">双语（中/日）</option><option value="zh">仅中文</option><option value="ja">仅日语</option></select><button type="button" class="subtle sm" data-a="srt">下载 SRT</button><button type="button" class="subtle sm" data-a="ass">下载 ASS</button><button type="button" class="subtle sm" data-a="review_bundle">下载校对包 (.zip)</button>` : ""}
             ${["failed", "cancelled"].includes(j.state) && j.audio_available ? `<button type="button" class="primary sm" data-a="retry">重试</button>` : ""}
           </div>
           <div class="row">
@@ -1512,6 +1521,7 @@ function renderJobsDom(rawList) {
             dl(j.id, b.dataset.a, b.dataset.a, sel ? sel.value : "bilingual");
           };
         }
+        else if (b.dataset.a === "review_bundle") b.onclick = () => dl(j.id, "review_bundle", "zip", "bilingual", { audio: "clips" });
         else if (b.dataset.a === "review") b.onclick = () => openReviewWorkspace(j.id, j.media_name);
         else b.onclick = () => act(j.id, b.dataset.a);
       });

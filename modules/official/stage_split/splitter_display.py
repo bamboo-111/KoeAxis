@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Callable, List
+from typing import Callable, List, Sequence
 
 from modules.official.common.asr_data import ASRDataSeg
 from modules.official.common.text_utils import count_words
@@ -18,7 +18,7 @@ from modules.official.stage_split.splitter_readability import (
 class DisplayDurationConfig:
     protected_short_min_duration: int = 120
     ordinary_subtitle_min_duration: int = 500
-    max_subtitle_display_duration: int = 8000
+    max_subtitle_display_duration: int = 12000
 
 
 DEFAULT_DISPLAY_DURATION = DisplayDurationConfig()
@@ -34,12 +34,16 @@ def merge_display_segments(left: ASRDataSeg, right: ASRDataSeg) -> ASRDataSeg:
     translated_text = ""
     if left.translated_text or right.translated_text:
         translated_text = f"{left.translated_text}{right.translated_text}"
-    return ASRDataSeg(
+    merged = ASRDataSeg(
         f"{left.text}{right.text}",
         min(left.start_time, right.start_time),
         max(left.end_time, right.end_time),
         translated_text=translated_text,
     )
+    l_end = int(getattr(left, "_preserved_voice_end", left.end_time) or left.end_time)
+    r_end = int(getattr(right, "_preserved_voice_end", right.end_time) or right.end_time)
+    setattr(merged, "_preserved_voice_end", max(l_end, r_end))
+    return merged
 
 
 def extend_protected_short_display_durations(
@@ -47,6 +51,9 @@ def extend_protected_short_display_durations(
     config: DisplayDurationConfig = DEFAULT_DISPLAY_DURATION,
     merge_segments: MergeSegments = merge_display_segments,
 ) -> List[ASRDataSeg]:
+    voice_ends = [int(seg.end_time) for seg in segments]
+    for seg, vend in zip(segments, voice_ends, strict=True):
+        setattr(seg, "_preserved_voice_end", vend)
     result = merge_zero_gap_short_display_fragments(list(segments), config, merge_segments)
     for index, segment in enumerate(result):
         if not is_protected_short_display_response(segment.text):
@@ -68,10 +75,16 @@ def extend_protected_short_display_durations(
 def cap_long_display_durations(
     segments: List[ASRDataSeg],
     config: DisplayDurationConfig = DEFAULT_DISPLAY_DURATION,
+    min_preserved_ends: Sequence[int] | None = None,
 ) -> None:
-    for segment in segments:
-        if segment_duration(segment) > config.max_subtitle_display_duration:
-            segment.end_time = segment.start_time + config.max_subtitle_display_duration
+    for idx, segment in enumerate(segments):
+        cap_end = segment.start_time + config.max_subtitle_display_duration
+        if min_preserved_ends is not None and idx < len(min_preserved_ends):
+            floor_end = max(cap_end, int(min_preserved_ends[idx]))
+        else:
+            floor_end = max(cap_end, int(getattr(segment, "_preserved_voice_end", segment.start_time) or segment.start_time))
+        if segment_duration(segment) > config.max_subtitle_display_duration and segment.end_time > floor_end:
+            segment.end_time = floor_end
 
 
 def merge_zero_gap_short_display_fragments(

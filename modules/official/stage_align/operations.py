@@ -16,6 +16,7 @@ from modules.official.resource_runtime.operations import ManagedModelProxy
 from modules.official.stage_align.aligner import (
     AlignTimingValidationConfig,
     QwenForcedAligner,
+    trim_leading_bgm_and_gap_drift,
     validate_aligned_token_timing,
 )
 from modules.official.stage_align.cpu_loader import (
@@ -491,6 +492,7 @@ def _run_real_alignment(
             short_window_asr=short_window_asr,
             on_content_mismatch=on_content_mismatch,
         )
+        trim_leading_bgm_and_gap_drift(aligned, source_audio_path=source_audio)
         _dump(work / "aligned_segments.json", aligned)
         _dump(work / "branches.json", branches)
     finally:

@@ -196,16 +196,18 @@ class Handler(BaseHTTPRequestHandler):
                 if method == "GET" and action == "result":
                     key = query.get("file", ["srt"])[0]
                     lang = (query.get("lang", ["bilingual"])[0] or "bilingual").strip().lower()
+                    audio = (query.get("audio", ["clips"])[0] or "clips").strip().lower()
                     if job["state"] != "completed" or key not in RESULT_FILES:
                         return self.send(404, {"error": "result_not_found"})
                     try:
-                        data, filename = app.export_result(job, key, lang=lang)
+                        data, filename = app.export_result(job, key, lang=lang, audio_mode=audio)
                     except FileNotFoundError:
                         return self.send(404, {"error": "result_not_found"})
+                    ctype = "application/zip" if key == "review_bundle" else "application/octet-stream"
                     return self.send(
                         200,
                         data,
-                        "application/octet-stream",
+                        ctype,
                         {"Content-Disposition": f'attachment; filename="{filename}"'},
                     )
                 if method == "POST" and action == "cancel":

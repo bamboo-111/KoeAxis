@@ -643,13 +643,23 @@ def consolidate_same_speaker_short_cues(
                 next_gap = int(current[idx + 1].start_time) - int(seg.end_time)
                 seg_txt = str(getattr(seg, "text", "") or "").rstrip()
                 prev_txt = str(getattr(current[idx - 1], "text", "") or "").rstrip()
+                prev_norm = normalize_filler_text(prev_txt)
+                is_te_sou = (
+                    len(prev_norm) >= 2
+                    and prev_norm.endswith(("て", "で", "って", "んで"))
+                    and seg_norm in {"そう", "そうです", "そうだ", "そうね", "そうだよ", "そうな", "そうなの"}
+                )
                 is_lead = (
-                    seg_norm in _READABILITY_PREFIXES
-                    or seg_norm.startswith(_READABILITY_LEADING_FRAGMENTS)
-                    or seg_norm in {"そう", "ちょっと", "あの", "うーん", "いや"}
+                    not is_te_sou
+                    and (
+                        seg_norm in _READABILITY_PREFIXES
+                        or seg_norm.startswith(_READABILITY_LEADING_FRAGMENTS)
+                        or seg_norm in {"そう", "ちょっと", "あの", "うーん", "いや"}
+                    )
                 )
                 is_trail = (
-                    seg_norm in _READABILITY_SUFFIXES
+                    is_te_sou
+                    or seg_norm in _READABILITY_SUFFIXES
                     or seg_norm.endswith(_READABILITY_TRAILING_FRAGMENTS)
                     or bool(STRONG_SENTENCE_END.search(seg_txt))
                 )
@@ -677,4 +687,144 @@ def consolidate_same_speaker_short_cues(
             combined = _join_same_speaker_segments(current[merged_idx], current[merged_idx + 1])
             current = [*current[:merged_idx], combined, *current[merged_idx + 2 :]]
         total_merges += 1
+    return current, total_merges
+
+
+_HANGING_SOU_SUFFIXES = frozenset({"そう", "そうです", "そうだ", "そうね", "そうだよ", "そうな", "そうなの"})
+_HANGING_MODIFIER_HEADS = ("そういう", "こういう", "ああいう", "どういう", "その", "この", "あの")
+_BOUND_NOMINALIZER_HEADS = ("のを", "のが", "のは", "のに")
+_NON_HANGING_NO_ENDINGS = ("なの", "だの", "たの", "のの")
+_SOU_MISTRANS_ZH = frozenset({"对", "是的", "是", "对啊", "嗯", "对呀"})
+
+
+def _join_hanging_segments(left: Any, right: Any) -> Any:
+    joined = _join_same_speaker_segments(left, right)
+    l_norm = normalize_filler_text(str(getattr(left, "text", "") or ""))
+    r_norm = normalize_filler_text(str(getattr(right, "text", "") or ""))
+    l_zh = str(getattr(left, "translated_text", "") or "").strip()
+    r_zh = str(getattr(right, "translated_text", "") or "").strip(" 。！!?？")
+    if (
+        len(l_norm) >= 2
+        and l_norm.endswith(("て", "で", "って", "んで"))
+        and r_norm in _HANGING_SOU_SUFFIXES
+        and l_zh
+        and r_zh in _SOU_MISTRANS_ZH
+    ):
+        joined.translated_text = l_zh
+    return joined
+
+
+def _can_join_hanging_pair(
+    left: Any,
+    right: Any,
+    *,
+    min_margin: float,
+    max_gap_ms: int,
+    max_merged_chars: int,
+    max_merged_dur_ms: int,
+) -> bool:
+    l_txt = str(getattr(left, "text", "") or "").rstrip()
+    r_txt = str(getattr(right, "text", "") or "").rstrip()
+    if not l_txt or not r_txt or STRONG_SENTENCE_END.search(l_txt):
+        return False
+    gap = int(right.start_time) - int(left.end_time)
+    if gap < 0:
+        return False
+    l_norm = normalize_filler_text(l_txt)
+    r_norm = normalize_filler_text(r_txt)
+    if not l_norm or not r_norm:
+        return False
+    if l_norm in SPLIT_PROTECTED_SHORT_RESPONSE_NORMALIZED or r_norm in SPLIT_PROTECTED_SHORT_RESPONSE_NORMALIZED:
+        return False
+    if _norm_short_len(l_txt) + _norm_short_len(r_txt) > max_merged_chars:
+        return False
+    dur = int(right.end_time) - int(left.start_time)
+    if dur > max_merged_dur_ms:
+        return False
+
+    l_spk = _confident_speaker(left, min_margin)
+    r_spk = _confident_speaker(right, min_margin)
+    raw_l = str(getattr(left, "speaker", "") or "")
+    raw_r = str(getattr(right, "speaker", "") or "")
+    r_dur = int(right.end_time) - int(right.start_time)
+
+    # Rule 1: continuative verb/adj + `そう` conjecture suffix (`なって + そう`).
+    if (
+        gap <= 240
+        and len(l_norm) >= 2
+        and l_norm.endswith(("て", "で", "って", "んで"))
+        and r_norm in _HANGING_SOU_SUFFIXES
+    ):
+        confidently_different = bool(l_spk and r_spk and l_spk != r_spk)
+        if not confidently_different and r_dur <= 650 and (not raw_l or not raw_r or raw_l == raw_r):
+            return True
+        return False
+
+    if gap > max_gap_ms:
+        return False
+    if is_dialogue_standalone_response(r_norm):
+        return False
+    same_confident = bool(l_spk and l_spk == r_spk and l_spk != OTHERS_SPEAKER)
+    attached_tail = bool(
+        r_norm.startswith(_BOUND_NOMINALIZER_HEADS)
+        and l_spk
+        and l_spk != OTHERS_SPEAKER
+        and (same_confident or not r_spk or raw_r == l_spk)
+    )
+    weak_same_raw_short = bool(
+        (l_spk or r_spk)
+        and raw_l
+        and raw_l == raw_r
+        and raw_l != OTHERS_SPEAKER
+        and len(l_norm) <= 6
+        and l_norm.endswith("の")
+        and not l_norm.endswith(_NON_HANGING_NO_ENDINGS)
+        and r_dur <= 1100
+    )
+    if not (same_confident or attached_tail or weak_same_raw_short):
+        return False
+
+    # Rule 2a: short hanging modifier (`行きの`, `車の`, `そういう`, ...)
+    if (
+        (len(l_norm) <= 6 and l_norm.endswith("の") and not l_norm.endswith(_NON_HANGING_NO_ENDINGS))
+        or l_norm.endswith(_HANGING_MODIFIER_HEADS)
+    ):
+        return True
+    # Rule 2b: bound nominalizer continuation (`のを`, `のが`, `のは`, `のに`)
+    if r_norm.startswith(_BOUND_NOMINALIZER_HEADS):
+        return True
+    return False
+
+
+def consolidate_same_speaker_hanging_phrases(
+    segments: list[Any],
+    *,
+    min_margin: float = 0.08,
+    max_gap_ms: int = 1800,
+    max_merged_chars: int = 32,
+    max_merged_dur_ms: int = 7500,
+) -> tuple[list[Any], int]:
+    """Merge syntactically incomplete same-speaker hanging modifiers/suffixes across short pauses."""
+    if len(segments) < 2:
+        return list(segments), 0
+    current = list(segments)
+    total_merges = 0
+    while True:
+        merged = False
+        for idx in range(len(current) - 1):
+            if _can_join_hanging_pair(
+                current[idx],
+                current[idx + 1],
+                min_margin=min_margin,
+                max_gap_ms=max_gap_ms,
+                max_merged_chars=max_merged_chars,
+                max_merged_dur_ms=max_merged_dur_ms,
+            ):
+                combined = _join_hanging_segments(current[idx], current[idx + 1])
+                current = [*current[:idx], combined, *current[idx + 2 :]]
+                total_merges += 1
+                merged = True
+                break
+        if not merged:
+            break
     return current, total_merges

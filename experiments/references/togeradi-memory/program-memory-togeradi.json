@@ -72,13 +72,13 @@
     {
       "id": "email-garbage-tail-source",
       "field": "source",
-      "pattern": "(?<=togeradi@interfm\\.jp)\\s?(?i:[tpd]oge[a-z]*?(?:interfm\\.jp)?)(?=[^A-Za-z.]|$)",
+      "pattern": "(?<=togeradi@interfm\\.jp)\\s?(?i:[tpd]oge[a-z]*?(?:interfm\\.jp)?)(?=[^A-Za-z.@]|$)",
       "replace": ""
     },
     {
       "id": "email-garbage-tail-translation",
       "field": "translation",
-      "pattern": "(?<=togeradi@interfm\\.jp)\\s?(?i:[tpd]oge[a-z]*?(?:interfm\\.jp)?)(?=[^A-Za-z.]|$)",
+      "pattern": "(?<=togeradi@interfm\\.jp)\\s?(?i:[tpd]oge[a-z]*?(?:interfm\\.jp)?)(?=[^A-Za-z.@]|$)",
       "replace": ""
     },
     {
@@ -106,6 +106,90 @@
       "pattern": "(?i:kanariri)",
       "replace": "Canna Lily",
       "when_source": "Canna Lily"
+    },
+    {
+      "id": "member-shuri-source",
+      "field": "source",
+      "pattern": "朱里",
+      "replace": "朱李"
+    },
+    {
+      "id": "member-shuri-translation",
+      "field": "translation",
+      "pattern": "朱里",
+      "replace": "朱李",
+      "when_source": "朱李"
+    },
+    {
+      "id": "rinne-no-kagayaki-source",
+      "field": "source",
+      "pattern": "(?:輪廻|凛音)の輝き|りんねのかがやき",
+      "replace": "凛音の耀"
+    },
+    {
+      "id": "rinne-no-kagayaki-translation",
+      "field": "translation",
+      "pattern": "(?<!《)[“「]?(?:轮回之辉|轮回之光|轮回的光辉|凛音的光辉|凛音之光)[”」]?(?!》)",
+      "replace": "《凛音之耀》",
+      "when_source": "凛音の耀"
+    },
+    {
+      "id": "rinne-no-kagayaki-translation-inside-book",
+      "field": "translation",
+      "pattern": "(?:轮回之辉|轮回之光|轮回的光辉|凛音的光辉|凛音之光)(?=》)",
+      "replace": "凛音之耀",
+      "when_source": "凛音の耀"
+    },
+    {
+      "id": "hiroshima-fes-source",
+      "field": "source",
+      "pattern": "(?i:HIROSHIMA\\s*CONTI(?:-?NeW|NUE|NEW)\\s*Fe?S(?:T)?\\s*2026)",
+      "replace": "HIROSHIMA CONTI-NeW FeS 2026"
+    },
+    {
+      "id": "hiroshima-fes-translation",
+      "field": "translation",
+      "pattern": "(?i:HIROSHIMA\\s*CONTI(?:-?NeW|NUE|NEW)\\s*Fe?S(?:T)?\\s*2026)",
+      "replace": "HIROSHIMA CONTI-NeW FeS 2026",
+      "when_source": "HIROSHIMA CONTI-NeW FeS 2026"
+    },
+    {
+      "id": "millsage-source",
+      "field": "source",
+      "pattern": "(?i:mirsample|ミルサージ|ミルサージュ)",
+      "replace": "millsage"
+    },
+    {
+      "id": "millsage-translation",
+      "field": "translation",
+      "pattern": "(?i:mirsample)",
+      "replace": "millsage",
+      "when_source": "millsage"
+    },
+    {
+      "id": "odd-dice-source",
+      "field": "source",
+      "pattern": "(?i:ODDDICE|オットダイス)",
+      "replace": "Odd Dice"
+    },
+    {
+      "id": "odd-dice-translation",
+      "field": "translation",
+      "pattern": "(?i:ODDDICE)",
+      "replace": "Odd Dice",
+      "when_source": "Odd Dice"
+    },
+    {
+      "id": "member-yuri-context-source",
+      "field": "source",
+      "pattern": "((?:理名|朱李|美怜|凪都|私と|トゲ)[^\\n。！？]{0,4})由里",
+      "replace": "\\1夕莉"
+    },
+    {
+      "id": "member-yuri-suffix-source",
+      "field": "source",
+      "pattern": "(?<![一-龥ァ-ヴー])由里(?=さん|ちゃん|くん|の|と)",
+      "replace": "夕莉"
     }
   ],
   "flags": [

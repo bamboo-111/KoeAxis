@@ -17,6 +17,9 @@ from modules.official.common.asr_data import VALID_LANGUAGE_MODES, format_biling
 from modules.official.common.speaker_assign import (
     DEFAULT_OTHERS_THRESHOLD,
     OTHERS_SPEAKER,
+    _POLITE_REPEAT_KEY_RE,
+    _deterministic_handoff_cut_offsets,
+    _split_bilingual_pair_text,
     resolve_speaker_runtime_options,
 )
 from modules.official.common.text_utils import clean_subtitle_text
@@ -294,7 +297,8 @@ def repeat_cuts(
     out: list[int] = []
     for k, i, m in chosen:
         left, right = cue_speaker(scores[i:k], range(scores.shape[1])), cue_speaker(scores[k:m], range(scores.shape[1]))
-        if left.speaker != right.speaker and min(left.margin, right.margin) >= min_margin:
+        eff_margin = min(min_margin, 0.04) if _POLITE_REPEAT_KEY_RE.search(_key(token_texts[i:k])) else min_margin
+        if left.speaker != right.speaker and min(left.margin, right.margin) >= eff_margin:
             out.append(k)
     return sorted(out)
 
@@ -416,6 +420,7 @@ class SpeakerAssigner:
         new_cue: Callable[[str, int, int], Any],
         *,
         voice_runs: bool = True,
+        min_piece_ms: int = 0,
     ) -> tuple[list[Any], int]:
         if len(self.members) < 2:
             return list(cues), 0
@@ -445,16 +450,63 @@ class SpeakerAssigner:
                     continue
                 bounds.append((pos, self.token_times[idx[chosen_idx - 1]][1], self.token_times[idx[chosen_idx]][0]))
                 last = pos
+            for hand_pos in _deterministic_handoff_cut_offsets(text, self.members):
+                if any(abs(existing_pos - hand_pos) <= 2 for existing_pos, _, _ in bounds):
+                    continue
+                if not text[:hand_pos].strip() or not text[hand_pos:].strip():
+                    continue
+                tok_hit = next(
+                    (
+                        ti
+                        for ti in range(1, len(idx))
+                        if where[idx[ti]] is not None and abs(where[idx[ti]][1] - hand_pos) <= 1
+                    ),
+                    None,
+                )
+                if tok_hit is not None:
+                    prev_end_ms = self.token_times[idx[tok_hit - 1]][1]
+                    next_start_ms = self.token_times[idx[tok_hit]][0]
+                else:
+                    ratio = hand_pos / max(1, len(text))
+                    cut_ms = int(cue.start_time) + round((int(cue.end_time) - int(cue.start_time)) * ratio)
+                    prev_end_ms = cut_ms
+                    next_start_ms = cut_ms
+                bounds.append((hand_pos, prev_end_ms, next_start_ms))
+            bounds.sort(key=lambda item: item[0])
+            dedup_bounds: list[tuple[int, int, int]] = []
+            prev_p = 0
+            for pos, pe, ns in bounds:
+                if pos > prev_p and text[prev_p:pos].strip() and text[pos:].strip():
+                    dedup_bounds.append((pos, pe, ns))
+                    prev_p = pos
+            bounds = dedup_bounds
             if not bounds:
                 out.append(cue)
                 continue
+            orig_zh = str(getattr(cue, "translated_text", "") or "").strip()
             start_char, start_ms = 0, int(cue.start_time)
+            cue_end_ms = int(cue.end_time)
+            piece_items: list[tuple[str, int, int]] = []
             for pos, prev_end, next_start in bounds:
-                end_ms = max(min(prev_end, next_start), start_ms + 1)
-                out.append(new_cue(text[start_char:pos].strip(), start_ms, end_ms))
-                start_char, start_ms = pos, max(next_start, end_ms)
-                cuts += 1
-            out.append(new_cue(text[start_char:].strip(), start_ms, max(int(cue.end_time), start_ms + 1)))
+                clamped_next = min(max(next_start, start_ms + 1), max(start_ms + 1, cue_end_ms - 1))
+                end_ms = max(min(prev_end, clamped_next), start_ms + 1)
+                piece_items.append((text[start_char:pos].strip(), start_ms, end_ms))
+                start_char, start_ms = pos, min(max(clamped_next, end_ms), max(end_ms, cue_end_ms - 1))
+            piece_items.append((text[start_char:].strip(), start_ms, max(cue_end_ms, start_ms + 1)))
+            if min_piece_ms > 0 and any(pe - ps < min_piece_ms for _, ps, pe in piece_items):
+                out.append(cue)
+                continue
+            cuts += len(piece_items) - 1
+            if len(piece_items) == 2 and orig_zh:
+                zh_l, zh_r = _split_bilingual_pair_text(piece_items[0][0], piece_items[1][0], orig_zh, self.members)
+                piece_zhs = [zh_l, zh_r]
+            else:
+                piece_zhs = [orig_zh if i == 0 else "" for i in range(len(piece_items))] if orig_zh else [""] * len(piece_items)
+            for (ptxt, ps, pe), pzh in zip(piece_items, piece_zhs, strict=True):
+                created = new_cue(ptxt, ps, pe)
+                if pzh and hasattr(created, "translated_text") and not getattr(created, "translated_text", ""):
+                    created.translated_text = pzh
+                out.append(created)
         return out, cuts
 
 
@@ -578,6 +630,37 @@ _UNISON_STATION_JINGLES = frozenset(
         "川崎から世界へ",
     }
 )
+_UNISON_JINGLE_PARTS = (
+    "トゲナシトゲアリのトゲラジ",
+    "トゲナシトゲアリの",
+    "川崎から世界へ",
+    "トゲラジ",
+    "川崎から",
+    "世界へ",
+    "interfm",
+)
+
+
+def _station_jingle_component_count(folded: str) -> int:
+    """Return >0 component count if `folded` is completely formed by concatenating station jingle parts."""
+    if not folded or len(folded) > 32:
+        return 0
+    memo: dict[int, int] = {len(folded): 0}
+
+    def _solve(pos: int) -> int:
+        if pos in memo:
+            return memo[pos]
+        best = -1
+        for part in _UNISON_JINGLE_PARTS:
+            if folded.startswith(part, pos):
+                sub = _solve(pos + len(part))
+                if sub >= 0:
+                    best = max(best, 1 + sub)
+        memo[pos] = best
+        return best
+
+    res = _solve(0)
+    return res if res > 0 else 0
 
 
 def is_fixed_unison_cue(segments: Sequence[Any], index: int) -> bool:
@@ -597,27 +680,31 @@ def is_fixed_unison_cue(segments: Sequence[Any], index: int) -> bool:
         if index > 0:
             prev = segments[index - 1]
             prev_folded = _normalize_unison_text(getattr(prev, "text", "")).casefold()
-            if prev_folded in _UNISON_STATION_JINGLES and (start_ms - int(getattr(prev, "end_time", 0) or 0)) <= 3500:
+            if _station_jingle_component_count(prev_folded) and (start_ms - int(getattr(prev, "end_time", 0) or 0)) <= 3500:
                 return True
         if index + 1 < len(segments):
             nxt = segments[index + 1]
             nxt_folded = _normalize_unison_text(getattr(nxt, "text", "")).casefold()
-            if nxt_folded in _UNISON_STATION_JINGLES and (int(getattr(nxt, "start_time", 0) or 0) - end_ms) <= 3500:
+            if _station_jingle_component_count(nxt_folded) and (int(getattr(nxt, "start_time", 0) or 0) - end_ms) <= 3500:
                 return True
         left_isolated = index == 0 or (start_ms - int(getattr(segments[index - 1], "end_time", 0) or 0)) >= 1500
         right_isolated = (
             index + 1 == len(segments) or (int(getattr(segments[index + 1], "start_time", 0) or 0) - end_ms) >= 1500
         )
         return left_isolated and right_isolated
-    if len(norm) <= 18 and folded in _UNISON_STATION_JINGLES:
+    jingle_parts = _station_jingle_component_count(folded)
+    if jingle_parts > 0:
         if start_ms <= 45000:
+            return True
+        # Full multi-part jingle bumper (`InterFM` + `トゲナシトゲアリのトゲラジ` + ...) is unambiguously unison.
+        if jingle_parts >= 2 and len(norm) >= 15 and ("interfm" in folded or "トゲナシトゲアリ" in folded):
             return True
         head = index
         while head > 0:
             prev = segments[head - 1]
             prev_folded = _normalize_unison_text(getattr(prev, "text", "")).casefold()
             gap = int(getattr(segments[head], "start_time", 0) or 0) - int(getattr(prev, "end_time", 0) or 0)
-            if prev_folded in _UNISON_STATION_JINGLES and gap <= 3000:
+            if _station_jingle_component_count(prev_folded) and gap <= 3000:
                 head -= 1
             else:
                 break
@@ -633,7 +720,7 @@ def is_fixed_unison_cue(segments: Sequence[Any], index: int) -> bool:
             gap = int(getattr(nxt, "start_time", 0) or 0) - int(getattr(segments[tail], "end_time", 0) or 0)
             if nxt_folded == "声ログ" and gap <= 3500:
                 return True
-            if nxt_folded in _UNISON_STATION_JINGLES and gap <= 3000:
+            if _station_jingle_component_count(nxt_folded) and gap <= 3000:
                 tail += 1
             else:
                 break
@@ -674,6 +761,73 @@ def _is_solo_high_margin_otsutoge(segments: Sequence[Any], index: int, label: An
     return True
 
 
+def _is_solo_high_margin_opening(segments: Sequence[Any], index: int, label: Any) -> bool:
+    if len(segments) <= 1 or float(getattr(label, "margin", 0.0) or 0.0) < 0.14:
+        return False
+    norm = _normalize_unison_text(getattr(segments[index], "text", ""))
+    return norm in _UNISON_OPENING_EXACT
+
+
+_SOLO_JINGLE_CONTINUATIONS = (
+    "トゲラジ川崎から世界へは",
+    "川崎から世界へは",
+    "ここからは",
+    "は毎週",
+    "毎週火曜日",
+    "毎週",
+)
+
+
+def _is_solo_high_margin_jingle(segments: Sequence[Any], index: int, label: Any) -> bool:
+    if len(segments) <= 1 or not (0 <= index < len(segments)):
+        return False
+    seg = segments[index]
+    start_ms = int(getattr(seg, "start_time", 0) or 0)
+    if start_ms <= 45000:
+        return False
+    folded = _normalize_unison_text(getattr(seg, "text", "")).casefold()
+    if not _station_jingle_component_count(folded):
+        return False
+    margin = float(getattr(label, "margin", 0.0) or 0.0)
+    if margin >= 0.18:
+        return True
+    if margin >= 0.08:
+        for step in (1, 2):
+            nxt_idx = index + step
+            if nxt_idx >= len(segments):
+                break
+            nxt = segments[nxt_idx]
+            prev = segments[nxt_idx - 1]
+            if int(getattr(nxt, "start_time", 0) or 0) - int(getattr(prev, "end_time", 0) or 0) > 600:
+                break
+            nxt_norm = _normalize_unison_text(getattr(nxt, "text", ""))
+            if any(nxt_norm.startswith(prefix) for prefix in _SOLO_JINGLE_CONTINUATIONS):
+                return True
+            if not _station_jingle_component_count(nxt_norm.casefold()):
+                break
+    return False
+
+
+def _is_detached_cheer_unison(segments: Sequence[Any], index: int, label: Any) -> bool:
+    if not (0 <= index < len(segments)) or float(getattr(label, "margin", 0.0) or 0.0) >= 0.08:
+        return False
+    seg = segments[index]
+    norm = _normalize_unison_text(getattr(seg, "text", ""))
+    if not norm or len(norm) > 20:
+        return False
+    if "頑張る" not in norm and not (norm.endswith("大好きだ") or norm.endswith("大好きだー")):
+        return False
+    cur_start = int(getattr(seg, "start_time", 0) or 0)
+    for prev_idx in range(index - 1, -1, -1):
+        prev_seg = segments[prev_idx]
+        if cur_start - int(getattr(prev_seg, "end_time", 0) or 0) > 8000:
+            break
+        prev_norm = _normalize_unison_text(getattr(prev_seg, "text", ""))
+        if _UNISON_CHEER_RE.match(prev_norm):
+            return True
+    return False
+
+
 def build_speaker_ass(
     segments: Sequence[Any],
     labels: Sequence[Any],
@@ -698,11 +852,16 @@ def build_speaker_ass(
     sortable: list[tuple[int, int, int, str]] = []
     for index, (segment, label) in enumerate(zip(segments, labels, strict=True)):
         speaker = getattr(label, "speaker", "") or ""
-        if (
-            len(members) >= 2
-            and is_fixed_unison_cue(segments, index)
-            and not _is_solo_high_margin_otsutoge(segments, index, label)
-        ):
+        is_unison = len(members) >= 2 and (
+            (
+                is_fixed_unison_cue(segments, index)
+                and not _is_solo_high_margin_otsutoge(segments, index, label)
+                and not _is_solo_high_margin_opening(segments, index, label)
+                and not _is_solo_high_margin_jingle(segments, index, label)
+            )
+            or _is_detached_cheer_unison(segments, index, label)
+        )
+        if is_unison:
             if unison_style_line:
                 style = _style_name(unison_style_line)
                 used_unison = True

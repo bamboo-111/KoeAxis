@@ -464,6 +464,8 @@ def original_numeric_rewrite_guard(
     current_original: str,
     suggested_original: str,
     ass_guard: dict[str, Any],
+    secondary_asr_alt: str = "",
+    confidence: float | None = None,
 ) -> dict[str, Any]:
     """Block ungrounded numeric/date rewrites when no human ASS reference supports them."""
     if not suggested_original or suggested_original == current_original:
@@ -473,10 +475,22 @@ def original_numeric_rewrite_guard(
     current_nums = _extract_comparable_numbers(current_original)
     suggested_nums = _extract_comparable_numbers(suggested_original)
     if (current_nums or suggested_nums) and current_nums != suggested_nums:
+        corroborated, _ = is_dual_asr_corroborated_fix(
+            current_original,
+            suggested_original,
+            secondary_asr_alt,
+            confidence=confidence,
+        )
+        if corroborated:
+            return {"accepted": True, "reason": "dual-asr-corroborated-numeric-fix"}
         cur_counter = Counter(current_nums)
         sug_counter = Counter(suggested_nums)
         extra_suggested = sug_counter - cur_counter
         dropped = cur_counter - sug_counter
+        if confidence is not None and float(confidence) >= 0.90 and secondary_asr_alt:
+            alt_counter = Counter(_extract_comparable_numbers(secondary_asr_alt))
+            if extra_suggested and all(alt_counter.get(num, 0) >= cnt for num, cnt in extra_suggested.items()):
+                return {"accepted": True, "reason": "dual-asr-corroborated-numeric-fix"}
         if (
             not extra_suggested
             and dropped

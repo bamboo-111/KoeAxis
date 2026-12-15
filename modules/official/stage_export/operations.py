@@ -10,12 +10,20 @@ import re
 import shutil
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any, Sequence
 
 from host.contracts import ModuleError
 from modules.official.common.align_validation import aligned_manifest_to_asr_data
-from modules.official.common.asr_data import ASRData, ASRDataSeg, load_optimizer_export_source
+from modules.official.common.asr_data import (
+    ASRData,
+    ASRDataSeg,
+    DisplayDurationConfig,
+    load_optimizer_export_source,
+    redistribute_zero_gap_short_display_durations,
+)
 from modules.official.common.config_helpers import PROJECT_ROOT, ensure_work_inside_project
 from modules.official.common.models import WorkPaths
+from modules.official.common.speaker_assign import OTHERS_SPEAKER
 from modules.official.common.text_utils import strip_display_punctuation, to_kana_reading
 from modules.official.common.storage import (
     ensure_directory,
@@ -31,6 +39,7 @@ from modules.official.quality.final_quality import (
     run_quality_gate,
 )
 from modules.official.stage_export.ass_quality import run_ass_quality
+from modules.official.stage_export.review_bundle import build_review_bundle_zip
 from modules.official.stage_export.speaker_export import (
     CueSpeaker,
     SpeakerAssigner,
@@ -242,7 +251,7 @@ def _load_overlay_cues(work_paths: WorkPaths, segments: list[ASRDataSeg]) -> lis
     if not isinstance(raw_items, list) or not raw_items:
         return []
     seg_kana = [(int(s.start_time), int(s.end_time), to_kana_reading(str(s.text or ""))) for s in segments]
-    out: list[tuple[ASRDataSeg, CueSpeaker]] = []
+    raw_cues: list[tuple[int, int, str, str, str]] = []
     for item in raw_items:
         if not isinstance(item, dict):
             continue
@@ -270,8 +279,71 @@ def _load_overlay_cues(work_paths: WorkPaths, segments: list[ASRDataSeg]) -> lis
             )
             if (matched / len(orig_kana)) >= 0.72:
                 continue
-        out.append((ASRDataSeg(orig_disp, s_ms, e_ms, trans_disp), CueSpeaker(speaker, 0.8)))
-    return out
+        raw_cues.append((s_ms, e_ms, orig_disp, trans_disp, speaker))
+    if not raw_cues:
+        return []
+    raw_cues.sort(key=lambda row: (row[0], row[1]))
+    padded: list[list[Any]] = [[s, e, orig, trans, spk] for s, e, orig, trans, spk in raw_cues]
+    min_dur_ms = 500
+    for idx, row in enumerate(padded):
+        if row[1] - row[0] >= min_dur_ms:
+            continue
+        next_start = padded[idx + 1][0] if idx + 1 < len(padded) else row[0] + min_dur_ms
+        row[1] = max(row[1], min(row[0] + min_dur_ms, next_start))
+    for idx, row in enumerate(padded):
+        missing = min_dur_ms - (row[1] - row[0])
+        if missing > 0:
+            prev_end = padded[idx - 1][1] if idx > 0 else 0
+            row[0] = min(row[0], max(prev_end, row[0] - missing))
+    return [
+        (ASRDataSeg(orig, int(s_ms), int(e_ms), trans), CueSpeaker(spk, 0.8))
+        for s_ms, e_ms, orig, trans, spk in padded
+    ]
+
+
+def resolve_same_speaker_overlay_conflicts(
+    segments: Sequence[Any],
+    labels: list[CueSpeaker],
+    overlay_cues: list[tuple[ASRDataSeg, CueSpeaker]],
+    members: Sequence[str],
+    *,
+    min_margin: float = 0.1,
+) -> list[tuple[ASRDataSeg, CueSpeaker]]:
+    """Resolve simultaneous L0/L1 cues with different text attributed to the same speaker."""
+    active = [m for m in members if m != OTHERS_SPEAKER]
+    if len(active) != 2 or not overlay_cues or not segments:
+        return list(overlay_cues)
+    m_a, m_b = active
+    resolved: list[tuple[ASRDataSeg, CueSpeaker]] = []
+    for ov_seg, ov_label in overlay_cues:
+        ov_spk = getattr(ov_label, "speaker", "") or ""
+        if ov_spk not in (m_a, m_b):
+            resolved.append((ov_seg, ov_label))
+            continue
+        other = m_b if ov_spk == m_a else m_a
+        ov_s = int(ov_seg.start_time)
+        ov_e = int(ov_seg.end_time)
+        ov_kana = to_kana_reading(str(ov_seg.text or ""))
+        new_ov_label = ov_label
+        for idx, seg in enumerate(segments):
+            if idx >= len(labels):
+                break
+            if min(ov_e, int(seg.end_time)) - max(ov_s, int(seg.start_time)) < 250:
+                continue
+            if getattr(labels[idx], "speaker", "") != ov_spk:
+                continue
+            if to_kana_reading(str(seg.text or "")) == ov_kana:
+                continue
+            l0_margin = float(getattr(labels[idx], "margin", 0.0) or 0.0)
+            if l0_margin < min_margin:
+                labels[idx] = CueSpeaker(speaker=other, margin=l0_margin)
+            elif new_ov_label.speaker == ov_spk:
+                new_ov_label = CueSpeaker(
+                    speaker=other,
+                    margin=float(getattr(ov_label, "margin", 0.5) or 0.5),
+                )
+        resolved.append((ov_seg, new_ov_label))
+    return resolved
 
 
 def _write_speaker_ass(
@@ -291,16 +363,65 @@ def _write_speaker_ass(
         )
         assigner = SpeakerAssigner.from_track(track, tokens, min_margin=min_margin)
         segments = list(asr_data.segments)
-        labels = list(assigner.label_cues(segments))
         norm_manifest = read_json(work_paths.normalized_manifest, default={})
-        explicit_indices: set[int] = set()
+        explicit_by_span: dict[tuple[int, int, str], str] = {}
+        explicit_by_idx: dict[int, str] = {}
         if isinstance(norm_manifest, dict):
             norm_keys = sorted(
                 (str(k) for k in norm_manifest if isinstance(norm_manifest.get(k), dict)),
                 key=lambda k: (0, int(k)) if k.isdigit() else (1, k),
             )
-            for idx, key in enumerate(norm_keys[: len(labels)]):
-                explicit = str((norm_manifest.get(key) or {}).get("speaker") or "").strip()
+            for idx, key in enumerate(norm_keys[: len(segments)]):
+                row = norm_manifest.get(key) or {}
+                explicit = str(row.get("speaker") or "").strip()
+                if explicit:
+                    explicit_by_idx[idx] = explicit
+                    explicit_by_span[
+                        (int(segments[idx].start_time), int(segments[idx].end_time), str(segments[idx].text or ""))
+                    ] = explicit
+        split_fn = getattr(assigner, "split_cues", None)
+        handoff_cuts = 0
+        if callable(split_fn) and segments:
+            segments, handoff_cuts = split_fn(
+                segments,
+                lambda text, s_ms, e_ms: ASRDataSeg(text, s_ms, e_ms, ""),
+                voice_runs=False,
+                min_piece_ms=350,
+            )
+            if handoff_cuts > 0:
+                min_dur_ms = 500
+                for idx_d, seg_d in enumerate(segments):
+                    if seg_d.end_time - seg_d.start_time >= min_dur_ms:
+                        continue
+                    nxt_s = segments[idx_d + 1].start_time if idx_d + 1 < len(segments) else seg_d.start_time + min_dur_ms
+                    seg_d.end_time = max(seg_d.end_time, min(seg_d.start_time + min_dur_ms, nxt_s))
+                    missing_d = min_dur_ms - (seg_d.end_time - seg_d.start_time)
+                    if missing_d > 0:
+                        prev_e = segments[idx_d - 1].end_time if idx_d > 0 else 0
+                        seg_d.start_time = min(seg_d.start_time, max(prev_e, seg_d.start_time - missing_d))
+                redistribute_zero_gap_short_display_durations(
+                    segments,
+                    DisplayDurationConfig(protected_short_min_duration=min_dur_ms, ordinary_subtitle_min_duration=min_dur_ms),
+                )
+                for idx_d in range(1, len(segments)):
+                    cur_d = segments[idx_d]
+                    prev_d = segments[idx_d - 1]
+                    needed_d = min_dur_ms - (cur_d.end_time - cur_d.start_time)
+                    if needed_d > 0 and prev_d.end_time == cur_d.start_time:
+                        shift_d = min(needed_d, max(0, (prev_d.end_time - prev_d.start_time) - min_dur_ms))
+                        if shift_d > 0:
+                            prev_d.end_time -= shift_d
+                            cur_d.start_time -= shift_d
+        labels = list(assigner.label_cues(segments))
+        explicit_indices: set[int] = set()
+        if handoff_cuts == 0:
+            for idx, explicit in explicit_by_idx.items():
+                if idx < len(labels):
+                    labels[idx] = CueSpeaker(speaker=explicit, margin=max(labels[idx].margin, 1.0))
+                    explicit_indices.add(idx)
+        else:
+            for idx, seg in enumerate(segments):
+                explicit = explicit_by_span.get((int(seg.start_time), int(seg.end_time), str(seg.text or "")))
                 if explicit:
                     labels[idx] = CueSpeaker(speaker=explicit, margin=max(labels[idx].margin, 1.0))
                     explicit_indices.add(idx)
@@ -338,6 +459,9 @@ def _write_speaker_ass(
                     if chosen_llm:
                         labels[idx] = CueSpeaker(speaker=chosen_llm, margin=max(labels[idx].margin, 0.5))
         overlay_cues = _load_overlay_cues(work_paths, segments)
+        overlay_cues = resolve_same_speaker_overlay_conflicts(
+            segments, labels, overlay_cues, assigner.members, min_margin=min_margin
+        )
         ass_config = load_enrollment(speaker_enroll).ass
         title = _load_project_metadata(work_paths).get("source_name", "") or work_paths.workdir.name
         text = build_speaker_ass(
@@ -435,6 +559,20 @@ def _run_cmd_export(
             export_path_str=export_path_str,
             media_path=media_path,
         )
+        try:
+            ass_src = work_paths.workdir / "export/subtitles.ass"
+            if not ass_src.is_file():
+                ass_src = _speaker_ass_path(work_paths)
+            if ass_src.is_file():
+                bundle_mode = "clips" if work_paths.audio_path.is_file() else "none"
+                build_review_bundle_zip(
+                    work_paths.workdir.parent,
+                    output_zip=work_paths.workdir / "export/review_bundle.zip",
+                    ass_path=ass_src,
+                    audio_mode=bundle_mode,
+                )
+        except Exception as exc:  # noqa: BLE001 - optional handoff zip must never block core exports
+            LOGGER.warning("Review bundle export skipped: %s", exc)
         write_progress(
             work_paths,
             stage="export",

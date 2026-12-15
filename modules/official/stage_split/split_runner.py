@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from pathlib import Path
 from typing import Any
 
@@ -12,7 +13,8 @@ from modules.official.common.align_validation import (
 )
 from modules.official.common.asr_data import ASRData, ASRDataSeg
 from modules.official.common.models import WorkPaths
-from modules.official.common.speaker_assign import OTHERS_SPEAKER, SpeakerAssigner, load_cached_speaker_track
+from modules.official.common.speaker_assign import OTHERS_SPEAKER, SpeakerAssigner, load_cached_speaker_track, map_tokens_to_cues
+from modules.official.stage_normalize.subtitle_layout import content_key
 from modules.official.common.storage import write_json_atomic
 from modules.official.stage_split import bridge_guards
 from modules.official.stage_split.repeat_chains import (
@@ -22,6 +24,7 @@ from modules.official.stage_split.repeat_chains import (
     rejoin_split_copies,
 )
 from modules.official.stage_split.semantic_boundary_merge import (
+    consolidate_same_speaker_hanging_phrases,
     consolidate_same_speaker_short_cues,
     merge_adjacent_boundaries,
     refine_low_margin_speakers,
@@ -110,6 +113,13 @@ def run_split_stage(
                 max_gap_ms=max_merge_gap_ms,
                 slot_pool=slot_pool,
             )
+        processed = split_cross_topic_long_pauses(
+            processed,
+            source.segments,
+            lambda text, start, end: _new_asr_data_seg(
+                ASRDataSeg, text=text, translated_text="", start_time=start, end_time=end
+            ),
+        )
         processed = tidy_repeat_chains(
             processed,
             source.segments,
@@ -122,14 +132,14 @@ def run_split_stage(
         if assigner is not None:
             attach_speakers(assigner, processed)
             before_short = len(processed)
-            processed, short_merges = consolidate_same_speaker_short_cues(
-                processed,
-                min_margin=max(0.08, float(speaker_min_margin) * 0.8),
-            )
-            if short_merges:
+            min_m = max(0.08, float(speaker_min_margin) * 0.8)
+            processed, short_merges = consolidate_same_speaker_short_cues(processed, min_margin=min_m)
+            processed, hang_merges = consolidate_same_speaker_hanging_phrases(processed, min_margin=min_m)
+            total_cons = short_merges + hang_merges
+            if total_cons:
                 LOGGER.info(
-                    "Same-speaker short cue consolidation: merged %d flash cues (%d -> %d)",
-                    short_merges,
+                    "Same-speaker cue consolidation: merged %d flash/hanging cues (%d -> %d)",
+                    total_cons,
                     before_short,
                     len(processed),
                 )
@@ -295,3 +305,69 @@ def postprocess_split_segments(splitter: Any, segments: list[Any]) -> list[Any]:
         processed = merge_jingles(processed)
     processed = splitter._smooth_readability_segments(processed)
     return extend_protected_short_display_durations(processed)
+
+
+_CROSS_TOPIC_CLAUSE_END_RE = re.compile(
+    r"(?:ですけど|んですけど|ますけど|ましたけど|でしたけど|からね|ですよ|ますよ|ですか|ますか)[。！？!?、，,\s]*$"
+)
+
+
+def split_cross_topic_long_pauses(
+    segments: list[Any],
+    tokens: list[Any],
+    new_cue: Any,
+    *,
+    min_cue_ms: int = 5000,
+    min_chars: int = 20,
+    min_pause_ms: int = 700,
+) -> list[Any]:
+    """Split long cues at >=700ms internal pauses that follow a clear clause-closing phrase."""
+    if not segments or not tokens:
+        return list(segments)
+    where = map_tokens_to_cues([str(t.text) for t in tokens], [str(c.text) for c in segments])
+    by_cue: dict[int, list[tuple[int, int]]] = {}
+    for tok_idx, hit in enumerate(where):
+        if hit is not None:
+            by_cue.setdefault(hit[0], []).append((tok_idx, hit[1]))
+
+    out: list[Any] = []
+    for idx, seg in enumerate(segments):
+        text = str(seg.text)
+        dur = int(seg.end_time) - int(seg.start_time)
+        mapped = by_cue.get(idx, [])
+        if dur <= min_cue_ms or len(content_key(text)) <= min_chars or len(mapped) < 2:
+            out.append(seg)
+            continue
+        cursor_pos = 0
+        cursor_start = int(seg.start_time)
+        cuts: list[tuple[int, int, int]] = []
+        for (ti_a, _pos_a), (ti_b, pos_b) in zip(mapped, mapped[1:], strict=False):
+            if pos_b <= cursor_pos or pos_b >= len(text):
+                continue
+            gap_ms = int(tokens[ti_b].start_time) - int(tokens[ti_a].end_time)
+            if gap_ms < min_pause_ms:
+                continue
+            left_slice = text[cursor_pos:pos_b].strip()
+            right_slice = text[pos_b:].strip()
+            if (
+                len(content_key(left_slice)) >= 4
+                and len(content_key(right_slice)) >= 4
+                and _CROSS_TOPIC_CLAUSE_END_RE.search(left_slice)
+            ):
+                cuts.append((pos_b, int(tokens[ti_a].end_time), int(tokens[ti_b].start_time)))
+                cursor_pos = pos_b
+        if not cuts:
+            out.append(seg)
+            continue
+        last_pos = 0
+        cur_start = cursor_start
+        for pos, prev_end_ms, next_start_ms in cuts:
+            left_txt = text[last_pos:pos].strip()
+            end_ms = max(cur_start + 1, min(prev_end_ms, next_start_ms))
+            out.append(new_cue(left_txt, cur_start, end_ms))
+            last_pos = pos
+            cur_start = max(end_ms, next_start_ms)
+        tail_txt = text[last_pos:].strip()
+        if tail_txt:
+            out.append(new_cue(tail_txt, cur_start, max(cur_start + 1, int(seg.end_time))))
+    return out

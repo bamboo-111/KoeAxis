@@ -26,6 +26,7 @@ RESULT_FILES = {
     "srt": "work/export/subtitles.srt",
     "ass": "work/export/subtitles.ass",
     "normalized_srt": "work/subtitles.normalized.srt",
+    "review_bundle": "work/export/review_bundle.zip",
 }
 AUDIO_EXT = MEDIA_EXT
 FINISHED = ("completed", "failed", "cancelled")
@@ -646,9 +647,19 @@ class App:
                 self.save(job)
             return res
 
-    def export_result(self, job, file_key, *, lang="bilingual"):
+    def export_result(self, job, file_key, *, lang="bilingual", audio_mode="clips"):
         if file_key not in RESULT_FILES:
             raise FileNotFoundError("result_not_found")
+        if file_key == "review_bundle":
+            norm_audio = str(audio_mode or "clips").strip().lower()
+            try:
+                data, suffix = re_mod.render_export_bytes(
+                    self.root / job["run_dir"], file_key, audio_mode=norm_audio
+                )
+            except ValueError as exc:
+                raise jc.OptionError(str(exc)) from None
+            tag = "-lite" if norm_audio == "none" else ""
+            return data, f"review-bundle-{job['id']}{tag}{suffix}"
         norm_lang = str(lang or "bilingual").strip().lower()
         try:
             data, suffix = re_mod.render_export_bytes(self.root / job["run_dir"], file_key, lang=norm_lang)

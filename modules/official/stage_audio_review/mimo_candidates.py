@@ -100,9 +100,11 @@ def _should_drop_low_yield(
 ) -> bool:
     if not only_low_yield_types(suspect_types):
         return False
+    clean_types = {str(value).strip() for value in (suspect_types or []) if str(value).strip()}
+    if "semantic" in clean_types and _has_non_rule_reason(suspect_reason):
+        return False
     if not asr_suspect or not _has_non_rule_reason(suspect_reason):
         return True
-    clean_types = {str(value).strip() for value in (suspect_types or []) if str(value).strip()}
     if "semantic" in clean_types:
         return False
     return len(_JA_SIGNAL_CHAR_RE.findall(str(original_text or ""))) < 3
@@ -119,6 +121,8 @@ def _is_rule_only_low_signal(
         return False
     clean_types = {str(value).strip() for value in (suspect_types or []) if str(value).strip()}
     if clean_types & HIGH_RISK_RULE_TYPES:
+        return False
+    if "semantic" in clean_types and _has_non_rule_reason(suspect_reason):
         return False
     if not asr_suspect and clean_types and clean_types <= EXTENDED_LOW_YIELD_TYPES:
         return True

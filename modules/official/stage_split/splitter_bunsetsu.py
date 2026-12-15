@@ -62,6 +62,8 @@ def _starts_bunsetsu(pos1: str, pos2: str, surface: str, previous: tuple[str, st
             return False
         if prev_pos1 == "助詞" and prev_surface in {"て", "で"}:
             return False
+    if pos2 == "助動詞語幹" and surface.startswith("そう") and prev_pos1 in {"動詞", "形容詞", "助動詞"}:
+        return False
     return True
 
 

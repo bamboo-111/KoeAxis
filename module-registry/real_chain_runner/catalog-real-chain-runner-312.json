@@ -147,7 +147,7 @@
         },
         {
           "path": "modules/official/common/asr_data.py",
-          "sha256": "c496fd0fc6e1d442233114f5b1cecad1ec8d21d19eb19b7cd8bbcc8f4740a831"
+          "sha256": "5101242b9e950b0a3e800b51755e9ac3969d54e629cbe10990b171f7fa44582f"
         },
         {
           "path": "modules/official/common/config_helpers.py",
@@ -171,7 +171,7 @@
         },
         {
           "path": "modules/official/common/speaker_assign.py",
-          "sha256": "765cd755a148e5b71bf40182e16be78db8395ebcde8c1e6d041b3b5866b1e9d6"
+          "sha256": "d47b0941913627dff12eb80a33b6956f7ecf1bba0493528cdac5bdf235dba3d4"
         },
         {
           "path": "modules/official/common/stage_runtime.py",
@@ -183,7 +183,7 @@
         },
         {
           "path": "modules/official/common/text_utils.py",
-          "sha256": "88f9f37596a47ee77fd99cee983f79081a4177ed5ad342676e3c79de14f3ede5"
+          "sha256": "acf780e3889a9b7db01ce696819d2d0051b4890f8d82d34e21db598156a2a51f"
         },
         {
           "path": "modules/official/common/vendor_qwen.py",
@@ -206,7 +206,7 @@
         "role": "correct",
         "interface_version": "0.1.0-real-chain-runner"
       },
-      "content_digest": "fb94dd113850f6c25b037afd6353ad98a2271cc92336f985665fb7a2f5396979"
+      "content_digest": "8abbda419ba0940647624f0b6c2370b0a27f07e0b2bd90be7ddd51aba3a26078"
     },
     {
       "module_id": "quality",
@@ -249,7 +249,7 @@
         },
         {
           "path": "modules/official/common/asr_data.py",
-          "sha256": "c496fd0fc6e1d442233114f5b1cecad1ec8d21d19eb19b7cd8bbcc8f4740a831"
+          "sha256": "5101242b9e950b0a3e800b51755e9ac3969d54e629cbe10990b171f7fa44582f"
         },
         {
           "path": "modules/official/common/config_helpers.py",
@@ -273,7 +273,7 @@
         },
         {
           "path": "modules/official/common/speaker_assign.py",
-          "sha256": "765cd755a148e5b71bf40182e16be78db8395ebcde8c1e6d041b3b5866b1e9d6"
+          "sha256": "d47b0941913627dff12eb80a33b6956f7ecf1bba0493528cdac5bdf235dba3d4"
         },
         {
           "path": "modules/official/common/stage_runtime.py",
@@ -285,7 +285,7 @@
         },
         {
           "path": "modules/official/common/text_utils.py",
-          "sha256": "88f9f37596a47ee77fd99cee983f79081a4177ed5ad342676e3c79de14f3ede5"
+          "sha256": "acf780e3889a9b7db01ce696819d2d0051b4890f8d82d34e21db598156a2a51f"
         },
         {
           "path": "modules/official/common/vendor_qwen.py",
@@ -356,7 +356,7 @@
         "role": "quality",
         "interface_version": "0.1.0-real-chain-runner"
       },
-      "content_digest": "895066326b7bf6b7b314eb5b2c1dadaa07cf2faf23155fafd74d2ea7d9cfe435"
+      "content_digest": "5e6e1619de891fa58fc6c4327f06debc1978abec03c942ad9a58932468f04e46"
     },
     {
       "module_id": "stage.normalize",
@@ -399,7 +399,7 @@
         },
         {
           "path": "modules/official/common/asr_data.py",
-          "sha256": "c496fd0fc6e1d442233114f5b1cecad1ec8d21d19eb19b7cd8bbcc8f4740a831"
+          "sha256": "5101242b9e950b0a3e800b51755e9ac3969d54e629cbe10990b171f7fa44582f"
         },
         {
           "path": "modules/official/common/config_helpers.py",
@@ -423,7 +423,7 @@
         },
         {
           "path": "modules/official/common/speaker_assign.py",
-          "sha256": "765cd755a148e5b71bf40182e16be78db8395ebcde8c1e6d041b3b5866b1e9d6"
+          "sha256": "d47b0941913627dff12eb80a33b6956f7ecf1bba0493528cdac5bdf235dba3d4"
         },
         {
           "path": "modules/official/common/stage_runtime.py",
@@ -435,7 +435,7 @@
         },
         {
           "path": "modules/official/common/text_utils.py",
-          "sha256": "88f9f37596a47ee77fd99cee983f79081a4177ed5ad342676e3c79de14f3ede5"
+          "sha256": "acf780e3889a9b7db01ce696819d2d0051b4890f8d82d34e21db598156a2a51f"
         },
         {
           "path": "modules/official/common/vendor_qwen.py",
@@ -507,7 +507,7 @@
         },
         {
           "path": "modules/official/stage_normalize/normalize.py",
-          "sha256": "4b6fdb87f0cdc5da8d0fe9d7eeef3c70b07e0e688fd3dcf251b84c728deefd22"
+          "sha256": "75728f247abac4ef8aa7a8823421485c132a3734b976cb21b13163949b105228"
         },
         {
           "path": "modules/official/stage_normalize/operations.py",
@@ -515,7 +515,7 @@
         },
         {
           "path": "modules/official/stage_normalize/program_memory.py",
-          "sha256": "b8c11317b3a03f7768673c7ee638e4b9711ea05ec11373219a591de96ec2da4e"
+          "sha256": "7cf458d8c5af1a3a76dfc2d01ad62a0f5a9d182b319d65fde440c77f37f943a4"
         },
         {
           "path": "modules/official/stage_normalize/subtitle_layout.py",
@@ -526,7 +526,7 @@
         "role": "normalize",
         "interface_version": "0.1.0-real-chain-runner"
       },
-      "content_digest": "a093516b3b7c96d3168ccc9a0f0cffc57f638cfcb3ebb2de6099957da511d031"
+      "content_digest": "bc8266eebbdf3cf98515f061d2f92551ad6c86e1d38edc432c3cff30cb60121c"
     },
     {
       "module_id": "stage.export",
@@ -569,7 +569,7 @@
         },
         {
           "path": "modules/official/common/asr_data.py",
-          "sha256": "c496fd0fc6e1d442233114f5b1cecad1ec8d21d19eb19b7cd8bbcc8f4740a831"
+          "sha256": "5101242b9e950b0a3e800b51755e9ac3969d54e629cbe10990b171f7fa44582f"
         },
         {
           "path": "modules/official/common/config_helpers.py",
@@ -593,7 +593,7 @@
         },
         {
           "path": "modules/official/common/speaker_assign.py",
-          "sha256": "765cd755a148e5b71bf40182e16be78db8395ebcde8c1e6d041b3b5866b1e9d6"
+          "sha256": "d47b0941913627dff12eb80a33b6956f7ecf1bba0493528cdac5bdf235dba3d4"
         },
         {
           "path": "modules/official/common/stage_runtime.py",
@@ -605,7 +605,7 @@
         },
         {
           "path": "modules/official/common/text_utils.py",
-          "sha256": "88f9f37596a47ee77fd99cee983f79081a4177ed5ad342676e3c79de14f3ede5"
+          "sha256": "acf780e3889a9b7db01ce696819d2d0051b4890f8d82d34e21db598156a2a51f"
         },
         {
           "path": "modules/official/common/vendor_qwen.py",
@@ -685,15 +685,19 @@
         },
         {
           "path": "modules/official/stage_export/operations.py",
-          "sha256": "f84299ca49ad2fb10313455d4f9bcab048aeb4a39db0362ab68e219e3f53cf3d"
+          "sha256": "461f09d85a7c469d1ecd94be4a20e601a449f8743d3d6ed43b2f8f7d933ba4ea"
         },
         {
           "path": "modules/official/stage_export/reference_diagnostic.py",
           "sha256": "8eb9339b8e0d3bcc6920fd1742eef0ed4b8c5bca290f253860012a591f60e48c"
         },
         {
+          "path": "modules/official/stage_export/review_bundle.py",
+          "sha256": "a57c8f4711625300af629d04af3f745c20198165f98010bed19c0f03f808d26c"
+        },
+        {
           "path": "modules/official/stage_export/speaker_export.py",
-          "sha256": "124300f003748af20a0a747f9ff9b06836a02c929b9db4a73178eef1205084c0"
+          "sha256": "e724bccec0a3f029cc856057cec1c1095366fabce4bbd2a9b84c02b150e0474a"
         },
         {
           "path": "modules/official/stage_export/subtitle.py",
@@ -704,7 +708,7 @@
         "role": "export",
         "interface_version": "0.1.0-real-chain-runner"
       },
-      "content_digest": "50c4961f9a6a7091df2287c62da541c6c30a9f34ebf29e46eaeebc52be2dc86f"
+      "content_digest": "d0a0a5ae5dd84aeeb8ae808406f1ecf4578745816712684ecc100410a96da5da"
     },
     {
       "module_id": "prompt.translate",
@@ -747,7 +751,7 @@
         },
         {
           "path": "modules/official/common/asr_data.py",
-          "sha256": "c496fd0fc6e1d442233114f5b1cecad1ec8d21d19eb19b7cd8bbcc8f4740a831"
+          "sha256": "5101242b9e950b0a3e800b51755e9ac3969d54e629cbe10990b171f7fa44582f"
         },
         {
           "path": "modules/official/common/config_helpers.py",
@@ -771,7 +775,7 @@
         },
         {
           "path": "modules/official/common/speaker_assign.py",
-          "sha256": "765cd755a148e5b71bf40182e16be78db8395ebcde8c1e6d041b3b5866b1e9d6"
+          "sha256": "d47b0941913627dff12eb80a33b6956f7ecf1bba0493528cdac5bdf235dba3d4"
         },
         {
           "path": "modules/official/common/stage_runtime.py",
@@ -783,7 +787,7 @@
         },
         {
           "path": "modules/official/common/text_utils.py",
-          "sha256": "88f9f37596a47ee77fd99cee983f79081a4177ed5ad342676e3c79de14f3ede5"
+          "sha256": "acf780e3889a9b7db01ce696819d2d0051b4890f8d82d34e21db598156a2a51f"
         },
         {
           "path": "modules/official/common/vendor_qwen.py",
@@ -795,7 +799,7 @@
         },
         {
           "path": "modules/official/resources_llm/default_glossary.csv",
-          "sha256": "d5f867ee66a88a38ea41311fea53f275ce71f3043695b9ee8bf22288420e1a9a"
+          "sha256": "baa20fbcedb880bdc9af72a796a9885457d32d7c9053f3a98f09de88f7f7fce3"
         },
         {
           "path": "modules/official/resources_llm/glossary.py",
@@ -834,7 +838,7 @@
         "role": "prompt_translate",
         "interface_version": "0.1.0-real-chain-runner"
       },
-      "content_digest": "080b4dc88c435b2b9f18722fe64a7140b49b2b21d408aa368851934a69b29667"
+      "content_digest": "57d848006dafbe9dcfe77e023e6f0a3c3b2fefd5fb18c24f91ac7535db6057ca"
     },
     {
       "module_id": "glossary",
@@ -877,7 +881,7 @@
         },
         {
           "path": "modules/official/common/asr_data.py",
-          "sha256": "c496fd0fc6e1d442233114f5b1cecad1ec8d21d19eb19b7cd8bbcc8f4740a831"
+          "sha256": "5101242b9e950b0a3e800b51755e9ac3969d54e629cbe10990b171f7fa44582f"
         },
         {
           "path": "modules/official/common/config_helpers.py",
@@ -901,7 +905,7 @@
         },
         {
           "path": "modules/official/common/speaker_assign.py",
-          "sha256": "765cd755a148e5b71bf40182e16be78db8395ebcde8c1e6d041b3b5866b1e9d6"
+          "sha256": "d47b0941913627dff12eb80a33b6956f7ecf1bba0493528cdac5bdf235dba3d4"
         },
         {
           "path": "modules/official/common/stage_runtime.py",
@@ -913,7 +917,7 @@
         },
         {
           "path": "modules/official/common/text_utils.py",
-          "sha256": "88f9f37596a47ee77fd99cee983f79081a4177ed5ad342676e3c79de14f3ede5"
+          "sha256": "acf780e3889a9b7db01ce696819d2d0051b4890f8d82d34e21db598156a2a51f"
         },
         {
           "path": "modules/official/common/vendor_qwen.py",
@@ -925,7 +929,7 @@
         },
         {
           "path": "modules/official/resources_llm/default_glossary.csv",
-          "sha256": "d5f867ee66a88a38ea41311fea53f275ce71f3043695b9ee8bf22288420e1a9a"
+          "sha256": "baa20fbcedb880bdc9af72a796a9885457d32d7c9053f3a98f09de88f7f7fce3"
         },
         {
           "path": "modules/official/resources_llm/glossary.py",
@@ -964,7 +968,7 @@
         "role": "glossary",
         "interface_version": "0.1.0-real-chain-runner"
       },
-      "content_digest": "51a20729478973f8d96c21ef4843525dcab74b8f2f3e5e9a0fb54c8a3ca276b1"
+      "content_digest": "36c3fa94581e76d5332641fc5487cbb681afe116a13d0db4374df1d8b39e5c46"
     },
     {
       "module_id": "context.program",
@@ -1007,7 +1011,7 @@
         },
         {
           "path": "modules/official/common/asr_data.py",
-          "sha256": "c496fd0fc6e1d442233114f5b1cecad1ec8d21d19eb19b7cd8bbcc8f4740a831"
+          "sha256": "5101242b9e950b0a3e800b51755e9ac3969d54e629cbe10990b171f7fa44582f"
         },
         {
           "path": "modules/official/common/config_helpers.py",
@@ -1031,7 +1035,7 @@
         },
         {
           "path": "modules/official/common/speaker_assign.py",
-          "sha256": "765cd755a148e5b71bf40182e16be78db8395ebcde8c1e6d041b3b5866b1e9d6"
+          "sha256": "d47b0941913627dff12eb80a33b6956f7ecf1bba0493528cdac5bdf235dba3d4"
         },
         {
           "path": "modules/official/common/stage_runtime.py",
@@ -1043,7 +1047,7 @@
         },
         {
           "path": "modules/official/common/text_utils.py",
-          "sha256": "88f9f37596a47ee77fd99cee983f79081a4177ed5ad342676e3c79de14f3ede5"
+          "sha256": "acf780e3889a9b7db01ce696819d2d0051b4890f8d82d34e21db598156a2a51f"
         },
         {
           "path": "modules/official/common/vendor_qwen.py",
@@ -1055,7 +1059,7 @@
         },
         {
           "path": "modules/official/resources_llm/default_glossary.csv",
-          "sha256": "d5f867ee66a88a38ea41311fea53f275ce71f3043695b9ee8bf22288420e1a9a"
+          "sha256": "baa20fbcedb880bdc9af72a796a9885457d32d7c9053f3a98f09de88f7f7fce3"
         },
         {
           "path": "modules/official/resources_llm/glossary.py",
@@ -1094,7 +1098,7 @@
         "role": "context_program",
         "interface_version": "0.1.0-real-chain-runner"
       },
-      "content_digest": "9857604949960ed09b75c38709448b7d501f26e5c4c0122356dafbf103b1fc85"
+      "content_digest": "eeeb185ba1ec400fff3072ce704729e4a2c485329b8e9432c9908db36d65a355"
     },
     {
       "module_id": "provider.text_llm",
@@ -1137,7 +1141,7 @@
         },
         {
           "path": "modules/official/common/asr_data.py",
-          "sha256": "c496fd0fc6e1d442233114f5b1cecad1ec8d21d19eb19b7cd8bbcc8f4740a831"
+          "sha256": "5101242b9e950b0a3e800b51755e9ac3969d54e629cbe10990b171f7fa44582f"
         },
         {
           "path": "modules/official/common/config_helpers.py",
@@ -1161,7 +1165,7 @@
         },
         {
           "path": "modules/official/common/speaker_assign.py",
-          "sha256": "765cd755a148e5b71bf40182e16be78db8395ebcde8c1e6d041b3b5866b1e9d6"
+          "sha256": "d47b0941913627dff12eb80a33b6956f7ecf1bba0493528cdac5bdf235dba3d4"
         },
         {
           "path": "modules/official/common/stage_runtime.py",
@@ -1173,7 +1177,7 @@
         },
         {
           "path": "modules/official/common/text_utils.py",
-          "sha256": "88f9f37596a47ee77fd99cee983f79081a4177ed5ad342676e3c79de14f3ede5"
+          "sha256": "acf780e3889a9b7db01ce696819d2d0051b4890f8d82d34e21db598156a2a51f"
         },
         {
           "path": "modules/official/common/vendor_qwen.py",
@@ -1212,7 +1216,7 @@
         "role": "provider_text_llm",
         "interface_version": "0.1.0-real-chain-runner"
       },
-      "content_digest": "6435de02abf3c4266ee9db294629c4630e0878a8fe28dca9b1ff9540016ab838"
+      "content_digest": "abd1f5929350fad85e08615926ec86890a64307c2683be310ee393b2e90fc14c"
     },
     {
       "module_id": "provider.audio_llm",
@@ -1255,7 +1259,7 @@
         },
         {
           "path": "modules/official/common/asr_data.py",
-          "sha256": "c496fd0fc6e1d442233114f5b1cecad1ec8d21d19eb19b7cd8bbcc8f4740a831"
+          "sha256": "5101242b9e950b0a3e800b51755e9ac3969d54e629cbe10990b171f7fa44582f"
         },
         {
           "path": "modules/official/common/config_helpers.py",
@@ -1279,7 +1283,7 @@
         },
         {
           "path": "modules/official/common/speaker_assign.py",
-          "sha256": "765cd755a148e5b71bf40182e16be78db8395ebcde8c1e6d041b3b5866b1e9d6"
+          "sha256": "d47b0941913627dff12eb80a33b6956f7ecf1bba0493528cdac5bdf235dba3d4"
         },
         {
           "path": "modules/official/common/stage_runtime.py",
@@ -1291,7 +1295,7 @@
         },
         {
           "path": "modules/official/common/text_utils.py",
-          "sha256": "88f9f37596a47ee77fd99cee983f79081a4177ed5ad342676e3c79de14f3ede5"
+          "sha256": "acf780e3889a9b7db01ce696819d2d0051b4890f8d82d34e21db598156a2a51f"
         },
         {
           "path": "modules/official/common/vendor_qwen.py",
@@ -1303,7 +1307,7 @@
         },
         {
           "path": "modules/official/provider_audio_llm/mimo_requests.py",
-          "sha256": "5d881b7a517997a7a34b385c49c9b0bb30bb80f1a90e57e648f28b2ac3470534"
+          "sha256": "7ca13fcdf19de81d5e6b47c6ca448a474930c08a6ce9ab59bb7f510a09fc972f"
         },
         {
           "path": "modules/official/provider_audio_llm/operations.py",
@@ -1346,7 +1350,7 @@
         "role": "provider_audio_llm",
         "interface_version": "0.1.0-real-chain-runner"
       },
-      "content_digest": "a7fdc7ecd74082ab13a35347726bd8a829da84d90cea7286b9821bec866c8f9f"
+      "content_digest": "ed2ea7b1fc3769b433f6da9abdcd0579e89e463b09fa35c5e516eea74e23c40a"
     },
     {
       "module_id": "stage.split",
@@ -1389,7 +1393,7 @@
         },
         {
           "path": "modules/official/common/asr_data.py",
-          "sha256": "c496fd0fc6e1d442233114f5b1cecad1ec8d21d19eb19b7cd8bbcc8f4740a831"
+          "sha256": "5101242b9e950b0a3e800b51755e9ac3969d54e629cbe10990b171f7fa44582f"
         },
         {
           "path": "modules/official/common/config_helpers.py",
@@ -1413,7 +1417,7 @@
         },
         {
           "path": "modules/official/common/speaker_assign.py",
-          "sha256": "765cd755a148e5b71bf40182e16be78db8395ebcde8c1e6d041b3b5866b1e9d6"
+          "sha256": "d47b0941913627dff12eb80a33b6956f7ecf1bba0493528cdac5bdf235dba3d4"
         },
         {
           "path": "modules/official/common/stage_runtime.py",
@@ -1425,7 +1429,7 @@
         },
         {
           "path": "modules/official/common/text_utils.py",
-          "sha256": "88f9f37596a47ee77fd99cee983f79081a4177ed5ad342676e3c79de14f3ede5"
+          "sha256": "acf780e3889a9b7db01ce696819d2d0051b4890f8d82d34e21db598156a2a51f"
         },
         {
           "path": "modules/official/common/vendor_qwen.py",
@@ -1473,7 +1477,7 @@
         },
         {
           "path": "modules/official/stage_split/bridge_guards.py",
-          "sha256": "a5541ef3a8cc0dfa126f9e8014e0c8bb6f40a12268d421be068789fa9a305f40"
+          "sha256": "cdfad68ea4aa52a2e683e83e503a9426e9f72236bc91e1060952db28ee792760"
         },
         {
           "path": "modules/official/stage_split/operations.py",
@@ -1485,11 +1489,11 @@
         },
         {
           "path": "modules/official/stage_split/semantic_boundary_merge.py",
-          "sha256": "c8ff6e0e5baa063002bcbc4ce6ce8141ed8de6b8e76d9b80b7ce629440dcc509"
+          "sha256": "62629b9296cb9457b474a480feaef3425974f5d527c5c8686a22dcce9527bee6"
         },
         {
           "path": "modules/official/stage_split/split_runner.py",
-          "sha256": "3da01e719b53524e6b4274a06542e07d342682723d3665e0cdb590468dc4ce24"
+          "sha256": "137d0f6aec894e4daaf4b7d6d1441981380eaf0986650e94e32bbbd846e31e9e"
         },
         {
           "path": "modules/official/stage_split/splitter.py",
@@ -1501,11 +1505,11 @@
         },
         {
           "path": "modules/official/stage_split/splitter_bunsetsu.py",
-          "sha256": "44d7af806649e02a950f6e9da1c00d4111497fb1e82274eae6dc7cefb8e6195d"
+          "sha256": "65d9aec3a1e42f6e6219e1c44e1c25431b1e76fa75e7f3e7de0ad1fafa0caf4b"
         },
         {
           "path": "modules/official/stage_split/splitter_display.py",
-          "sha256": "b05f394098c8deb937d18d22ed3c37916923526d368da71bb17deed637253060"
+          "sha256": "bc6b62da76eabd5dccc89a0683d4a761f5fa364d3980c78abafae0f48dfaec27"
         },
         {
           "path": "modules/official/stage_split/splitter_readability.py",
@@ -1520,7 +1524,7 @@
         "role": "split",
         "interface_version": "0.1.0-real-chain-runner"
       },
-      "content_digest": "1f15804bf453d0018f445fd7d12dd97c11998847810444cd970513685838b684"
+      "content_digest": "366f0401d604c1d485f2636692dfebce875ab0ad7d11c93ce185a9098fbbed6f"
     },
     {
       "module_id": "stage.translate",
@@ -1563,7 +1567,7 @@
         },
         {
           "path": "modules/official/common/asr_data.py",
-          "sha256": "c496fd0fc6e1d442233114f5b1cecad1ec8d21d19eb19b7cd8bbcc8f4740a831"
+          "sha256": "5101242b9e950b0a3e800b51755e9ac3969d54e629cbe10990b171f7fa44582f"
         },
         {
           "path": "modules/official/common/config_helpers.py",
@@ -1587,7 +1591,7 @@
         },
         {
           "path": "modules/official/common/speaker_assign.py",
-          "sha256": "765cd755a148e5b71bf40182e16be78db8395ebcde8c1e6d041b3b5866b1e9d6"
+          "sha256": "d47b0941913627dff12eb80a33b6956f7ecf1bba0493528cdac5bdf235dba3d4"
         },
         {
           "path": "modules/official/common/stage_runtime.py",
@@ -1599,7 +1603,7 @@
         },
         {
           "path": "modules/official/common/text_utils.py",
-          "sha256": "88f9f37596a47ee77fd99cee983f79081a4177ed5ad342676e3c79de14f3ede5"
+          "sha256": "acf780e3889a9b7db01ce696819d2d0051b4890f8d82d34e21db598156a2a51f"
         },
         {
           "path": "modules/official/common/vendor_qwen.py",
@@ -1639,7 +1643,7 @@
         },
         {
           "path": "modules/official/resources_llm/default_glossary.csv",
-          "sha256": "d5f867ee66a88a38ea41311fea53f275ce71f3043695b9ee8bf22288420e1a9a"
+          "sha256": "baa20fbcedb880bdc9af72a796a9885457d32d7c9053f3a98f09de88f7f7fce3"
         },
         {
           "path": "modules/official/resources_llm/glossary.py",
@@ -1694,7 +1698,7 @@
         "role": "translate",
         "interface_version": "0.1.0-real-chain-runner"
       },
-      "content_digest": "d01896402def323974ef8c0b4992f688d8a3934d60e7bae7e3809850f0bda04e"
+      "content_digest": "8c0ae933a154ea1b01358f835f5b94b48525d802f215a83f259498889fbf6f88"
     },
     {
       "module_id": "stage.audio_review",
@@ -1737,7 +1741,7 @@
         },
         {
           "path": "modules/official/common/asr_data.py",
-          "sha256": "c496fd0fc6e1d442233114f5b1cecad1ec8d21d19eb19b7cd8bbcc8f4740a831"
+          "sha256": "5101242b9e950b0a3e800b51755e9ac3969d54e629cbe10990b171f7fa44582f"
         },
         {
           "path": "modules/official/common/config_helpers.py",
@@ -1761,7 +1765,7 @@
         },
         {
           "path": "modules/official/common/speaker_assign.py",
-          "sha256": "765cd755a148e5b71bf40182e16be78db8395ebcde8c1e6d041b3b5866b1e9d6"
+          "sha256": "d47b0941913627dff12eb80a33b6956f7ecf1bba0493528cdac5bdf235dba3d4"
         },
         {
           "path": "modules/official/common/stage_runtime.py",
@@ -1773,7 +1777,7 @@
         },
         {
           "path": "modules/official/common/text_utils.py",
-          "sha256": "88f9f37596a47ee77fd99cee983f79081a4177ed5ad342676e3c79de14f3ede5"
+          "sha256": "acf780e3889a9b7db01ce696819d2d0051b4890f8d82d34e21db598156a2a51f"
         },
         {
           "path": "modules/official/common/vendor_qwen.py",
@@ -1785,7 +1789,7 @@
         },
         {
           "path": "modules/official/provider_audio_llm/mimo_requests.py",
-          "sha256": "5d881b7a517997a7a34b385c49c9b0bb30bb80f1a90e57e648f28b2ac3470534"
+          "sha256": "7ca13fcdf19de81d5e6b47c6ca448a474930c08a6ce9ab59bb7f510a09fc972f"
         },
         {
           "path": "modules/official/provider_audio_llm/operations.py",
@@ -1889,7 +1893,7 @@
         },
         {
           "path": "modules/official/resources_llm/default_glossary.csv",
-          "sha256": "d5f867ee66a88a38ea41311fea53f275ce71f3043695b9ee8bf22288420e1a9a"
+          "sha256": "baa20fbcedb880bdc9af72a796a9885457d32d7c9053f3a98f09de88f7f7fce3"
         },
         {
           "path": "modules/official/resources_llm/glossary.py",
@@ -1933,7 +1937,7 @@
         },
         {
           "path": "modules/official/stage_audio_review/mimo_application.py",
-          "sha256": "db93ff1edb65258f156ed5ba02d071019034b66f7f156e0a663e85fe80ff9b88"
+          "sha256": "d4e0e3c25876ad08ed6992cb21dd501c4d1f561db6b157e8e5009be2275cb322"
         },
         {
           "path": "modules/official/stage_audio_review/mimo_audio.py",
@@ -1941,7 +1945,7 @@
         },
         {
           "path": "modules/official/stage_audio_review/mimo_candidates.py",
-          "sha256": "8d7fbb32e1601d19d487255683c950137194367117d7af627b18f629b88fb660"
+          "sha256": "2d3693735880964128cc2b325076548b5a04b1ca30af2585ab3d926789ebf3d2"
         },
         {
           "path": "modules/official/stage_audio_review/mimo_checkpoints.py",
@@ -1949,7 +1953,7 @@
         },
         {
           "path": "modules/official/stage_audio_review/mimo_guards.py",
-          "sha256": "1229d52351aff192faa871bc4eeceb40b25337eea95e1a4255e32108a0c5f04a"
+          "sha256": "c20befb9705789dbec8cd005ae8832f0f40745bba755b95a374f9ae8cc919945"
         },
         {
           "path": "modules/official/stage_audio_review/mimo_inputs.py",
@@ -1961,7 +1965,7 @@
         },
         {
           "path": "modules/official/stage_audio_review/mimo_proofread.py",
-          "sha256": "85cf79995d69343befd37f75a8802f543130c892ddf03329dde36d6e6a4db5a2"
+          "sha256": "901b96cd9abaafbce11ca48cb6100b831b8697602efe0e1353945417ca9aad10"
         },
         {
           "path": "modules/official/stage_audio_review/operations.py",
@@ -1981,7 +1985,7 @@
         },
         {
           "path": "modules/official/stage_export/operations.py",
-          "sha256": "f84299ca49ad2fb10313455d4f9bcab048aeb4a39db0362ab68e219e3f53cf3d"
+          "sha256": "461f09d85a7c469d1ecd94be4a20e601a449f8743d3d6ed43b2f8f7d933ba4ea"
         },
         {
           "path": "modules/official/stage_export/reference_diagnostic.py",
@@ -1989,7 +1993,7 @@
         },
         {
           "path": "modules/official/stage_export/speaker_export.py",
-          "sha256": "124300f003748af20a0a747f9ff9b06836a02c929b9db4a73178eef1205084c0"
+          "sha256": "e724bccec0a3f029cc856057cec1c1095366fabce4bbd2a9b84c02b150e0474a"
         },
         {
           "path": "modules/official/stage_export/subtitle.py",
@@ -2000,7 +2004,7 @@
         "role": "audio_review",
         "interface_version": "0.1.0-real-chain-runner"
       },
-      "content_digest": "e7056b14193f884c09248a0419e002540aeaf3b22b5ea60108547c085c4e850a"
+      "content_digest": "90fe42acd71ac1a7568120a876dd21264d8771e3c849346889483196cecaa5d7"
     },
     {
       "module_id": "credentials",
@@ -2043,7 +2047,7 @@
         },
         {
           "path": "modules/official/common/asr_data.py",
-          "sha256": "c496fd0fc6e1d442233114f5b1cecad1ec8d21d19eb19b7cd8bbcc8f4740a831"
+          "sha256": "5101242b9e950b0a3e800b51755e9ac3969d54e629cbe10990b171f7fa44582f"
         },
         {
           "path": "modules/official/common/config_helpers.py",
@@ -2067,7 +2071,7 @@
         },
         {
           "path": "modules/official/common/speaker_assign.py",
-          "sha256": "765cd755a148e5b71bf40182e16be78db8395ebcde8c1e6d041b3b5866b1e9d6"
+          "sha256": "d47b0941913627dff12eb80a33b6956f7ecf1bba0493528cdac5bdf235dba3d4"
         },
         {
           "path": "modules/official/common/stage_runtime.py",
@@ -2079,7 +2083,7 @@
         },
         {
           "path": "modules/official/common/text_utils.py",
-          "sha256": "88f9f37596a47ee77fd99cee983f79081a4177ed5ad342676e3c79de14f3ede5"
+          "sha256": "acf780e3889a9b7db01ce696819d2d0051b4890f8d82d34e21db598156a2a51f"
         },
         {
           "path": "modules/official/common/vendor_qwen.py",
@@ -2098,7 +2102,7 @@
         "role": "credentials",
         "interface_version": "0.1.0-real-chain-runner"
       },
-      "content_digest": "849c53e8088046d01423b6bbee40c853b5756454c4371623213a3fe0cd41aafc"
+      "content_digest": "e2e040ea102a1b95f45892dd8d10bfe3b1f8c6655ac448a0a0b1d16fdac41b31"
     },
     {
       "module_id": "config.manager",
@@ -2141,7 +2145,7 @@
         },
         {
           "path": "modules/official/common/asr_data.py",
-          "sha256": "c496fd0fc6e1d442233114f5b1cecad1ec8d21d19eb19b7cd8bbcc8f4740a831"
+          "sha256": "5101242b9e950b0a3e800b51755e9ac3969d54e629cbe10990b171f7fa44582f"
         },
         {
           "path": "modules/official/common/config_helpers.py",
@@ -2165,7 +2169,7 @@
         },
         {
           "path": "modules/official/common/speaker_assign.py",
-          "sha256": "765cd755a148e5b71bf40182e16be78db8395ebcde8c1e6d041b3b5866b1e9d6"
+          "sha256": "d47b0941913627dff12eb80a33b6956f7ecf1bba0493528cdac5bdf235dba3d4"
         },
         {
           "path": "modules/official/common/stage_runtime.py",
@@ -2177,7 +2181,7 @@
         },
         {
           "path": "modules/official/common/text_utils.py",
-          "sha256": "88f9f37596a47ee77fd99cee983f79081a4177ed5ad342676e3c79de14f3ede5"
+          "sha256": "acf780e3889a9b7db01ce696819d2d0051b4890f8d82d34e21db598156a2a51f"
         },
         {
           "path": "modules/official/common/vendor_qwen.py",
@@ -2196,7 +2200,7 @@
         "role": "config_manager",
         "interface_version": "0.1.0-real-chain-runner"
       },
-      "content_digest": "392fbcd9fb38c5555ea1ede581ada3a14a077d562468e018be1441e5ebc778b3"
+      "content_digest": "cfc9d0d1d36a52b9d366345450518d6d4f268b3650366aa904edfcad6aa3dd04"
     },
     {
       "module_id": "provider.asr.cloud",
@@ -2239,7 +2243,7 @@
         },
         {
           "path": "modules/official/common/asr_data.py",
-          "sha256": "c496fd0fc6e1d442233114f5b1cecad1ec8d21d19eb19b7cd8bbcc8f4740a831"
+          "sha256": "5101242b9e950b0a3e800b51755e9ac3969d54e629cbe10990b171f7fa44582f"
         },
         {
           "path": "modules/official/common/config_helpers.py",
@@ -2263,7 +2267,7 @@
         },
         {
           "path": "modules/official/common/speaker_assign.py",
-          "sha256": "765cd755a148e5b71bf40182e16be78db8395ebcde8c1e6d041b3b5866b1e9d6"
+          "sha256": "d47b0941913627dff12eb80a33b6956f7ecf1bba0493528cdac5bdf235dba3d4"
         },
         {
           "path": "modules/official/common/stage_runtime.py",
@@ -2275,7 +2279,7 @@
         },
         {
           "path": "modules/official/common/text_utils.py",
-          "sha256": "88f9f37596a47ee77fd99cee983f79081a4177ed5ad342676e3c79de14f3ede5"
+          "sha256": "acf780e3889a9b7db01ce696819d2d0051b4890f8d82d34e21db598156a2a51f"
         },
         {
           "path": "modules/official/common/vendor_qwen.py",
@@ -2298,7 +2302,7 @@
         "role": "provider",
         "interface_version": "0.1.0-real-chain-runner"
       },
-      "content_digest": "91adce97fca3a047f56bf68035c27340ba19f109f27a736412d8a576de91b70b"
+      "content_digest": "393a2a5b782c3a567220e258420219528331f923ae183195060390e16310b2a2"
     },
     {
       "module_id": "stage.prepare",
@@ -2341,7 +2345,7 @@
         },
         {
           "path": "modules/official/common/asr_data.py",
-          "sha256": "c496fd0fc6e1d442233114f5b1cecad1ec8d21d19eb19b7cd8bbcc8f4740a831"
+          "sha256": "5101242b9e950b0a3e800b51755e9ac3969d54e629cbe10990b171f7fa44582f"
         },
         {
           "path": "modules/official/common/config_helpers.py",
@@ -2365,7 +2369,7 @@
         },
         {
           "path": "modules/official/common/speaker_assign.py",
-          "sha256": "765cd755a148e5b71bf40182e16be78db8395ebcde8c1e6d041b3b5866b1e9d6"
+          "sha256": "d47b0941913627dff12eb80a33b6956f7ecf1bba0493528cdac5bdf235dba3d4"
         },
         {
           "path": "modules/official/common/stage_runtime.py",
@@ -2377,7 +2381,7 @@
         },
         {
           "path": "modules/official/common/text_utils.py",
-          "sha256": "88f9f37596a47ee77fd99cee983f79081a4177ed5ad342676e3c79de14f3ede5"
+          "sha256": "acf780e3889a9b7db01ce696819d2d0051b4890f8d82d34e21db598156a2a51f"
         },
         {
           "path": "modules/official/common/vendor_qwen.py",
@@ -2420,7 +2424,7 @@
         "role": "prepare",
         "interface_version": "0.1.0-real-chain-runner"
       },
-      "content_digest": "f96143a3cf71004c0e64278098ea8cedc81af9b2cf81493f361c1d56fbbb45cd"
+      "content_digest": "b3967afff6cefc24481266d5ebe925d0c278c430ef740b6666c6d920be7d2208"
     },
     {
       "module_id": "stage.transcribe",
@@ -2463,7 +2467,7 @@
         },
         {
           "path": "modules/official/common/asr_data.py",
-          "sha256": "c496fd0fc6e1d442233114f5b1cecad1ec8d21d19eb19b7cd8bbcc8f4740a831"
+          "sha256": "5101242b9e950b0a3e800b51755e9ac3969d54e629cbe10990b171f7fa44582f"
         },
         {
           "path": "modules/official/common/config_helpers.py",
@@ -2487,7 +2491,7 @@
         },
         {
           "path": "modules/official/common/speaker_assign.py",
-          "sha256": "765cd755a148e5b71bf40182e16be78db8395ebcde8c1e6d041b3b5866b1e9d6"
+          "sha256": "d47b0941913627dff12eb80a33b6956f7ecf1bba0493528cdac5bdf235dba3d4"
         },
         {
           "path": "modules/official/common/stage_runtime.py",
@@ -2499,7 +2503,7 @@
         },
         {
           "path": "modules/official/common/text_utils.py",
-          "sha256": "88f9f37596a47ee77fd99cee983f79081a4177ed5ad342676e3c79de14f3ede5"
+          "sha256": "acf780e3889a9b7db01ce696819d2d0051b4890f8d82d34e21db598156a2a51f"
         },
         {
           "path": "modules/official/common/vendor_qwen.py",
@@ -2554,7 +2558,7 @@
         "role": "transcribe",
         "interface_version": "0.1.0-real-chain-runner"
       },
-      "content_digest": "e658bd62824259e950cbf3c79b7c3877639d1cddb736f5c1b68ede95e4cc3e70"
+      "content_digest": "5ac0fd5917b9f8da9b9524534b984e87b4fee0ea1811ebf38ec6f658042265d1"
     },
     {
       "module_id": "stage.speaker",
@@ -2597,7 +2601,7 @@
         },
         {
           "path": "modules/official/common/asr_data.py",
-          "sha256": "c496fd0fc6e1d442233114f5b1cecad1ec8d21d19eb19b7cd8bbcc8f4740a831"
+          "sha256": "5101242b9e950b0a3e800b51755e9ac3969d54e629cbe10990b171f7fa44582f"
         },
         {
           "path": "modules/official/common/config_helpers.py",
@@ -2621,7 +2625,7 @@
         },
         {
           "path": "modules/official/common/speaker_assign.py",
-          "sha256": "765cd755a148e5b71bf40182e16be78db8395ebcde8c1e6d041b3b5866b1e9d6"
+          "sha256": "d47b0941913627dff12eb80a33b6956f7ecf1bba0493528cdac5bdf235dba3d4"
         },
         {
           "path": "modules/official/common/stage_runtime.py",
@@ -2633,7 +2637,7 @@
         },
         {
           "path": "modules/official/common/text_utils.py",
-          "sha256": "88f9f37596a47ee77fd99cee983f79081a4177ed5ad342676e3c79de14f3ede5"
+          "sha256": "acf780e3889a9b7db01ce696819d2d0051b4890f8d82d34e21db598156a2a51f"
         },
         {
           "path": "modules/official/common/vendor_qwen.py",
@@ -2697,14 +2701,14 @@
         },
         {
           "path": "modules/official/stage_speaker/voiceprint.py",
-          "sha256": "7bf2876c2c23ebc42c13d12a1ac183392af77cae0b1c6518e3efc68a006c729d"
+          "sha256": "e229d641c31f39586462fed9ab0f11692025f5233fe6be5b9e620e3dad460b72"
         }
       ],
       "settings": {
         "role": "speaker",
         "interface_version": "0.1.0-real-chain-runner"
       },
-      "content_digest": "548135314433ae85d2307790d77c5ced899a4665f60bd07e37801a37ef2afe65"
+      "content_digest": "25b6753522c705c3df40e68306ca7c59c0d397b386bd862649c35a4438f0796f"
     },
     {
       "module_id": "stage.align",
@@ -2747,7 +2751,7 @@
         },
         {
           "path": "modules/official/common/asr_data.py",
-          "sha256": "c496fd0fc6e1d442233114f5b1cecad1ec8d21d19eb19b7cd8bbcc8f4740a831"
+          "sha256": "5101242b9e950b0a3e800b51755e9ac3969d54e629cbe10990b171f7fa44582f"
         },
         {
           "path": "modules/official/common/config_helpers.py",
@@ -2771,7 +2775,7 @@
         },
         {
           "path": "modules/official/common/speaker_assign.py",
-          "sha256": "765cd755a148e5b71bf40182e16be78db8395ebcde8c1e6d041b3b5866b1e9d6"
+          "sha256": "d47b0941913627dff12eb80a33b6956f7ecf1bba0493528cdac5bdf235dba3d4"
         },
         {
           "path": "modules/official/common/stage_runtime.py",
@@ -2783,7 +2787,7 @@
         },
         {
           "path": "modules/official/common/text_utils.py",
-          "sha256": "88f9f37596a47ee77fd99cee983f79081a4177ed5ad342676e3c79de14f3ede5"
+          "sha256": "acf780e3889a9b7db01ce696819d2d0051b4890f8d82d34e21db598156a2a51f"
         },
         {
           "path": "modules/official/common/vendor_qwen.py",
@@ -2851,7 +2855,7 @@
         },
         {
           "path": "modules/official/stage_align/aligner.py",
-          "sha256": "e9816a83fb25ea68347043c1cb7e2cc7eba7720f019406c00d22de69b5e4c25b"
+          "sha256": "b94c812545afc8c1c79dda2969930a26330725ad8931edbfaeb4c106619ccdb2"
         },
         {
           "path": "modules/official/stage_align/cpu_loader.py",
@@ -2863,7 +2867,7 @@
         },
         {
           "path": "modules/official/stage_align/operations.py",
-          "sha256": "addd8ec981c012a345d9572c029a615b0f5491dbc4627a944b5ed2f732e0249c"
+          "sha256": "b715e77adcf3728baaa4052ab957028a1758c4a1c4631ab864fb849310cf8fca"
         },
         {
           "path": "modules/official/stage_transcribe/__init__.py",
@@ -2898,7 +2902,7 @@
         "role": "align",
         "interface_version": "0.1.0-real-chain-runner"
       },
-      "content_digest": "00d2ab063a7abe932febeaa74d408cd9df14e34d36229c7c4be99fab04e52b51"
+      "content_digest": "ddd80faf191a77ea0aacc22d500ced9e34ce23b598d7aff374f594e592e20db9"
     },
     {
       "module_id": "provider.mfa",
@@ -2941,7 +2945,7 @@
         },
         {
           "path": "modules/official/common/asr_data.py",
-          "sha256": "c496fd0fc6e1d442233114f5b1cecad1ec8d21d19eb19b7cd8bbcc8f4740a831"
+          "sha256": "5101242b9e950b0a3e800b51755e9ac3969d54e629cbe10990b171f7fa44582f"
         },
         {
           "path": "modules/official/common/config_helpers.py",
@@ -2965,7 +2969,7 @@
         },
         {
           "path": "modules/official/common/speaker_assign.py",
-          "sha256": "765cd755a148e5b71bf40182e16be78db8395ebcde8c1e6d041b3b5866b1e9d6"
+          "sha256": "d47b0941913627dff12eb80a33b6956f7ecf1bba0493528cdac5bdf235dba3d4"
         },
         {
           "path": "modules/official/common/stage_runtime.py",
@@ -2977,7 +2981,7 @@
         },
         {
           "path": "modules/official/common/text_utils.py",
-          "sha256": "88f9f37596a47ee77fd99cee983f79081a4177ed5ad342676e3c79de14f3ede5"
+          "sha256": "acf780e3889a9b7db01ce696819d2d0051b4890f8d82d34e21db598156a2a51f"
         },
         {
           "path": "modules/official/common/vendor_qwen.py",
@@ -3021,7 +3025,7 @@
         },
         {
           "path": "modules/official/stage_align/aligner.py",
-          "sha256": "e9816a83fb25ea68347043c1cb7e2cc7eba7720f019406c00d22de69b5e4c25b"
+          "sha256": "b94c812545afc8c1c79dda2969930a26330725ad8931edbfaeb4c106619ccdb2"
         },
         {
           "path": "modules/official/stage_align/cpu_loader.py",
@@ -3033,14 +3037,14 @@
         },
         {
           "path": "modules/official/stage_align/operations.py",
-          "sha256": "addd8ec981c012a345d9572c029a615b0f5491dbc4627a944b5ed2f732e0249c"
+          "sha256": "b715e77adcf3728baaa4052ab957028a1758c4a1c4631ab864fb849310cf8fca"
         }
       ],
       "settings": {
         "role": "provider",
         "interface_version": "0.1.0-real-chain-runner"
       },
-      "content_digest": "461a1cf8fea83e81d91d746c6edbdf5709047222579c460f8a11cb46fc67158f"
+      "content_digest": "f7457fe0e5bbb7c99d98b527381119f8b5407b7353d6e5aa7a4d194dcffd8fa5"
     },
     {
       "module_id": "stage.proofread_realign",
@@ -3083,7 +3087,7 @@
         },
         {
           "path": "modules/official/common/asr_data.py",
-          "sha256": "c496fd0fc6e1d442233114f5b1cecad1ec8d21d19eb19b7cd8bbcc8f4740a831"
+          "sha256": "5101242b9e950b0a3e800b51755e9ac3969d54e629cbe10990b171f7fa44582f"
         },
         {
           "path": "modules/official/common/config_helpers.py",
@@ -3107,7 +3111,7 @@
         },
         {
           "path": "modules/official/common/speaker_assign.py",
-          "sha256": "765cd755a148e5b71bf40182e16be78db8395ebcde8c1e6d041b3b5866b1e9d6"
+          "sha256": "d47b0941913627dff12eb80a33b6956f7ecf1bba0493528cdac5bdf235dba3d4"
         },
         {
           "path": "modules/official/common/stage_runtime.py",
@@ -3119,7 +3123,7 @@
         },
         {
           "path": "modules/official/common/text_utils.py",
-          "sha256": "88f9f37596a47ee77fd99cee983f79081a4177ed5ad342676e3c79de14f3ede5"
+          "sha256": "acf780e3889a9b7db01ce696819d2d0051b4890f8d82d34e21db598156a2a51f"
         },
         {
           "path": "modules/official/common/vendor_qwen.py",
@@ -3187,7 +3191,7 @@
         },
         {
           "path": "modules/official/stage_align/aligner.py",
-          "sha256": "e9816a83fb25ea68347043c1cb7e2cc7eba7720f019406c00d22de69b5e4c25b"
+          "sha256": "b94c812545afc8c1c79dda2969930a26330725ad8931edbfaeb4c106619ccdb2"
         },
         {
           "path": "modules/official/stage_align/cpu_loader.py",
@@ -3199,7 +3203,7 @@
         },
         {
           "path": "modules/official/stage_align/operations.py",
-          "sha256": "addd8ec981c012a345d9572c029a615b0f5491dbc4627a944b5ed2f732e0249c"
+          "sha256": "b715e77adcf3728baaa4052ab957028a1758c4a1c4631ab864fb849310cf8fca"
         },
         {
           "path": "modules/official/stage_proofread_realign/__init__.py",
@@ -3222,7 +3226,7 @@
         "role": "realign",
         "interface_version": "0.1.0-real-chain-runner"
       },
-      "content_digest": "79cc404a485908d18ce8a6c34b6154fd9caa426b7e8fcb03415b99f60fc2c09d"
+      "content_digest": "3d3de5278535d48e25d20e8a8b141ce3be6e9c7cdb93bb65c64da8c97f89f21d"
     },
     {
       "module_id": "resource.models",
@@ -3265,7 +3269,7 @@
         },
         {
           "path": "modules/official/common/asr_data.py",
-          "sha256": "c496fd0fc6e1d442233114f5b1cecad1ec8d21d19eb19b7cd8bbcc8f4740a831"
+          "sha256": "5101242b9e950b0a3e800b51755e9ac3969d54e629cbe10990b171f7fa44582f"
         },
         {
           "path": "modules/official/common/config_helpers.py",
@@ -3289,7 +3293,7 @@
         },
         {
           "path": "modules/official/common/speaker_assign.py",
-          "sha256": "765cd755a148e5b71bf40182e16be78db8395ebcde8c1e6d041b3b5866b1e9d6"
+          "sha256": "d47b0941913627dff12eb80a33b6956f7ecf1bba0493528cdac5bdf235dba3d4"
         },
         {
           "path": "modules/official/common/stage_runtime.py",
@@ -3301,7 +3305,7 @@
         },
         {
           "path": "modules/official/common/text_utils.py",
-          "sha256": "88f9f37596a47ee77fd99cee983f79081a4177ed5ad342676e3c79de14f3ede5"
+          "sha256": "acf780e3889a9b7db01ce696819d2d0051b4890f8d82d34e21db598156a2a51f"
         },
         {
           "path": "modules/official/common/vendor_qwen.py",
@@ -3337,7 +3341,7 @@
         },
         {
           "path": "modules/official/stage_align/aligner.py",
-          "sha256": "e9816a83fb25ea68347043c1cb7e2cc7eba7720f019406c00d22de69b5e4c25b"
+          "sha256": "b94c812545afc8c1c79dda2969930a26330725ad8931edbfaeb4c106619ccdb2"
         },
         {
           "path": "modules/official/stage_align/cpu_loader.py",
@@ -3349,7 +3353,7 @@
         },
         {
           "path": "modules/official/stage_align/operations.py",
-          "sha256": "addd8ec981c012a345d9572c029a615b0f5491dbc4627a944b5ed2f732e0249c"
+          "sha256": "b715e77adcf3728baaa4052ab957028a1758c4a1c4631ab864fb849310cf8fca"
         },
         {
           "path": "modules/official/stage_prepare/__init__.py",
@@ -3421,7 +3425,7 @@
         },
         {
           "path": "modules/official/stage_speaker/voiceprint.py",
-          "sha256": "7bf2876c2c23ebc42c13d12a1ac183392af77cae0b1c6518e3efc68a006c729d"
+          "sha256": "e229d641c31f39586462fed9ab0f11692025f5233fe6be5b9e620e3dad460b72"
         },
         {
           "path": "modules/official/stage_transcribe/__init__.py",
@@ -3456,7 +3460,7 @@
         "role": "resource_models",
         "interface_version": "0.1.0-real-chain-runner"
       },
-      "content_digest": "d383a495317b99d2442df09f2eafd67ee2548beec035fcce293e578460a73c5d"
+      "content_digest": "3c66e7204c7734085f1926a2c6d1d58303e58e4bf0456db24b1b6cd64b567ba5"
     },
     {
       "module_id": "resource.execution",
@@ -3499,7 +3503,7 @@
         },
         {
           "path": "modules/official/common/asr_data.py",
-          "sha256": "c496fd0fc6e1d442233114f5b1cecad1ec8d21d19eb19b7cd8bbcc8f4740a831"
+          "sha256": "5101242b9e950b0a3e800b51755e9ac3969d54e629cbe10990b171f7fa44582f"
         },
         {
           "path": "modules/official/common/config_helpers.py",
@@ -3523,7 +3527,7 @@
         },
         {
           "path": "modules/official/common/speaker_assign.py",
-          "sha256": "765cd755a148e5b71bf40182e16be78db8395ebcde8c1e6d041b3b5866b1e9d6"
+          "sha256": "d47b0941913627dff12eb80a33b6956f7ecf1bba0493528cdac5bdf235dba3d4"
         },
         {
           "path": "modules/official/common/stage_runtime.py",
@@ -3535,7 +3539,7 @@
         },
         {
           "path": "modules/official/common/text_utils.py",
-          "sha256": "88f9f37596a47ee77fd99cee983f79081a4177ed5ad342676e3c79de14f3ede5"
+          "sha256": "acf780e3889a9b7db01ce696819d2d0051b4890f8d82d34e21db598156a2a51f"
         },
         {
           "path": "modules/official/common/vendor_qwen.py",
@@ -3570,7 +3574,7 @@
         "role": "resource_execution",
         "interface_version": "0.1.0-real-chain-runner"
       },
-      "content_digest": "edbf6820a08eabacc1d08415d03df8f5d496066a70a344d270ce562bab1f04b0"
+      "content_digest": "5b764b9870613a54ef51e7b711e2b584e0c54f45af6d22533b8807fbca86bfe8"
     },
     {
       "module_id": "workflow.pipeline",
@@ -3617,7 +3621,7 @@
         },
         {
           "path": "modules/official/common/asr_data.py",
-          "sha256": "c496fd0fc6e1d442233114f5b1cecad1ec8d21d19eb19b7cd8bbcc8f4740a831"
+          "sha256": "5101242b9e950b0a3e800b51755e9ac3969d54e629cbe10990b171f7fa44582f"
         },
         {
           "path": "modules/official/common/config_helpers.py",
@@ -3641,7 +3645,7 @@
         },
         {
           "path": "modules/official/common/speaker_assign.py",
-          "sha256": "765cd755a148e5b71bf40182e16be78db8395ebcde8c1e6d041b3b5866b1e9d6"
+          "sha256": "d47b0941913627dff12eb80a33b6956f7ecf1bba0493528cdac5bdf235dba3d4"
         },
         {
           "path": "modules/official/common/stage_runtime.py",
@@ -3653,7 +3657,7 @@
         },
         {
           "path": "modules/official/common/text_utils.py",
-          "sha256": "88f9f37596a47ee77fd99cee983f79081a4177ed5ad342676e3c79de14f3ede5"
+          "sha256": "acf780e3889a9b7db01ce696819d2d0051b4890f8d82d34e21db598156a2a51f"
         },
         {
           "path": "modules/official/common/vendor_qwen.py",
@@ -3684,7 +3688,7 @@
         "role": "root",
         "interface_version": "0.1.0-real-chain-runner"
       },
-      "content_digest": "5200b4d7885f04fcc8bdbfa47ff6026cf278aad122846140d254a21b54cb700a"
+      "content_digest": "1e9f63cd24bfbd1fa8ee4eb314fb0c713d7a1873399e33e94b6acffc4bc854e8"
     }
   ]
 }

@@ -21,6 +21,7 @@ LOGGER = logging.getLogger(__name__)
 
 FIELDS = ("source", "translation")
 _ADDRESS = re.compile(r"[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+\s*@\s*[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+")
+_LEADING_EMAIL_RE = re.compile(r"^\s*[A-Za-z0-9._+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
 _MASK = {i: 0xF0000 + i for i in range(128)}
 _UNMASK = {value: key for key, value in _MASK.items()}
 
@@ -237,6 +238,8 @@ def _apply_across_boundary(
         cut = _map_boundary(before_left + before_right, joined_after, len(before_left))
         after_left, after_right = joined_after[:cut], joined_after[cut:]
         if (before_left.strip() and not after_left.strip()) or (before_right.strip() and not after_right.strip()):
+            continue
+        if _LEADING_EMAIL_RE.match(before_right) and after_right.lstrip().startswith("@"):
             continue
         for key, item, before, after, partner in (
             (left_key, left, before_left, after_left, right_key),

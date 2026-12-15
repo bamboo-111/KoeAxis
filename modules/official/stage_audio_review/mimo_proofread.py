@@ -22,6 +22,7 @@ from modules.official.stage_audio_review import mimo_inputs as _mimo_inputs
 from modules.official.stage_audio_review import mimo_outputs as _mimo_outputs
 from modules.official.stage_audio_review.mimo_application import evaluate_stage2_suggestion
 from modules.official.stage_audio_review.mimo_candidates import (
+    _has_non_rule_reason,
     build_manifest_suspect_report,
     coerce_bool,
     coerce_confidence,
@@ -450,6 +451,31 @@ def process_stage1_text_task(
     )
 
 
+_STAGE2_COT_LEAK_RE = re.compile(r"(?:（待确认）|\(待确认\)|？不[，,]|译文原文是[:：]|不，修正为|不对[，,])")
+
+
+def _needs_stage2_single_retry(
+    subtitle_id: str,
+    *,
+    target_count: int,
+    item: dict[str, Any] | None,
+    suggestions_for_id: list[dict[str, Any]],
+    reasoning_heavy: bool,
+) -> bool:
+    for s in suggestions_for_id:
+        if not s.get("suggested_original"):
+            joined_zh = f"{s.get('translation', '')} {s.get('suggested_translation', '')}"
+            if _STAGE2_COT_LEAK_RE.search(joined_zh):
+                return True
+    if target_count > 1 and not suggestions_for_id and reasoning_heavy and isinstance(item, dict):
+        if coerce_bool(item.get("asr_suspect")):
+            stypes = {str(t).strip() for t in (item.get("suspect_types") or []) if str(t).strip()}
+            sreason = str(item.get("suspect_reason") or "").strip()
+            if ("semantic" in stypes) or ("asr_dual_mismatch" in stypes) or _has_non_rule_reason(sreason):
+                return True
+    return False
+
+
 def process_stage2_nearby_audio_batch_task(
     *,
     target_ids: list[str],
@@ -469,6 +495,7 @@ def process_stage2_nearby_audio_batch_task(
     apply_confidence_threshold: float,
     allow_neighbor_asr_fixes: bool = False,
     neighbor_apply_threshold: float = 0.95,
+    _retry_omitted_or_cot: bool = True,
 ) -> list[SegmentResult]:
     started = time.monotonic()
     if not target_ids:
@@ -567,6 +594,49 @@ def process_stage2_nearby_audio_batch_task(
             continue
         suggestions_by_id.setdefault(reviewed_id, []).append(normalized)
 
+    retry_reports: dict[str, dict[str, Any]] = {}
+    if _retry_omitted_or_cot:
+        usage_dict = _mimo_requests.usage_to_dict(usage)
+        comp_tok = int(usage_dict.get("completion_tokens") or 0)
+        reas_tok = int((usage_dict.get("completion_tokens_details") or {}).get("reasoning_tokens") or 0)
+        reasoning_heavy = (comp_tok > 0 and reas_tok > comp_tok * 0.70) or (
+            getattr(config, "max_tokens", 0) > 0 and comp_tok >= int(config.max_tokens * 0.80)
+        )
+        for sid in target_ids:
+            if _needs_stage2_single_retry(
+                sid,
+                target_count=len(target_ids),
+                item=translated.get(sid) if isinstance(translated.get(sid), dict) else None,
+                suggestions_for_id=suggestions_by_id.get(sid, []),
+                reasoning_heavy=reasoning_heavy,
+            ):
+                single_res = process_stage2_nearby_audio_batch_task(
+                    target_ids=[sid],
+                    client=client,
+                    config=config,
+                    segments=segments,
+                    translated=translated,
+                    glossary=glossary,
+                    clips_dir=clips_dir,
+                    context_subtitles=context_subtitles,
+                    padding_s=padding_s,
+                    max_glossary_entries=max_glossary_entries,
+                    max_retries=max_retries,
+                    base_delay=base_delay,
+                    max_delay=max_delay,
+                    keep_raw=keep_raw,
+                    apply_confidence_threshold=apply_confidence_threshold,
+                    allow_neighbor_asr_fixes=False,
+                    neighbor_apply_threshold=neighbor_apply_threshold,
+                    _retry_omitted_or_cot=False,
+                )
+                if single_res and single_res[0].report_item.get("status") == "completed":
+                    rep = single_res[0].report_item
+                    retry_sugs = rep.get("suggestions") or []
+                    if retry_sugs:
+                        suggestions_by_id[sid] = [s for s in retry_sugs if isinstance(s, dict)]
+                    retry_reports[sid] = rep
+
     glossary_term_signals = extract_glossary_term_signals(glossary)
 
     neighbor_updates: dict[str, dict[str, Any]] = {}
@@ -633,6 +703,8 @@ def process_stage2_nearby_audio_batch_task(
                 applied_evidence[reviewed_id] = application.evidence
                 updates[reviewed_id] = application.updates
         extra_report: dict[str, Any] = {}
+        if subtitle_id in retry_reports:
+            extra_report["single_retry_recovered"] = True
         if index == 0 and allow_neighbor_asr_fixes and (neighbor_updates or neighbor_rejections):
             updates.update(neighbor_updates)
             applied_evidence.update(neighbor_evidence)
@@ -778,10 +850,29 @@ def _resolve_complementary_speaker(
     if speaker_track is not None and members:
         scores = speaker_track.span_scores(abs_start_ms / 1000.0, abs_end_ms / 1000.0, pad=0.05)
         raw_members = list(getattr(speaker_track, "members", []) or [])
+        local_info = (getattr(speaker_track, "info", {}) or {}).get("local") or {}
+        abs_mid_s = ((abs_start_ms + abs_end_ms) / 2.0) / 1000.0
+        in_local = False
+        if clean_llm in members and isinstance(local_info, dict):
+            for span_s, span_e in local_info.get(clean_llm) or ():
+                if float(span_s) - 0.5 <= abs_mid_s <= float(span_e) + 0.5:
+                    in_local = True
+                    break
+        score_by_name = {
+            name: float(scores[idx])
+            for idx, name in enumerate(raw_members)
+            if name != OTHERS_SPEAKER
+        }
         ranked = sorted(
-            [(float(scores[idx]), name) for idx, name in enumerate(raw_members) if name != OTHERS_SPEAKER],
+            [(sc, name) for name, sc in score_by_name.items()],
             reverse=True,
         )
+        if clean_llm in members and clean_llm != parent_speaker:
+            llm_sc = score_by_name.get(clean_llm, -1.0)
+            if in_local and llm_sc > -0.5:
+                return clean_llm
+            if ranked and llm_sc <= -0.5 and ranked[0][0] < 0.22:
+                return clean_llm
         if ranked:
             if parent_speaker and ranked[0][1] == parent_speaker and len(ranked) >= 2:
                 return ranked[1][1]

@@ -501,9 +501,27 @@ def render_export_bytes(
     file_key: str,
     *,
     lang: str = "bilingual",
+    audio_mode: str = "clips",
 ) -> tuple[bytes, str]:
-    """Render bilingual or single-language SRT/ASS bytes for download, including historical runs."""
+    """Render bilingual/single-language SRT/ASS bytes or a zero-redundancy review ZIP."""
     from modules.official.common.asr_data import VALID_LANGUAGE_MODES, ASRData
+    from modules.official.stage_export.review_bundle import VALID_AUDIO_MODES, build_review_bundle_zip
+
+    if file_key == "review_bundle":
+        norm_audio = str(audio_mode or "clips").strip().lower()
+        if norm_audio not in VALID_AUDIO_MODES:
+            raise ValueError("invalid_review_audio_mode")
+        cached = run_dir / "work/export/review_bundle.zip"
+        ass_src = run_dir / "work/export/subtitles.ass"
+        if not ass_src.is_file():
+            ass_src = run_dir / "work/subtitles.ass"
+        norm_src = run_dir / "work/normalized_segments.json"
+        if norm_audio == "clips" and cached.is_file():
+            c_mtime = cached.stat().st_mtime
+            stale = any(p.is_file() and p.stat().st_mtime > c_mtime for p in (ass_src, norm_src))
+            if not stale:
+                return cached.read_bytes(), ".zip"
+        return build_review_bundle_zip(run_dir, audio_mode=norm_audio), ".zip"
 
     norm_lang = str(lang or "bilingual").strip().lower()
     if norm_lang not in VALID_LANGUAGE_MODES:

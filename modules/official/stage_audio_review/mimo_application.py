@@ -126,6 +126,8 @@ def evaluate_stage2_suggestion(
         current_original=current_original,
         suggested_original=suggested_original,
         ass_guard=ass_guard,
+        secondary_asr_alt=secondary_asr_alt,
+        confidence=confidence,
     )
     if not numeric_guard["accepted"]:
         return SuggestionApplication(

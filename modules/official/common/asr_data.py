@@ -398,7 +398,7 @@ def segment_duration(seg: ASRDataSeg) -> int:
 class DisplayDurationConfig:
     protected_short_min_duration: int = 120
     ordinary_subtitle_min_duration: int = 500
-    max_subtitle_display_duration: int = 8000
+    max_subtitle_display_duration: int = 12000
 
 
 DEFAULT_DISPLAY_DURATION = DisplayDurationConfig()

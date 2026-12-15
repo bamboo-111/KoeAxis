@@ -384,6 +384,20 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(st_html, 200)
         self.assertIn(b"revExportLang", html_bytes)
         self.assertIn(b"dl-lang", html_bytes)
+        self.assertIn(b"revDlBundle", html_bytes)
+        self.assertIn(b"review_bundle", html_bytes)
+
+        import io
+        import zipfile
+        st_zip, zip_bytes = self.e.call("GET", f"/api/jobs/{job['id']}/result?file=review_bundle&audio=none")
+        self.assertEqual(st_zip, 200)
+        with zipfile.ZipFile(io.BytesIO(zip_bytes), "r") as zf:
+            names = set(zf.namelist())
+            self.assertEqual(names, {"subtitles.ass", "evidence.json", "glossary.csv", "PROMPT.md"})
+            self.assertIn('model_reasoning_effort = "high"', zf.read("PROMPT.md").decode("utf-8"))
+
+        st_bad_audio, _ = self.e.call("GET", f"/api/jobs/{job['id']}/result?file=review_bundle&audio=full")
+        self.assertEqual(st_bad_audio, 400)
 
 
 if __name__ == "__main__":

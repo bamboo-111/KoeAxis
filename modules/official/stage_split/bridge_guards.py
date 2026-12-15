@@ -54,6 +54,39 @@ def extract_protected_short_responses(
     protected = protected_short_response_segments(source_segments, normalize_content=normalize_content)
     if not protected or not result_segments:
         return result_segments
+    standalone_result_items: list[dict[str, Any]] = []
+    for seg in result_segments:
+        norm = normalize_content(str(getattr(seg, "text", "")))
+        if norm not in SPLIT_PROTECTED_SHORT_RESPONSE_NORMALIZED:
+            continue
+        s_ms = segment_time_ms(getattr(seg, "start_time", None))
+        e_ms = segment_time_ms(getattr(seg, "end_time", None))
+        if s_ms is None or e_ms is None or e_ms <= s_ms:
+            continue
+        standalone_result_items.append({"normalized": norm, "start_ms": s_ms, "end_ms": e_ms})
+    if standalone_result_items:
+        pairs: list[tuple[int, int, int]] = []
+        for p_idx, p_item in enumerate(protected):
+            for r_idx, r_item in enumerate(standalone_result_items):
+                if r_item["normalized"] != p_item["normalized"]:
+                    continue
+                dist = segment_range_distance_ms(
+                    p_item["start_ms"], p_item["end_ms"], r_item["start_ms"], r_item["end_ms"]
+                )
+                if dist <= SPLIT_SHORT_RESPONSE_MAX_DISTANCE_MS:
+                    pairs.append((dist, p_idx, r_idx))
+        pairs.sort()
+        matched_p: set[int] = set()
+        matched_r: set[int] = set()
+        for _, p_idx, r_idx in pairs:
+            if p_idx in matched_p or r_idx in matched_r:
+                continue
+            matched_p.add(p_idx)
+            matched_r.add(r_idx)
+        if matched_p:
+            protected = [item for idx, item in enumerate(protected) if idx not in matched_p]
+        if not protected:
+            return result_segments
     output: list[Any] = []
     cursor = 0
     for segment in result_segments:
@@ -168,6 +201,8 @@ def split_text_part_by_protected_item(
     has_after_content = bool(normalize_content(after_text))
     if not has_before_content and not has_after_content:
         return [part]
+    if (item_end <= start_ms and has_before_content) or (item_start >= end_ms and has_after_content):
+        return [part]
     if not has_before_content and before_text:
         protected_text = before_text + protected_text
         before_text = ""
@@ -180,14 +215,16 @@ def split_text_part_by_protected_item(
     if has_before_content and not has_after_content and end_ms - start_ms >= 2:
         min_span = min(max(1, item_end - item_start), (end_ms - start_ms) // 2)
         eff_start = max(start_ms + 1, min(eff_start, end_ms - min_span))
-    if (has_before_content and eff_start <= start_ms) or (has_after_content and eff_end >= end_ms):
+    prot_start = eff_start if has_before_content else start_ms
+    prot_end = eff_end if has_after_content else end_ms
+    if (has_before_content and prot_start <= start_ms) or (has_after_content and prot_end >= end_ms):
         return [part]
     pieces: list[dict[str, Any]] = []
-    if has_before_content and eff_start > start_ms:
-        pieces.append({"text": before_text, "start_ms": start_ms, "end_ms": eff_start})
-    pieces.append({"text": protected_text, "start_ms": eff_start, "end_ms": max(eff_start + 1, eff_end)})
-    if has_after_content and end_ms > eff_end:
-        pieces.append({"text": after_text, "start_ms": eff_end, "end_ms": end_ms})
+    if has_before_content and prot_start > start_ms:
+        pieces.append({"text": before_text, "start_ms": start_ms, "end_ms": prot_start})
+    pieces.append({"text": protected_text, "start_ms": prot_start, "end_ms": max(prot_start + 1, prot_end)})
+    if has_after_content and end_ms > prot_end:
+        pieces.append({"text": after_text, "start_ms": prot_end, "end_ms": end_ms})
     return pieces
 
 

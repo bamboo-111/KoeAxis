@@ -66,6 +66,7 @@ def _normalize_export_email_variants(text: str) -> str:
         "トゲラジ togeradi@interfm.jp",
         text,
     )
+    text = re.sub(r"(?i)\bt-?o-?g-?e-?r-?a-?[djt]-?i\s*@\s*interfm\.jp\b", "togeradi@interfm.jp", text)
     text = re.sub(r"(?i)\btogera[jt]i\s*(?:@|at)\s*interfm\.jp\b", "togeradi@interfm.jp", text)
     text = re.sub(r"(?i)interfm\s*j\s*p", "interfm.jp", text)
     text = re.sub(r"(?i)interfmjp", "interfm.jp", text)
@@ -126,12 +127,23 @@ def _normalize_radio_fixed_terms(text: str) -> str:
         ("修理さん", "朱李さん"),
         ("秀利さん", "朱李さん"),
         ("手首さん", "朱李さん"),
+        ("朱里", "朱李"),
         ("ビナ", "仁菜"),
         ("薄色ディスプレイ", "薄采ディスプレイ"),
     )
     for source, target in replacements:
         text = text.replace(source, target)
     text = re.sub(r"(日本武道館[「『\s]*)衝撃の叫び", r"\1奏檄の叫", text)
+    text = re.sub(
+        r"(?i)HIROSHIMA\s*CONTI(?:-?NeW|NUE|NEW)\s*Fe?S(?:T)?\s*2026",
+        "HIROSHIMA CONTI-NeW FeS 2026",
+        text,
+    )
+    if re.search(r"(?:ワンマンライブ|K\s*アリーナ|トゲナシトゲアリ)", text):
+        text = re.sub(r"(?:輪廻|凛音)の輝き|りんねのかがやき", "凛音の耀", text)
+    text = re.sub(r"((?:理名|朱李|美怜|凪都|私と|トゲ)[^\n。！？]{0,4})由里", r"\1夕莉", text)
+    text = re.sub(r"(?<![一-龥ァ-ヴー])由里(?=さん|ちゃん|くん|の|と)", "夕莉", text)
+    text = re.sub(r"(?:[「『《]?InterFM[」』》]?\s*){2,}", "InterFM ", text)
     return text
 
 
@@ -510,4 +522,23 @@ def strip_display_punctuation(text: str) -> str:
         after = text[index + 1:].lstrip()[:1]
         if before.isalnum() and after.isalnum():
             characters.append(" ")
-    return re.sub(r"\s+", " ", "".join(characters)).strip()
+    cleaned_out = re.sub(r"\s+", " ", "".join(characters)).strip()
+    return _strip_dangling_edge_quotes(cleaned_out)
+
+
+_QUOTE_PAIRS = (("「", "」"), ("『", "』"), ("《", "》"), ("“", "”"))
+
+
+def _strip_dangling_edge_quotes(text: str) -> str:
+    cur = str(text or "").strip()
+    changed = True
+    while changed and cur:
+        changed = False
+        for op, cl in _QUOTE_PAIRS:
+            if cur.endswith(op) and cur.count(op) > cur.count(cl):
+                cur = cur[:-1].rstrip()
+                changed = True
+            if cur.startswith(cl) and cur.count(cl) > cur.count(op):
+                cur = cur[1:].lstrip()
+                changed = True
+    return cur

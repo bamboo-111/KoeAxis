@@ -6,6 +6,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -304,6 +305,89 @@ def _key(texts: Sequence[str]) -> str:
     return "".join(c for text in texts for c, _ in _norm_chars(text))
 
 
+_MEMBER_ALIASES: dict[str, tuple[str, ...]] = {
+    "理名": ("理名", "りな", "リナ"),
+    "夕莉": ("夕莉", "ゆり", "ユリ", "ユイ"),
+    "美怜": ("美怜", "みれい", "ミレイ"),
+    "凪都": ("凪都", "なつ", "ナツ"),
+    "朱李": ("朱李", "しゅり", "シュリ", "朱里"),
+}
+_POLITE_REPEAT_KEY_RE = re.compile(r"(?:ありがとう|こんにちは|こんばんは|お疲れ様|お願い)")
+_SENO_OTSUTOGE_RE = re.compile(r"^([\s「『]*せー?の[\s、，！!]*)(おつ(?:トゲ|とげ).*)$")
+_HANDOFF_ZH_SEPS_RE = re.compile(r"(?:和|与|、|\s+)")
+_SENO_ZH_RE = re.compile(r"^(\s*(?:预备|准备|一二|来)[!！。、，,\s]*)(.+)$")
+
+
+def _member_alt_pattern(member: str) -> str:
+    aliases = _MEMBER_ALIASES.get(member, (member,))
+    return "|".join(re.escape(a) for a in aliases)
+
+
+def _deterministic_handoff_cut_offsets(text: str, members: Sequence[str]) -> list[int]:
+    """Find character offsets where fixed multi-speaker handoffs (`Aと Bでした`, `せーの おつトゲ`) split cleanly."""
+    offsets: list[int] = []
+    if len(members) >= 2 and text:
+        clean_members = [m for m in members if m != OTHERS_SPEAKER]
+        for ma in clean_members:
+            pat_a = _member_alt_pattern(ma)
+            for mb in clean_members:
+                if mb == ma:
+                    continue
+                pat_b = _member_alt_pattern(mb)
+                rx = re.compile(rf"(?:{pat_a})と[\s、，]*(?=(?:{pat_b})(?:です|でした))")
+                for m in rx.finditer(text):
+                    pos = m.end()
+                    if 0 < pos < len(text) and text[pos:].strip():
+                        offsets.append(pos)
+    m_seno = _SENO_OTSUTOGE_RE.match(text)
+    if m_seno and 0 < m_seno.start(2) < len(text):
+        offsets.append(m_seno.start(2))
+    return sorted(set(offsets))
+
+
+def _split_bilingual_pair_text(orig_left: str, orig_right: str, translated: str, members: Sequence[str]) -> tuple[str, str]:
+    zh = str(translated or "").strip()
+    if not zh:
+        return "", ""
+    m_seno = _SENO_OTSUTOGE_RE.match(orig_left + orig_right)
+    if m_seno:
+        m_zh = _SENO_ZH_RE.match(zh)
+        if m_zh and m_zh.group(2).strip():
+            return m_zh.group(1).strip(" ，,、"), m_zh.group(2).strip()
+    # Two-member `<A>と` / `<B>です(でした)` handoff (match kanji or kana aliases of member B)
+    clean_members = [m for m in members if m != OTHERS_SPEAKER]
+    for mb in clean_members:
+        aliases_b = _MEMBER_ALIASES.get(mb, (mb,))
+        if any(a in orig_right for a in aliases_b) and mb in zh:
+            idx = zh.rfind(mb)
+            if idx > 0:
+                left_zh = zh[:idx].rstrip()
+                right_zh = zh[idx:].strip()
+                if left_zh and right_zh:
+                    return left_zh, right_zh
+    # Repeated phrase or multi-clause whitespace/comma split
+    parts = [p.strip() for p in re.split(r"[\s，,、]+", zh) if p.strip()]
+    if len(parts) == 2:
+        return parts[0], parts[1]
+    if len(parts) > 2:
+        total = max(1, len(orig_left) + len(orig_right))
+        ratio = len(orig_left) / total
+        target_chars = round(len(zh) * ratio)
+        best_split = 1
+        acc = 0
+        best_diff = 10**9
+        for idx in range(1, len(parts)):
+            acc += len(parts[idx - 1])
+            diff = abs(acc - target_chars)
+            if diff < best_diff:
+                best_diff = diff
+                best_split = idx
+        return " ".join(parts[:best_split]), " ".join(parts[best_split:])
+    if _POLITE_REPEAT_KEY_RE.search(orig_left) and _POLITE_REPEAT_KEY_RE.search(orig_right) and len(zh) <= 8:
+        return zh, zh
+    return zh, ""
+
+
 def repeat_cuts(
     token_texts: Sequence[str],
     scores: np.ndarray,
@@ -342,7 +426,8 @@ def repeat_cuts(
     for k, i, m in chosen:
         left = cue_speaker(scores[i:k], range(scores.shape[1]))
         right = cue_speaker(scores[k:m], range(scores.shape[1]))
-        if left.speaker != right.speaker and min(left.margin, right.margin) >= min_margin:
+        eff_margin = min(min_margin, 0.04) if _POLITE_REPEAT_KEY_RE.search(_key(token_texts[i:k])) else min_margin
+        if left.speaker != right.speaker and min(left.margin, right.margin) >= eff_margin:
             out.append(k)
     return sorted(out)
 
@@ -467,6 +552,7 @@ class SpeakerAssigner:
         new_cue: Callable[[str, int, int], Any],
         *,
         voice_runs: bool = True,
+        min_piece_ms: int = 0,
     ) -> tuple[list[Any], int]:
         """Cut cues at confident speaker changes without slicing inside Japanese words or after opening brackets."""
         if len(self.members) < 2:
@@ -497,16 +583,63 @@ class SpeakerAssigner:
                     continue
                 bounds.append((pos, self.token_times[idx[chosen_idx - 1]][1], self.token_times[idx[chosen_idx]][0]))
                 last = pos
+            for hand_pos in _deterministic_handoff_cut_offsets(text, self.members):
+                if any(abs(existing_pos - hand_pos) <= 2 for existing_pos, _, _ in bounds):
+                    continue
+                if not text[:hand_pos].strip() or not text[hand_pos:].strip():
+                    continue
+                tok_hit = next(
+                    (
+                        ti
+                        for ti in range(1, len(idx))
+                        if where[idx[ti]] is not None and abs(where[idx[ti]][1] - hand_pos) <= 1
+                    ),
+                    None,
+                )
+                if tok_hit is not None:
+                    prev_end_ms = self.token_times[idx[tok_hit - 1]][1]
+                    next_start_ms = self.token_times[idx[tok_hit]][0]
+                else:
+                    ratio = hand_pos / max(1, len(text))
+                    cut_ms = int(cue.start_time) + round((int(cue.end_time) - int(cue.start_time)) * ratio)
+                    prev_end_ms = cut_ms
+                    next_start_ms = cut_ms
+                bounds.append((hand_pos, prev_end_ms, next_start_ms))
+            bounds.sort(key=lambda item: item[0])
+            dedup_bounds: list[tuple[int, int, int]] = []
+            prev_p = 0
+            for pos, pe, ns in bounds:
+                if pos > prev_p and text[prev_p:pos].strip() and text[pos:].strip():
+                    dedup_bounds.append((pos, pe, ns))
+                    prev_p = pos
+            bounds = dedup_bounds
             if not bounds:
                 out.append(cue)
                 continue
+            orig_zh = str(getattr(cue, "translated_text", "") or "").strip()
             start_char, start_ms = 0, int(cue.start_time)
+            cue_end_ms = int(cue.end_time)
+            piece_items: list[tuple[str, int, int]] = []
             for pos, prev_end, next_start in bounds:
-                end_ms = max(min(prev_end, next_start), start_ms + 1)
-                out.append(new_cue(text[start_char:pos].strip(), start_ms, end_ms))
-                start_char, start_ms = pos, max(next_start, end_ms)
-                cuts += 1
-            out.append(new_cue(text[start_char:].strip(), start_ms, max(int(cue.end_time), start_ms + 1)))
+                clamped_next = min(max(next_start, start_ms + 1), max(start_ms + 1, cue_end_ms - 1))
+                end_ms = max(min(prev_end, clamped_next), start_ms + 1)
+                piece_items.append((text[start_char:pos].strip(), start_ms, end_ms))
+                start_char, start_ms = pos, min(max(clamped_next, end_ms), max(end_ms, cue_end_ms - 1))
+            piece_items.append((text[start_char:].strip(), start_ms, max(cue_end_ms, start_ms + 1)))
+            if min_piece_ms > 0 and any(pe - ps < min_piece_ms for _, ps, pe in piece_items):
+                out.append(cue)
+                continue
+            cuts += len(piece_items) - 1
+            if len(piece_items) == 2 and orig_zh:
+                zh_l, zh_r = _split_bilingual_pair_text(piece_items[0][0], piece_items[1][0], orig_zh, self.members)
+                piece_zhs = [zh_l, zh_r]
+            else:
+                piece_zhs = [orig_zh if i == 0 else "" for i in range(len(piece_items))] if orig_zh else [""] * len(piece_items)
+            for (ptxt, ps, pe), pzh in zip(piece_items, piece_zhs, strict=True):
+                created = new_cue(ptxt, ps, pe)
+                if pzh and hasattr(created, "translated_text") and not getattr(created, "translated_text", ""):
+                    created.translated_text = pzh
+                out.append(created)
         return out, cuts
 
 
