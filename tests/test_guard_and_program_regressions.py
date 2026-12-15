@@ -1935,5 +1935,177 @@ class RinaFlashAndGuardRegressionTests(unittest.TestCase):
                 self.assertEqual(ev_al["alignment_anomalies"][0]["segment_id"], "segment_000002")
                 self.assertEqual(ev_al["alignment_anomalies"][0]["unknown_count"], 2)
 
+    def test_dual_mode_failover_pool_and_ai_studio_safety(self) -> None:
+        from types import SimpleNamespace
+        from unittest import mock
+
+        from modules.official.provider_text_llm import gemini_native, llm_client
+        from modules.official.provider_text_llm.exceptions import LLMAuthError, LLMRateLimitError
+        from modules.official.provider_text_llm.telemetry import (
+            GeminiSlotPool,
+            is_accepted_gemini_model,
+            read_gemini_slots,
+            resolve_llm_workers,
+        )
+
+        self.assertTrue(is_accepted_gemini_model("gemini-4-hydrogen"))
+        self.assertTrue(is_accepted_gemini_model("gemini-4-hydrogen-xhigh"))
+        self.assertTrue(is_accepted_gemini_model("gemini-3.1-pro-preview"))
+        self.assertFalse(is_accepted_gemini_model("gpt-4o"))
+
+        ai_payload = gemini_native.build_payload(
+            [{"role": "user", "content": "hi"}],
+            temperature=0.0,
+            require_json=False,
+            disable_thinking=False,
+            extra_body={"reasoning_effort": "medium"},
+            max_tokens=16,
+            base_url="https://generativelanguage.googleapis.com/v1beta",
+        )
+        self.assertIn("safetySettings", ai_payload)
+        self.assertEqual(ai_payload["generationConfig"]["thinkingConfig"]["thinkingLevel"], "medium")
+        relay_payload = gemini_native.build_payload(
+            [{"role": "user", "content": "hi"}],
+            temperature=0.0,
+            require_json=False,
+            disable_thinking=False,
+            extra_body={"reasoning_effort": "medium"},
+            max_tokens=16,
+            base_url="https://113.20.8.48/v1beta",
+        )
+        self.assertNotIn("safetySettings", relay_payload)
+
+        fake_env = {
+            "GEMINI_API_KEY": "ai-k1",
+            "GEMINI_BASE_URL": "https://generativelanguage.googleapis.com/v1beta",
+            "GEMINI_MODEL": "gemini-4-hydrogen",
+            "GEMINI_CONCURRENCY": "2",
+            "GEMINI_API_KEY_1": "ai-k2",
+            "GEMINI_CONCURRENCY_1": "2",
+            "GEMINI_API_KEY_2": "relay-k1",
+            "GEMINI_BASE_URL_2": "https://113.20.8.48/v1beta",
+            "GEMINI_MODEL_2": "gemini-4-hydrogen-xhigh",
+            "GEMINI_CONCURRENCY_2": "4",
+        }
+        fake_api = SimpleNamespace(
+            declaration={"environment": list(fake_env.keys())},
+            environment=lambda k, d="": fake_env.get(k, d),
+            config_view={"entries": {}},
+        )
+        slots, before = read_gemini_slots(fake_api)
+        self.assertEqual(before, "gemini-4-hydrogen")
+        self.assertEqual(len(slots), 3)
+        self.assertEqual(slots[1]["base"], "https://generativelanguage.googleapis.com/v1beta")
+        self.assertEqual(slots[1]["model"], "gemini-4-hydrogen")
+        self.assertEqual(slots[2]["model"], "gemini-4-hydrogen-xhigh")
+        # Tier 0 concurrency is 2 + 2 = 4 (does not add relay concurrency=4)
+        self.assertEqual(resolve_llm_workers(fake_api, slots), 4)
+
+        now = [100.0]
+        pool = GeminiSlotPool(
+            [
+                {
+                    "name": "gemini",
+                    "base": "https://generativelanguage.googleapis.com/v1beta",
+                    "key": "ai-secret-1",
+                    "model": "gemini-4-hydrogen",
+                    "concurrency": 2,
+                },
+                {
+                    "name": "gemini_1",
+                    "base": "https://113.20.8.48/v1beta",
+                    "key": "relay-secret-1",
+                    "model": "gemini-4-hydrogen-xhigh",
+                    "concurrency": 4,
+                },
+            ],
+            time_fn=lambda: now[0],
+        )
+
+        called: list[tuple[str, str]] = []
+
+        def fake_gen(*, base_url, api_key, model, payload, timeout, transport=None):
+            called.append((base_url, model))
+            if "googleapis.com" in base_url:
+                raise LLMRateLimitError(detail="429 quota")
+            msg = SimpleNamespace(content='{"ok": true}', role="assistant")
+            ch = SimpleNamespace(index=0, finish_reason="stop", message=msg)
+            usage = SimpleNamespace(prompt_tokens=1, completion_tokens=1, total_tokens=2)
+            return SimpleNamespace(id="1", model=model, choices=[ch], usage=usage)
+
+        with mock.patch.object(llm_client, "gemini_generate_content", side_effect=fake_gen):
+            resp = llm_client.call_llm(
+                [{"role": "user", "content": "hi"}],
+                model="gemini-4-hydrogen",
+                temperature=0.0,
+                base_url="https://generativelanguage.googleapis.com/v1beta",
+                api_key="ai-secret-1",
+                slot_pool=pool,
+            )
+            self.assertEqual(resp.model, "gemini-4-hydrogen-xhigh")
+            # Primary is now in 60s cooldown, so next call goes directly to relay without hitting AI Studio
+            resp2 = llm_client.call_llm(
+                [{"role": "user", "content": "hi2"}],
+                model="gemini-4-hydrogen",
+                temperature=0.0,
+                base_url="https://generativelanguage.googleapis.com/v1beta",
+                api_key="ai-secret-1",
+                slot_pool=pool,
+            )
+            self.assertEqual(resp2.model, "gemini-4-hydrogen-xhigh")
+        self.assertEqual(
+            called,
+            [
+                ("https://generativelanguage.googleapis.com/v1beta", "gemini-4-hydrogen"),
+                ("https://113.20.8.48/v1beta", "gemini-4-hydrogen-xhigh"),
+                ("https://113.20.8.48/v1beta", "gemini-4-hydrogen-xhigh"),
+            ],
+        )
+        self.assertEqual(pool.summary()["fallback_count"], 1)
+
+        # After cooldown expires, AI Studio is retried first
+        now[0] += 65.0
+        pool2_calls: list[str] = []
+
+        def fake_ok(*, base_url, api_key, model, payload, timeout, transport=None):
+            pool2_calls.append(model)
+            msg = SimpleNamespace(content='{"ok": true}', role="assistant")
+            ch = SimpleNamespace(index=0, finish_reason="stop", message=msg)
+            usage = SimpleNamespace(prompt_tokens=1, completion_tokens=1, total_tokens=2)
+            return SimpleNamespace(id="2", model=model, choices=[ch], usage=usage)
+
+        with mock.patch.object(llm_client, "gemini_generate_content", side_effect=fake_ok):
+            resp3 = llm_client.call_llm(
+                [{"role": "user", "content": "hi3"}],
+                model="gemini-4-hydrogen",
+                temperature=0.0,
+                base_url="https://generativelanguage.googleapis.com/v1beta",
+                api_key="ai-secret-1",
+                slot_pool=pool,
+            )
+            self.assertEqual(resp3.model, "gemini-4-hydrogen")
+        self.assertEqual(pool2_calls, ["gemini-4-hydrogen"])
+
+        # content_filter empty primary also fails over to backup
+        cf_calls: list[str] = []
+        pool_cf = GeminiSlotPool(
+            [
+                {"name": "g0", "base": "https://generativelanguage.googleapis.com/v1beta", "key": "k0", "model": "gemini-4-hydrogen", "concurrency": 2},
+                {"name": "g1", "base": "https://113.20.8.48/v1beta", "key": "k1", "model": "gemini-4-hydrogen-xhigh", "concurrency": 4},
+            ]
+        )
+
+        def run_cf(slot):
+            cf_calls.append(slot["model"])
+            if "googleapis.com" in slot["base"]:
+                return SimpleNamespace(choices=[SimpleNamespace(finish_reason="content_filter", message=SimpleNamespace(content=None))])
+            return SimpleNamespace(choices=[SimpleNamespace(finish_reason="stop", message=SimpleNamespace(content="ok"))])
+
+        self.assertEqual(pool_cf.execute(run_cf).choices[0].message.content, "ok")
+        self.assertEqual(cf_calls, ["gemini-4-hydrogen", "gemini-4-hydrogen-xhigh"])
+
+        # Auth error cools down for 600s
+        self.assertGreaterEqual(pool_cf.record_failure(0, LLMAuthError(detail="HTTP 403")), 600.0)
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

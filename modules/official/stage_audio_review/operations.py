@@ -600,6 +600,9 @@ def _execute_audio(
             "artifact": "stages/audio-openai/experiments/mimo-proofread/mimo_proofread_segments.json",
             "argv": None,
         })
+        slot_pool = getattr(getattr(getattr(client, "chat", None), "completions", None), "slot_pool", None)
+        if slot_pool is not None and callable(getattr(slot_pool, "summary", None)):
+            report["routing"] = slot_pool.summary()
         if capture.reuse_loaded:
             report["responses_reused"] = capture.reused
             report["requests_added"] = capture.completed

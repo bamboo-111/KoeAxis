@@ -480,6 +480,7 @@ def _execute_split(
             report["detail"] = "explicit upstream consumed; not a chain pass"
         return report
 
+    slot_pool: GeminiSlotPool | None = None
     try:
         capture.install()
         work, copied = _prepare(
@@ -505,7 +506,7 @@ def _execute_split(
             prompt_limit_ratio=0.8,
             disable_thinking=False,
             llm_extra_body={"reasoning_effort": reasoning_effort} if reasoning_effort else None,
-            timeout=300.0 if model_sent.endswith("-xhigh") else 180.0,
+            timeout=300.0 if model_sent.startswith("gemini-4-") else 180.0,
             split_mode="rule",
             split_boundaries="bunsetsu",
             speaker_enroll=None if speaker is None else speaker["enroll"],
@@ -537,8 +538,9 @@ def _execute_split(
             "failures": capture.failures,
             "circuit_open": capture.circuit_open,
             "model_before": before,
-            "reasoning_effort": reasoning_effort or "xhigh",
+            "reasoning_effort": reasoning_effort or ("medium" if model_sent.startswith("gemini-4-") else "high"),
             "endpoint": endpoint_view(slots[0]["base"]),
+            "routing": slot_pool.summary() if slot_pool is not None else None,
             "inputs": copied,
             "counts": counts,
             "calls": capture.calls,
@@ -563,8 +565,9 @@ def _execute_split(
             "failures": capture.failures,
             "circuit_open": True,
             "model_before": before,
-            "reasoning_effort": reasoning_effort or "xhigh",
+            "reasoning_effort": reasoning_effort or ("medium" if model_sent.startswith("gemini-4-") else "high"),
             "endpoint": endpoint_view(slots[0]["base"]),
+            "routing": slot_pool.summary() if slot_pool is not None else None,
             "inputs": copied,
             "calls": capture.calls,
             "tokens": {"prompt_tokens": capture.tokens_in, "completion_tokens": capture.tokens_out},
@@ -665,7 +668,7 @@ class Implementation:
                 api,
                 "split_reasoning_effort",
                 "KOEAXIS_SPLIT_REASONING_EFFORT",
-                default="medium" if sent.endswith("-xhigh") else "",
+                default="medium" if sent.startswith("gemini-4-") else "",
             )
         except ModuleError as exc:
             return {"report": _bound_failure(output, repeat, "invalid_config", str(exc))}, []

@@ -148,6 +148,18 @@ class Handler(BaseHTTPRequestHandler):
                     )
                 if len(parts) == 4 and method == "DELETE":
                     return self.send(200, {"deleted": app.auth.revoke_invite(parts[3])})
+            if parts[1:3] == ["admin", "llm-routes"]:
+                if principal["role"] != "admin":
+                    return self.send(403, {"error": "forbidden"})
+                if len(parts) == 3 and method == "GET":
+                    return self.send(200, app.llm_routes.public_view(os.environ))
+                if len(parts) == 3 and method == "PUT":
+                    app.llm_routes.update(self._read_json(), updated_by=principal["username"])
+                    return self.send(200, app.llm_routes.public_view(os.environ))
+                if len(parts) == 4 and parts[3] == "test" and method == "POST":
+                    raw_len = int(self.headers.get("Content-Length", "0") or 0)
+                    draft = self._read_json() if raw_len > 0 else None
+                    return self.send(200, app.llm_routes.test_routes(os.environ, draft=draft))
 
             if parts[1:] == ["options"] and method == "GET":
                 return self.send(200, app.options())

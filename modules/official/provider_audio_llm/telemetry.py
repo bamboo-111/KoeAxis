@@ -634,62 +634,72 @@ class _GeminiNativeAudioCompletions:
         custom_schema = extra_body.pop("response_schema", None)
         if self.reasoning_effort and "reasoning_effort" not in extra_body:
             extra_body["reasoning_effort"] = self.reasoning_effort
-        active_base, active_key = self.slot_pool.acquire_slot() if self.slot_pool is not None else (self.base_url, self.api_key)
-        norm_root = gemini_native.native_api_root(active_base)
-        endpoint_key = (norm_root, model)
-        with llm_client._SCHEMA_UNSUPPORTED_LOCK:
-            schema_blocked = endpoint_key in llm_client._SCHEMA_UNSUPPORTED_ENDPOINTS
-        use_schema = None if schema_blocked else (custom_schema or AUDIO_REVIEW_RESPONSE_SCHEMA)
-        system_text = "\n".join(
-            str(m.get("content") or "")
-            for m in messages
-            if isinstance(m, dict) and m.get("role") in {"system", "developer"}
-        )
-        cached_name = (
-            gemini_native.ensure_cached_content(base_url=norm_root, api_key=active_key, model=model, system_text=system_text)
-            if system_text
-            else None
-        )
-        payload = gemini_native.build_payload(
-            messages,
-            temperature=temperature,
-            require_json=True,
-            disable_thinking=False,
-            extra_body=extra_body or None,
-            max_tokens=int(max_tokens) if max_tokens is not None else None,
-            response_schema=use_schema,
-            cached_content=cached_name,
-        )
-        try:
-            return gemini_native.generate_content(
-                base_url=active_base,
-                api_key=active_key,
-                model=model,
-                payload=payload,
-                timeout=self.timeout,
-            )
-        except LLMConnectionError as exc:
-            if use_schema is None or not gemini_native._schema_error_text(exc):
-                raise
+
+        def _invoke_slot(slot: dict[str, Any] | None) -> Any:
+            active_base = str(slot.get("base") if slot else self.base_url)
+            active_key = str(slot.get("key") if slot else self.api_key)
+            active_model = str((slot.get("model") if slot else "") or model)
+            norm_root = gemini_native.native_api_root(active_base)
+            endpoint_key = (norm_root, active_model)
             with llm_client._SCHEMA_UNSUPPORTED_LOCK:
-                llm_client._SCHEMA_UNSUPPORTED_ENDPOINTS.add(endpoint_key)
-            fallback_payload = gemini_native.build_payload(
+                schema_blocked = endpoint_key in llm_client._SCHEMA_UNSUPPORTED_ENDPOINTS
+            use_schema = None if schema_blocked else (custom_schema or AUDIO_REVIEW_RESPONSE_SCHEMA)
+            system_text = "\n".join(
+                str(m.get("content") or "")
+                for m in messages
+                if isinstance(m, dict) and m.get("role") in {"system", "developer"}
+            )
+            cached_name = (
+                gemini_native.ensure_cached_content(base_url=norm_root, api_key=active_key, model=active_model, system_text=system_text)
+                if system_text
+                else None
+            )
+            payload = gemini_native.build_payload(
                 messages,
                 temperature=temperature,
                 require_json=True,
                 disable_thinking=False,
                 extra_body=extra_body or None,
                 max_tokens=int(max_tokens) if max_tokens is not None else None,
-                response_schema=None,
+                response_schema=use_schema,
                 cached_content=cached_name,
-            )
-            return gemini_native.generate_content(
                 base_url=active_base,
-                api_key=active_key,
-                model=model,
-                payload=fallback_payload,
-                timeout=self.timeout,
             )
+            try:
+                return gemini_native.generate_content(
+                    base_url=active_base,
+                    api_key=active_key,
+                    model=active_model,
+                    payload=payload,
+                    timeout=self.timeout,
+                )
+            except LLMConnectionError as exc:
+                if use_schema is None or not gemini_native._schema_error_text(exc):
+                    raise
+                with llm_client._SCHEMA_UNSUPPORTED_LOCK:
+                    llm_client._SCHEMA_UNSUPPORTED_ENDPOINTS.add(endpoint_key)
+                fallback_payload = gemini_native.build_payload(
+                    messages,
+                    temperature=temperature,
+                    require_json=True,
+                    disable_thinking=False,
+                    extra_body=extra_body or None,
+                    max_tokens=int(max_tokens) if max_tokens is not None else None,
+                    response_schema=None,
+                    cached_content=cached_name,
+                    base_url=active_base,
+                )
+                return gemini_native.generate_content(
+                    base_url=active_base,
+                    api_key=active_key,
+                    model=active_model,
+                    payload=fallback_payload,
+                    timeout=self.timeout,
+                )
+
+        if self.slot_pool is not None:
+            return self.slot_pool.execute(_invoke_slot)
+        return _invoke_slot(None)
 
 
 class GeminiNativeAudioClient:
@@ -746,11 +756,21 @@ def resolve_audio_backend(api: Any) -> dict[str, Any]:
     env_model = _declared_env(api, "KOEAXIS_AUDIO_REVIEW_MODEL", "")
     raw_model = str(cfg_model if cfg_model not in (None, "") else (env_model or gem_before)).strip()
     sent = correct_gemini_model(raw_model)
+    if (cfg_model not in (None, "") or env_model) and slots:
+        from urllib.parse import urlparse
+        t0_host = (urlparse(slots[0]["base"]).netloc or "").lower()
+        t0_model = slots[0].get("model") or ""
+        slots = [
+            {**s, "model": sent}
+            if ((urlparse(s["base"]).netloc or "").lower(), s.get("model") or "") == (t0_host, t0_model)
+            else dict(s)
+            for s in slots
+        ]
     effort = resolve_stage_reasoning_effort(
         api,
         "audio_review_reasoning_effort",
         "KOEAXIS_AUDIO_REVIEW_REASONING_EFFORT",
-        default="high" if sent.endswith("-xhigh") else "",
+        default="high" if sent.startswith("gemini-4-") else "",
     )
     slot = slots[0] if slots else None
     workers = resolve_audio_workers(api, slots)

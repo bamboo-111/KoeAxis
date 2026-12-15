@@ -507,23 +507,19 @@ class SubtitleTranslator:
                 break
 
             try:
-                active_base, active_key = (
-                    self.slot_pool.acquire_slot()
-                    if self.slot_pool is not None
-                    else (self.llm_config.base_url, self.llm_config.api_key)
-                )
                 response_schema = self._build_chunk_response_schema(subtitle_dict)
                 response = call_llm(
                     messages=messages,
                     model=self.llm_config.model,
                     temperature=0.3,
-                    base_url=active_base,
-                    api_key=active_key,
+                    base_url=self.llm_config.base_url,
+                    api_key=self.llm_config.api_key,
                     disable_thinking=self.llm_config.disable_thinking,
                     require_json=True,
                     llm_extra_body=self.llm_config.llm_extra_body,
                     timeout=self.llm_config.timeout,
                     response_schema=response_schema,
+                    slot_pool=self.slot_pool,
                 )
             except LLMRateLimitError as exc:
                 logger.warning(

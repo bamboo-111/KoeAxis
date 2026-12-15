@@ -713,10 +713,105 @@
             <input type="text" id="invNote" placeholder="备注（如：组员姓名）" style="flex:1;min-width:120px">
             <button type="button" class="primary sm" id="invMakeBtn">生成并复制</button>
           </div>
-          <div class="muted" id="invMsg" style="margin-top:8px"></div>
+        <div class="muted" id="invMsg" style="margin-top:8px"></div>
           <div class="mini-list" id="invList"></div>
           <div class="muted" id="userList" style="margin-top:12px"></div>
         </div>
+      </div>
+
+      <div class="card" id="llmRoutesBox" hidden style="margin-top:14px">
+        <div class="card-head">
+          <div>
+            <h2>API 线路与密钥（双模式故障转移）</h2>
+            <div class="muted" id="routeEffSummary" style="margin-top:2px">加载中...</div>
+          </div>
+          <span class="pill ai">管理员 · 保存即刻生效</span>
+        </div>
+
+        <div class="field-gap">
+          <label class="field" for="routeMode">路由策略</label>
+          <select id="routeMode">
+            <option value="failover">双模式：优先 Google AI Studio，报错自动回退备用中转</option>
+            <option value="aistudio_only">仅使用 Google AI Studio</option>
+            <option value="relay_only">仅使用备用中转线路</option>
+          </select>
+        </div>
+
+        <div class="grid-2" style="margin-top:14px">
+          <div class="inset-box">
+            <div class="row between" style="margin-bottom:8px">
+              <h3>主线路 · Google AI Studio</h3>
+              <span class="pill" id="aiKeyState">未填写</span>
+            </div>
+            <div class="field-gap">
+              <label class="field" for="aiKeys">API Key（支持多 Key 每行一个，留空保存则保留现有 Key）</label>
+              <textarea id="aiKeys" rows="2" class="mono" placeholder="粘贴 AIza... 开头的 Google AI Studio Key"></textarea>
+              <div class="row between" style="margin-top:6px">
+                <span class="muted mono" id="aiMasked"></span>
+                <button type="button" class="ghost danger-ghost sm" id="aiClearBtn">清空已存 Key</button>
+              </div>
+            </div>
+            <div class="grid-2" style="margin-top:8px">
+              <div>
+                <label class="field" for="aiModel">默认模型</label>
+                <input type="text" id="aiModel" value="gemini-4-hydrogen">
+              </div>
+              <div>
+                <label class="field" for="aiConc">并发数 (1–16)</label>
+                <input type="text" id="aiConc" value="2">
+              </div>
+            </div>
+            <div class="field-gap">
+              <label class="field" for="aiBaseUrl">API 端点</label>
+              <input type="text" id="aiBaseUrl" value="https://generativelanguage.googleapis.com/v1beta">
+            </div>
+          </div>
+
+          <div class="inset-box">
+            <div class="row between" style="margin-bottom:8px">
+              <h3>备用线路 · 报错自动回退中转</h3>
+              <span class="pill" id="relayState">检测中</span>
+            </div>
+            <label class="inline" style="margin-top:4px">
+              <input type="checkbox" id="relayUseSrv" checked>
+              <span>自动继承服务器现网中转（免找旧 Key / 配置文件）</span>
+            </label>
+            <div class="muted mono" id="relaySrvInfo" style="margin-top:6px"></div>
+            <div id="relayCustomBox" hidden style="margin-top:10px">
+              <div class="field-gap">
+                <label class="field" for="relayBaseUrl">自定义中转 Base URL</label>
+                <input type="text" id="relayBaseUrl" placeholder="https://example.com/v1beta">
+              </div>
+              <div class="grid-2" style="margin-top:8px">
+                <div>
+                  <label class="field" for="relayModel">中转模型</label>
+                  <input type="text" id="relayModel" value="gemini-4-hydrogen-xhigh">
+                </div>
+                <div>
+                  <label class="field" for="relayConc">并发数 (1–16)</label>
+                  <input type="text" id="relayConc" value="4">
+                </div>
+              </div>
+              <div class="field-gap">
+                <label class="field" for="relayKey">自定义中转 API Key（留空保留原值）</label>
+                <input type="password" id="relayKey" placeholder="输入备用中转 Key">
+                <div class="row between" style="margin-top:4px">
+                  <span class="muted mono" id="relayMasked"></span>
+                  <button type="button" class="ghost danger-ghost sm" id="relayClearBtn">清空</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="row between" style="margin-top:14px">
+          <div class="row">
+            <button type="button" class="accent-soft sm" id="routeTestBtn">一键测试主/备连通</button>
+            <span class="muted" id="routeMsg"></span>
+          </div>
+          <button type="button" class="primary sm" id="routeSaveBtn">保存并立即生效</button>
+        </div>
+        <div class="mini-list" id="routeProbeResult"></div>
       </div>
     </section>
   </main>
@@ -743,6 +838,10 @@ const ERR_TEXT = {
   too_many_attempts: "失败次数过多，请 5 分钟后再试",
   forbidden: "需要管理员权限",
   no_speech_detected: "未检测到可识别语音（请确认音视频含有效对白）",
+  invalid_llm_mode: "无效的路由策略",
+  invalid_llm_url: "API 端点 URL 格式不正确（须为 http/https）",
+  invalid_llm_model: "模型名称未通过校验（请使用受支持的 Gemini 模型 ID）",
+  invalid_llm_concurrency: "并发数须为 1～16 的整数",
 };
 const errMsg = (code) => ERR_TEXT[code] || code || "请求失败";
 
@@ -920,7 +1019,133 @@ async function loadAdminPanel() {
     $("userList").textContent = "已注册成员（" + d.users.length + "）：" +
       (d.users.map((u) => `@${u.username}${u.role === "admin" ? "(管理员)" : ""}`).join("、") || "无");
   } catch (e) { $("invMsg").textContent = e.message; }
+  await loadLlmRoutes();
 }
+
+function renderLlmRoutes(d) {
+  $("routeMode").value = d.mode || "failover";
+  $("routeEffSummary").textContent = d.effective_summary || "";
+  $("aiBaseUrl").value = d.aistudio?.base_url || "https://generativelanguage.googleapis.com/v1beta";
+  $("aiModel").value = d.aistudio?.model || "gemini-4-hydrogen";
+  $("aiConc").value = String(d.aistudio?.concurrency || 2);
+  const kc = d.aistudio?.key_count || 0;
+  $("aiKeyState").textContent = kc ? `已存 ${kc} 个 Key` : "未填写";
+  $("aiKeyState").className = "pill " + (kc ? "ok" : "warn");
+  $("aiMasked").textContent = kc ? ("已保存：" + (d.aistudio.masked_keys || []).join(" · ")) : "尚未保存 AI Studio Key";
+
+  const useSrv = d.relay?.use_server_env !== false;
+  $("relayUseSrv").checked = useSrv;
+  $("relayCustomBox").hidden = useSrv;
+  const srv = d.server_relay || {};
+  $("relayState").textContent = useSrv ? (srv.detected ? "已继承现网中转" : "未检测到中转") : (d.relay?.has_custom_key ? "自定义已配" : "自定义未配");
+  $("relayState").className = "pill " + ((useSrv && srv.detected) || (!useSrv && d.relay?.has_custom_key) ? "ok" : "warn");
+  $("relaySrvInfo").textContent = srv.detected
+    ? `服务器现网中转：${srv.host} · 模型 ${srv.model} · Key ${srv.masked_key}`
+    : "服务器环境未检测到现网中转，可取消勾选并填写备用中转";
+  $("relayBaseUrl").value = d.relay?.base_url || "";
+  $("relayModel").value = d.relay?.model || "gemini-4-hydrogen-xhigh";
+  $("relayConc").value = String(d.relay?.concurrency || 4);
+  $("relayMasked").textContent = d.relay?.has_custom_key ? `已保存：${d.relay.masked_custom_key}` : "";
+}
+
+function buildRouteDraft() {
+  return {
+    mode: $("routeMode").value,
+    aistudio: {
+      base_url: $("aiBaseUrl").value.trim(),
+      model: $("aiModel").value.trim(),
+      concurrency: Number($("aiConc").value.trim() || 2),
+      api_keys_text: $("aiKeys").value.trim(),
+    },
+    relay: {
+      use_server_env: $("relayUseSrv").checked,
+      base_url: $("relayBaseUrl").value.trim(),
+      model: $("relayModel").value.trim(),
+      concurrency: Number($("relayConc").value.trim() || 4),
+      api_key: $("relayKey").value.trim(),
+    },
+  };
+}
+
+async function loadLlmRoutes() {
+  try {
+    const d = await json("/admin/llm-routes");
+    renderLlmRoutes(d);
+  } catch (e) { $("routeMsg").textContent = e.message; }
+}
+
+$("relayUseSrv").onchange = () => { $("relayCustomBox").hidden = $("relayUseSrv").checked; };
+
+$("routeSaveBtn").onclick = async () => {
+  $("routeMsg").textContent = "保存中...";
+  try {
+    const d = await json("/admin/llm-routes", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(buildRouteDraft()),
+    });
+    $("aiKeys").value = "";
+    $("relayKey").value = "";
+    renderLlmRoutes(d);
+    $("routeMsg").textContent = "已保存，下一条任务即刻生效 ✓";
+  } catch (e) { $("routeMsg").textContent = e.message; }
+};
+
+$("aiClearBtn").onclick = async () => {
+  $("routeMsg").textContent = "";
+  try {
+    const d = await json("/admin/llm-routes", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ aistudio: { clear_keys: true } }),
+    });
+    $("aiKeys").value = "";
+    renderLlmRoutes(d);
+    $("routeMsg").textContent = "已清空 AI Studio Key";
+  } catch (e) { $("routeMsg").textContent = e.message; }
+};
+
+$("relayClearBtn").onclick = async () => {
+  $("routeMsg").textContent = "";
+  try {
+    const d = await json("/admin/llm-routes", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ relay: { clear_key: true } }),
+    });
+    $("relayKey").value = "";
+    renderLlmRoutes(d);
+    $("routeMsg").textContent = "已清空自定义中转 Key";
+  } catch (e) { $("routeMsg").textContent = e.message; }
+};
+
+$("routeTestBtn").onclick = async () => {
+  $("routeTestBtn").disabled = true;
+  $("routeMsg").textContent = "正在探测主备线路...";
+  $("routeProbeResult").innerHTML = "";
+  try {
+    const res = await json("/admin/llm-routes/test", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(buildRouteDraft()),
+    });
+    const rows = [
+      ["主线路 · AI Studio", res.aistudio || {}],
+      ["备用 · 中转线路", res.relay || {}],
+    ];
+    $("routeProbeResult").innerHTML = rows.map(([title, item]) => {
+      const ok = !!item.ok;
+      const cls = ok ? "ok" : (item.configured ? "failed" : "warn");
+      const badge = ok ? `连通 ${item.latency_ms ?? 0}ms` : (item.configured ? "失败" : "未配置");
+      return `<div class="mini-item">
+        <div><strong>${esc(title)}</strong> <span class="muted mono">(${esc(item.host || "-")} · ${esc(item.model || "-")})</span></div>
+        <div class="row"><span class="pill ${cls}">${esc(badge)}</span><span class="muted">${esc(item.detail || "")}</span></div>
+      </div>`;
+    }).join("");
+    $("routeMsg").textContent = "连通性检测完成";
+  } catch (e) { $("routeMsg").textContent = e.message; }
+  finally { $("routeTestBtn").disabled = false; }
+};
 
 $("invMakeBtn").onclick = async () => {
   $("invMsg").textContent = "";
@@ -1613,6 +1838,7 @@ async function init() {
   $("userPill").textContent = `@${ME.display_name || ME.username}${ME.role === "admin" ? " · 管理员" : ""}`;
   $("meSummary").textContent = `当前登录账号：@${ME.username} · 角色：${ME.role === "admin" ? "管理员" : "团队成员"} · 认证方式：${ME.auth_type === "session" ? "用户名与密码会话" : "服务器静态访问令牌"}`;
   $("adminBox").hidden = ME.role !== "admin";
+  $("llmRoutesBox").hidden = ME.role !== "admin";
   $("pwFormBox").hidden = ME.auth_type !== "session";
   setView(CURRENT_VIEW);
   await refreshJobs();

@@ -85,6 +85,12 @@ _NATIVE_TOP_LEVEL_FIELDS = {
 DISABLED_THINKING_LEVEL = "low"
 THINKING_LEVELS = ("low", "medium", "high", "xhigh")
 AUDIO_MIME_SUBTYPES = {"mp3": "mpeg", "m4a": "mp4"}
+DEFAULT_OFFICIAL_SAFETY_SETTINGS = (
+    {"category": "HARM_CATEGORY_HARASSMENT", "threshold": "BLOCK_NONE"},
+    {"category": "HARM_CATEGORY_HATE_SPEECH", "threshold": "BLOCK_NONE"},
+    {"category": "HARM_CATEGORY_SEXUALLY_EXPLICIT", "threshold": "BLOCK_NONE"},
+    {"category": "HARM_CATEGORY_DANGEROUS_CONTENT", "threshold": "BLOCK_NONE"},
+)
 
 _EXPLICIT_CACHE_LOCK = threading.Lock()
 _EXPLICIT_CACHE_NAMES: dict[tuple[str, str, str], tuple[str, float]] = {}
@@ -188,6 +194,16 @@ def is_gemini_native_url(base_url: str | None) -> bool:
     return "/v1beta" in parsed.path or "/v1alpha" in parsed.path
 
 
+def is_google_ai_studio_url(base_url: str | None) -> bool:
+    url = (base_url or "").strip().lower()
+    if not url:
+        return False
+    if url.startswith(GEMINI_SCHEME_PREFIX):
+        url = url[len(GEMINI_SCHEME_PREFIX):]
+    host = (urlparse(url).hostname or "").lower()
+    return host.endswith("generativelanguage.googleapis.com")
+
+
 def native_api_root(base_url: str) -> str:
     """Return ``scheme://host/<version>`` without a trailing slash."""
     url = base_url.strip()
@@ -264,6 +280,7 @@ def build_payload(
     max_tokens: int | None,
     response_schema: dict[str, Any] | None = None,
     cached_content: str | None = None,
+    base_url: str | None = None,
 ) -> dict[str, Any]:
     system_parts: list[dict[str, str]] = []
     contents: list[dict[str, Any]] = []
@@ -303,6 +320,8 @@ def build_payload(
     elif system_parts:
         payload["systemInstruction"] = {"parts": system_parts}
     passthrough = {key: value for key, value in extra.items() if key in _NATIVE_TOP_LEVEL_FIELDS}
+    if is_google_ai_studio_url(base_url) and "safetySettings" not in passthrough:
+        payload["safetySettings"] = [dict(item) for item in DEFAULT_OFFICIAL_SAFETY_SETTINGS]
     return _deep_merge(payload, passthrough)
 
 

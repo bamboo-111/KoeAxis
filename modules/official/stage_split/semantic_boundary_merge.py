@@ -171,7 +171,6 @@ def _request_groups(
     prompt += json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
     if pacer is not None:
         pacer.wait_turn()
-    active_base, active_key = slot_pool.acquire_slot() if slot_pool is not None else (base_url, api_key)
     response = call_llm(
         [
             {"role": "system", "content": SYSTEM_PROMPT},
@@ -179,13 +178,14 @@ def _request_groups(
         ],
         model=model,
         temperature=0.0,
-        base_url=active_base,
-        api_key=active_key,
+        base_url=base_url,
+        api_key=api_key,
         disable_thinking=disable_thinking,
         require_json=True,
         llm_extra_body=llm_extra_body,
         timeout=timeout,
         response_schema=SPLIT_MERGE_RESPONSE_SCHEMA,
+        slot_pool=slot_pool,
     )
     content = response.choices[0].message.content or ""
     try:
@@ -477,7 +477,6 @@ def _request_speaker_window(
 
     if pacer is not None:
         pacer.wait_turn()
-    active_base, active_key = slot_pool.acquire_slot() if slot_pool is not None else (base_url, api_key)
     response = call_llm(
         [
             {"role": "system", "content": SPEAKER_REFINE_SYSTEM_PROMPT},
@@ -485,13 +484,14 @@ def _request_speaker_window(
         ],
         model=model,
         temperature=0.0,
-        base_url=active_base,
-        api_key=active_key,
+        base_url=base_url,
+        api_key=api_key,
         disable_thinking=disable_thinking,
         require_json=True,
         llm_extra_body=llm_extra_body,
         timeout=timeout,
         response_schema=SPEAKER_REFINE_RESPONSE_SCHEMA,
+        slot_pool=slot_pool,
     )
     content = response.choices[0].message.content or ""
     try:

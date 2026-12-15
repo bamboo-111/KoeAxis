@@ -17,6 +17,7 @@ from modules.official.observe import progress_snapshot as ps
 from modules.official.service_jobs import jobconfig as jc
 from modules.official.service_jobs import review_editor as re_mod
 from modules.official.service_jobs.auth_store import AuthStore
+from modules.official.service_jobs.llm_routes_store import LlmRoutesStore
 
 MEDIA_EXT = {".wav", ".flac", ".mp3", ".m4a", ".aac", ".ogg", ".opus", ".mp4", ".mkv", ".webm"}
 LIMITS = {"media": 600 * 1024 * 1024, "enrollment": 1024 * 1024, "glossary": 2 * 1024 * 1024}
@@ -72,6 +73,7 @@ class App:
         self.procs = {}
         self.media_probe_cache = {}
         self.auth = AuthStore(self.web / "auth.json", self.token)
+        self.llm_routes = LlmRoutesStore(self.web / "llm_routes.json")
         self.recover()
         if start_worker:
             threading.Thread(target=self.worker, daemon=True).start()
@@ -420,7 +422,13 @@ class App:
                 *resume_args,
                 *self.extra_args,
             ]
-            env = dict(os.environ, **job["env"])
+            env = dict(os.environ)
+            for k, v in self.llm_routes.build_runtime_env(os.environ).items():
+                if v == "":
+                    env.pop(k, None)
+                else:
+                    env[k] = v
+            env.update(job["env"])
             with open(self.jobs_dir / (job["id"] + ".log"), "ab") as log:
                 proc = subprocess.Popen(
                     cmd,

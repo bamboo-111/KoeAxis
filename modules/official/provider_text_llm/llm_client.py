@@ -84,9 +84,31 @@ def call_llm(
     llm_extra_body: dict[str, Any] | None = None,
     timeout: float = DEFAULT_TIMEOUT,
     response_schema: dict[str, Any] | None = None,
+    slot_pool: Any = None,
     **kwargs: Any,
 ) -> GeminiChatCompletion:
     """Call Gemini native generateContent with standardized telemetry and cleanup."""
+    if slot_pool is not None and callable(getattr(slot_pool, "execute", None)):
+        def _invoke_slot(slot: dict[str, Any]) -> GeminiChatCompletion:
+            slot_base = _normalize_gemini_base_url(str(slot.get("base") or base_url))
+            slot_key = str(slot.get("key") or api_key)
+            slot_model = str(slot.get("model") or model)
+            return _call_gemini_native(
+                messages=messages,
+                model=slot_model,
+                temperature=temperature,
+                base_url=slot_base,
+                api_key=slot_key,
+                disable_thinking=disable_thinking,
+                require_json=require_json,
+                llm_extra_body=llm_extra_body,
+                timeout=timeout,
+                max_tokens=kwargs.get("max_tokens"),
+                response_schema=response_schema,
+            )
+
+        return slot_pool.execute(_invoke_slot)
+
     normalized_url = _normalize_gemini_base_url(base_url)
     return _call_gemini_native(
         messages=messages,
@@ -140,6 +162,7 @@ def _call_gemini_native(
         max_tokens=max_tokens,
         response_schema=effective_schema,
         cached_content=cached_name,
+        base_url=base_url,
     )
     request_started = time.perf_counter()
     attempts = 1
@@ -161,6 +184,7 @@ def _call_gemini_native(
                 max_tokens=max_tokens,
                 response_schema=None,
                 cached_content=cached_name,
+                base_url=base_url,
             )
             attempts = 2
             try:

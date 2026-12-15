@@ -399,6 +399,96 @@ class ServerTests(unittest.TestCase):
         st_bad_audio, _ = self.e.call("GET", f"/api/jobs/{job['id']}/result?file=review_bundle&audio=full")
         self.assertEqual(st_bad_audio, 400)
 
+        self.assertIn(b"llmRoutesBox", html_bytes)
+        self.assertIn(b"/admin/llm-routes", html_bytes)
+
+        # Admin-only LLM route configuration + masked reads + test endpoint + hot env injection
+        import os
+        from unittest import mock
+        from modules.official.provider_text_llm import gemini_native
+
+        invite = self.e.jcall("POST", "/api/auth/invites", {"max_uses": 1, "expires_hours": 24})[1]["code"]
+        self.e.jcall(
+            "POST",
+            "/api/auth/register",
+            {"username": "member_route_chk", "password": "memberpassword99", "invite_code": invite},
+            token=None,
+        )
+        member_tok = self.e.jcall(
+            "POST",
+            "/api/auth/login",
+            {"username": "member_route_chk", "password": "memberpassword99"},
+            token=None,
+        )[1]["token"]
+        self.assertEqual(self.e.jcall("GET", "/api/admin/llm-routes", token=member_tok)[0], 403)
+        self.assertEqual(self.e.jcall("PUT", "/api/admin/llm-routes", {"mode": "failover"}, token=member_tok)[0], 403)
+
+        fake_srv_env = {
+            "GEMINI_API_KEY": "relay-secret-abcdef1234",
+            "GEMINI_BASE_URL": "https://113.20.8.48",
+            "GEMINI_MODEL": "gemini-4-hydrogen-xhigh",
+            "GEMINI_CONCURRENCY": "4",
+        }
+        with mock.patch.dict(os.environ, fake_srv_env, clear=False):
+            st_r, body_r = self.e.jcall("GET", "/api/admin/llm-routes")
+            self.assertEqual(st_r, 200)
+            self.assertTrue(body_r["server_relay"]["detected"])
+            self.assertEqual(body_r["server_relay"]["host"], "113.20.8.48")
+            self.assertNotIn("abcdef1234", json.dumps(body_r))
+
+            st_u, body_u = self.e.jcall(
+                "PUT",
+                "/api/admin/llm-routes",
+                {
+                    "mode": "failover",
+                    "aistudio": {
+                        "base_url": "https://generativelanguage.googleapis.com/v1beta",
+                        "model": "gemini-4-hydrogen",
+                        "concurrency": 2,
+                        "api_keys_text": "AIzaSyTestPrimaryKey123456\nAIzaSyTestSecondKey654321",
+                    },
+                    "relay": {"use_server_env": True},
+                },
+            )
+            self.assertEqual(st_u, 200)
+            self.assertEqual(body_u["aistudio"]["key_count"], 2)
+            self.assertNotIn("AIzaSyTestPrimaryKey123456", json.dumps(body_u))
+            self.assertTrue(all("••••" in m for m in body_u["aistudio"]["masked_keys"]))
+
+            # Blank api_keys_text on save preserves existing keys
+            st_keep, body_keep = self.e.jcall(
+                "PUT",
+                "/api/admin/llm-routes",
+                {"mode": "failover", "aistudio": {"api_keys_text": "", "concurrency": 3}},
+            )
+            self.assertEqual(st_keep, 200)
+            self.assertEqual(body_keep["aistudio"]["key_count"], 2)
+            self.assertEqual(body_keep["aistudio"]["concurrency"], 3)
+
+            runtime_env = self.e.app.llm_routes.build_runtime_env(os.environ)
+            self.assertEqual(runtime_env["GEMINI_API_KEY"], "AIzaSyTestPrimaryKey123456")
+            self.assertEqual(runtime_env["GEMINI_MODEL"], "gemini-4-hydrogen")
+            self.assertEqual(runtime_env["GEMINI_API_KEY_1"], "AIzaSyTestSecondKey654321")
+            self.assertEqual(runtime_env["GEMINI_MODEL_1"], "gemini-4-hydrogen")
+            self.assertEqual(runtime_env["GEMINI_API_KEY_2"], "relay-secret-abcdef1234")
+            self.assertEqual(runtime_env["GEMINI_MODEL_2"], "gemini-4-hydrogen-xhigh")
+            # Keys never persist into job.json
+            self.assertNotIn("AIzaSyTestPrimaryKey123456", (self.e.app.jobs_dir / f"{job['id']}.json").read_text("utf-8"))
+
+            from types import SimpleNamespace
+            with mock.patch.object(
+                gemini_native,
+                "generate_content",
+                side_effect=lambda *, base_url, api_key, model, payload, timeout, transport=None: SimpleNamespace(
+                    model=model,
+                    choices=[SimpleNamespace(message=SimpleNamespace(content="OK"))],
+                ),
+            ):
+                st_t, body_t = self.e.jcall("POST", "/api/admin/llm-routes/test", {})
+                self.assertEqual(st_t, 200)
+                self.assertTrue(body_t["aistudio"]["ok"])
+                self.assertTrue(body_t["relay"]["ok"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -107,7 +107,7 @@
         },
         {
           "path": "modules/official/service_jobs/index.html",
-          "sha256": "6d1d113353720ccabebdb2daa244fdaa458ef833e76d24e9d4e42067d5421a66"
+          "sha256": "5e0dbe7b9be821c4c383826e4efb870ef2dcdcdcf2ae0e19427d41f984f832ef"
         },
         {
           "path": "modules/official/service_jobs/jobconfig.py",
@@ -115,11 +115,15 @@
         },
         {
           "path": "modules/official/service_jobs/jobs_service.py",
-          "sha256": "2302753318828975ae1386f1795c48d34ce7af4460cdef9e76b123d1821737d9"
+          "sha256": "653955b0635484696505b2af557aaa2ed96f47cd97fd5f2eb6129c9a1ee3c3de"
         },
         {
           "path": "modules/official/service_jobs/koeaxis-progress.js",
           "sha256": "08b3c612cd7487eacca59ec9eeda352250fdee1902bccc96da284ad0c7c4071f"
+        },
+        {
+          "path": "modules/official/service_jobs/llm_routes_store.py",
+          "sha256": "bbc933221e3eb9dfc0671226bc989dab3d8764c779ddf6b537b27707c0d3deda"
         },
         {
           "path": "modules/official/service_jobs/operations.py",
@@ -131,14 +135,14 @@
         },
         {
           "path": "modules/official/service_jobs/web_server.py",
-          "sha256": "0a0b438138a30554fd8da872bd265f2346e26783fd78c2c89f35ecf8974a1d30"
+          "sha256": "03a29f68505acd89f29d91609aefae175e7b290bbb4647adabcc5a5c45af53e5"
         }
       ],
       "settings": {
         "role": "entry_web_api",
         "interface_version": "0.2.0-ops"
       },
-      "content_digest": "b113ce038921d979f6902f82a748f92d0ba6b28fa7b054df885144fdc6ab7cb3"
+      "content_digest": "4bb7a214c511624af2ce5152fb6ce5c05069295b4be621bc5c033b6a06c0fab1"
     },
     {
       "module_id": "service.jobs",
@@ -205,7 +209,7 @@
         },
         {
           "path": "modules/official/service_jobs/index.html",
-          "sha256": "6d1d113353720ccabebdb2daa244fdaa458ef833e76d24e9d4e42067d5421a66"
+          "sha256": "5e0dbe7b9be821c4c383826e4efb870ef2dcdcdcf2ae0e19427d41f984f832ef"
         },
         {
           "path": "modules/official/service_jobs/jobconfig.py",
@@ -213,11 +217,15 @@
         },
         {
           "path": "modules/official/service_jobs/jobs_service.py",
-          "sha256": "2302753318828975ae1386f1795c48d34ce7af4460cdef9e76b123d1821737d9"
+          "sha256": "653955b0635484696505b2af557aaa2ed96f47cd97fd5f2eb6129c9a1ee3c3de"
         },
         {
           "path": "modules/official/service_jobs/koeaxis-progress.js",
           "sha256": "08b3c612cd7487eacca59ec9eeda352250fdee1902bccc96da284ad0c7c4071f"
+        },
+        {
+          "path": "modules/official/service_jobs/llm_routes_store.py",
+          "sha256": "bbc933221e3eb9dfc0671226bc989dab3d8764c779ddf6b537b27707c0d3deda"
         },
         {
           "path": "modules/official/service_jobs/operations.py",
@@ -229,14 +237,14 @@
         },
         {
           "path": "modules/official/service_jobs/web_server.py",
-          "sha256": "0a0b438138a30554fd8da872bd265f2346e26783fd78c2c89f35ecf8974a1d30"
+          "sha256": "03a29f68505acd89f29d91609aefae175e7b290bbb4647adabcc5a5c45af53e5"
         }
       ],
       "settings": {
         "role": "service_jobs",
         "interface_version": "0.2.0-ops"
       },
-      "content_digest": "c3a8e04a7ae5d89a3be0bb47edd27b9942a2f0aa1f8f4efb1a149b17528d0fcf"
+      "content_digest": "55b269bc711d5356ccbd760ed15438b3367d85b9a477a5516dad3519ffe08969"
     },
     {
       "module_id": "observe",

@@ -101,6 +101,9 @@ def gemini_root(base: Any) -> str:
     return raw + "/v1beta"
 
 
+_OFFICIAL_GEMINI_MODEL_RE = re.compile(r"^gemini-(?:2\.5|3(?:\.\d+)?|4)-[\w.-]+$")
+
+
 def correct_gemini_model(name: Any) -> str:
     text = str(name or "").strip()
     return text or RELAY_GEMINI_MODEL
@@ -108,7 +111,7 @@ def correct_gemini_model(name: Any) -> str:
 
 def is_accepted_gemini_model(name: Any) -> bool:
     text = str(name or "").strip()
-    return text in ACCEPTED_GEMINI_MODELS or text.startswith("gemini-4-")
+    return text in ACCEPTED_GEMINI_MODELS or text.startswith("gemini-4-") or bool(_OFFICIAL_GEMINI_MODEL_RE.fullmatch(text))
 
 
 def classify_message(text: str) -> dict[str, Any]:
@@ -464,6 +467,24 @@ def _usage_known(response: Any) -> bool:
     )
 
 
+_FAILOVER_STATE = threading.local()
+
+
+def failover_has_backup() -> bool:
+    return bool(getattr(_FAILOVER_STATE, "has_backup", False))
+
+
+def _is_blocked_content_filter(response: Any) -> bool:
+    try:
+        choice = response.choices[0]
+        finish = str(getattr(choice, "finish_reason", "") or "").lower()
+        msg = getattr(choice, "message", None)
+        content = str(getattr(msg, "content", "") or "").strip()
+        return finish == "content_filter" and not content
+    except (AttributeError, IndexError, TypeError):
+        return False
+
+
 class TextLlmCapture:
     def __init__(self, output: str, stage: str, repeat: str, secrets: list[str]) -> None:
         self.output = output
@@ -485,6 +506,53 @@ class TextLlmCapture:
         self.reused: list[dict[str, Any]] = []
         self.reused_count = 0
         self.reuse_by_prompt: dict[str, Any] = {}
+
+    def _record_failover_trace(
+        self,
+        *,
+        model: str,
+        view: dict[str, str],
+        prompt: str,
+        started: float,
+        failure_class: str,
+        http_status: Any,
+        error_name: str,
+        timing: tuple[float, float, float],
+    ) -> None:
+        with self.lock:
+            self.completed += 1
+            index = self.completed
+        directory = _output_dir(self.output)
+        call_dir = directory / "calls" / f"{self.stage}-{self.repeat}"
+        _write_json(call_dir / f"{index:04d}.json", {
+            "index": index,
+            "stage": self.stage,
+            "repeat": self.repeat,
+            "new_not_baseline": True,
+            "ok": False,
+            "failover_retried": True,
+            "failure_class": failure_class,
+            "model": model,
+            "endpoint": view,
+            "elapsed_s": round(time.perf_counter() - started, 3),
+            "request_started_unix_s": timing[0],
+            "request_finished_unix_s": timing[1],
+            "request_duration_s": timing[2],
+            "usage_known": False,
+            "sdk_retry_count": "unknown",
+            "prompt_sha256": _sha_text(prompt),
+            "response_sha256": _sha_text(""),
+            "usage": {"prompt_tokens": 0, "completion_tokens": 0, "cached_tokens": None},
+            "usage_raw": {},
+            "usage_raw_truncated": False,
+            "cached_source": None,
+            "prompt": prompt,
+            "response": "",
+            "http_status": http_status,
+            "error_name": error_name,
+            "network": True,
+            "reused": False,
+        })
 
     def set_total(self, total: int) -> None:
         with self.lock:
@@ -575,6 +643,7 @@ class TextLlmCapture:
                 raise CircuitOpen(self.failure_class)
             request_started_unix_s = time.time()
             started = time.perf_counter()
+            failover_pending = failover_has_backup()
             response = None
             error = None
             try:
@@ -586,31 +655,43 @@ class TextLlmCapture:
                 finished = time.time()
                 duration = time.perf_counter() - started
                 kind = classify_message(scrub(str(error), self.secrets)) if error is not None else {"class": "none"}
-                raw, raw_truncated = _usage_raw(response, tuple(self.secrets)) if error is None else ({}, False)
-                usage = _usage_counts(response, raw) if error is None else {"prompt_tokens": 0, "completion_tokens": 0, "cached_tokens": None}
-                source = _cached_source(raw)
-                if source is not None and (isinstance(usage["cached_tokens"], bool) or usage["cached_tokens"] != raw[source]):
-                    source = None
-                self._finish(
-                    error is None, kind["class"], model, view, prompt,
-                    scrub(_response_text(response), self.secrets) if error is None else "",
-                    started, usage,
-                    http_status=kind.get("http_status"), error_name=type(error).__name__ if error is not None else "",
-                    timing=(request_started_unix_s, finished, duration), usage_known=_usage_known(response),
-                    usage_raw=raw, usage_raw_truncated=raw_truncated, cached_source=source,
-                )
-                if error is not None and isinstance(error, Exception):
-                    stop = kind["class"] in DETERMINISTIC and not (
-                        self.stage == "translate" and kind["class"] == "api_request_rejected"
+                if error is not None and failover_pending and isinstance(error, Exception):
+                    self._record_failover_trace(
+                        model=model,
+                        view=view,
+                        prompt=prompt,
+                        started=started,
+                        failure_class=kind["class"],
+                        http_status=kind.get("http_status"),
+                        error_name=type(error).__name__,
+                        timing=(request_started_unix_s, finished, duration),
                     )
-                    if stop:
-                        self.circuit_open = True
-                        raise CircuitOpen(kind["class"]) from None
-                    self.transient_run += 1
-                    if self.transient_run >= 6:
-                        self.circuit_open = True
-                        self.failure_class = kind["class"]
-                        raise CircuitOpen(kind["class"]) from None
+                else:
+                    raw, raw_truncated = _usage_raw(response, tuple(self.secrets)) if error is None else ({}, False)
+                    usage = _usage_counts(response, raw) if error is None else {"prompt_tokens": 0, "completion_tokens": 0, "cached_tokens": None}
+                    source = _cached_source(raw)
+                    if source is not None and (isinstance(usage["cached_tokens"], bool) or usage["cached_tokens"] != raw[source]):
+                        source = None
+                    self._finish(
+                        error is None, kind["class"], model, view, prompt,
+                        scrub(_response_text(response), self.secrets) if error is None else "",
+                        started, usage,
+                        http_status=kind.get("http_status"), error_name=type(error).__name__ if error is not None else "",
+                        timing=(request_started_unix_s, finished, duration), usage_known=_usage_known(response),
+                        usage_raw=raw, usage_raw_truncated=raw_truncated, cached_source=source,
+                    )
+                    if error is not None and isinstance(error, Exception):
+                        stop = kind["class"] in DETERMINISTIC and not (
+                            self.stage == "translate" and kind["class"] == "api_request_rejected"
+                        )
+                        if stop:
+                            self.circuit_open = True
+                            raise CircuitOpen(kind["class"]) from None
+                        self.transient_run += 1
+                        if self.transient_run >= 6:
+                            self.circuit_open = True
+                            self.failure_class = kind["class"]
+                            raise CircuitOpen(kind["class"]) from None
             self.transient_run = 0
             return response
 
@@ -748,18 +829,49 @@ def read_gemini_slots(api: Any) -> tuple[list[dict[str, Any]], str]:
             return str(routes.get(name) or "").strip()
         return ""
 
+    before = str(api.environment("GEMINI_MODEL", "") or "").strip()
+    primary_model = correct_gemini_model(before)
+    primary_base = gemini_root(str(api.environment("GEMINI_BASE_URL", "") or ""))
+
     slots: list[dict[str, Any]] = []
     suffixes = [""] + [f"_{index}" for index in range(1, 10)]
     for suffix in suffixes:
         key = str(api.environment(f"GEMINI_API_KEY{suffix}", "") or "").strip()
         base_name = "GEMINI_BASE_URL" if suffix == "" else f"GEMINI_BASE_URL{suffix}"
-        base = gemini_root(str(api.environment(base_name, "") or ""))
+        raw_base = str(api.environment(base_name, "") or "").strip()
+        base = gemini_root(raw_base) if raw_base else primary_base
+        model_name = "GEMINI_MODEL" if suffix == "" else f"GEMINI_MODEL{suffix}"
+        raw_model = _env_or_route(model_name)
+        slot_model = correct_gemini_model(raw_model) if raw_model else primary_model
         conc_name = "GEMINI_CONCURRENCY" if suffix == "" else f"GEMINI_CONCURRENCY{suffix}"
         conc = min(16, _positive_int(_env_or_route(conc_name), WORKERS))
         if key and base:
-            slots.append({"name": f"gemini{suffix}", "key": key, "base": base, "concurrency": conc})
-    before = str(api.environment("GEMINI_MODEL", "") or "").strip()
+            slots.append({
+                "name": f"gemini{suffix}",
+                "key": key,
+                "base": base,
+                "model": slot_model,
+                "concurrency": conc,
+            })
     return slots, before
+
+
+def _slot_tiers(slots: list[dict[str, Any]]) -> list[int]:
+    if not slots:
+        return []
+    has_ai_studio = any(gemini_native.is_google_ai_studio_url(s.get("base")) for s in slots)
+    has_non_ai_studio = any(not gemini_native.is_google_ai_studio_url(s.get("base")) for s in slots)
+    mixed_ai_and_relay = has_ai_studio and has_non_ai_studio
+    out: list[int] = []
+    for s in slots:
+        explicit_tier = s.get("tier")
+        if explicit_tier is not None and not isinstance(explicit_tier, bool):
+            out.append(int(explicit_tier))
+        elif mixed_ai_and_relay:
+            out.append(0 if gemini_native.is_google_ai_studio_url(s.get("base")) else 1)
+        else:
+            out.append(0)
+    return out
 
 
 def resolve_llm_workers(
@@ -775,34 +887,223 @@ def resolve_llm_workers(
         raw = config_entry(api, key, None)
         if raw not in (None, ""):
             return max(1, min(16, _positive_int(raw, default)))
-    total = sum(max(1, _positive_int(slot.get("concurrency"), default)) for slot in slots)
+    if not slots:
+        return default
+    tiers = _slot_tiers(slots)
+    min_tier = min(tiers)
+    tier0_slots = [s for s, t in zip(slots, tiers) if t == min_tier]
+    total = sum(max(1, _positive_int(slot.get("concurrency"), default)) for slot in tier0_slots)
     return max(1, min(16, total or default))
 
 
-class GeminiSlotPool:
-    """Thread-safe weighted round-robin pool over configured Gemini API slots."""
+def _cooldown_duration_s(exc: Exception, consecutive_failures: int) -> float:
+    text = str(exc or "").lower()
+    name = type(exc).__name__.lower()
+    if (
+        "auth" in name
+        or "401" in text
+        or "403" in text
+        or "api key not valid" in text
+        or "location" in text
+        or "permission" in text
+    ):
+        return 600.0
+    if "ratelimit" in name or "429" in text or "resource_exhausted" in text or "quota" in text:
+        schedule = (60.0, 120.0, 240.0, 300.0)
+        return schedule[min(max(0, consecutive_failures - 1), len(schedule) - 1)]
+    schedule = (15.0, 60.0, 180.0, 300.0)
+    return schedule[min(max(0, consecutive_failures - 1), len(schedule) - 1)]
 
-    def __init__(self, slots: list[dict[str, Any]]) -> None:
+
+class GeminiSlotPool:
+    """Thread-safe priority failover + weighted round-robin pool over Gemini API slots."""
+
+    def __init__(self, slots: list[dict[str, Any]], *, time_fn: Any = None) -> None:
         if not slots:
             raise ValueError("at least one Gemini slot is required")
-        ring: list[tuple[str, str]] = []
-        for slot in slots:
-            base = str(slot.get("base") or "")
-            key = str(slot.get("key") or "")
-            weight = max(1, min(16, _positive_int(slot.get("concurrency"), 1)))
-            if base and key:
-                ring.extend([(base, key)] * weight)
-        if not ring:
+        self._slots: list[dict[str, Any]] = []
+        self._tiers: list[list[int]] = []
+        self._tier_rings: list[list[int]] = []
+        self._tier_ptrs: list[int] = []
+
+        valid_raw = [s for s in slots if str(s.get("base") or "") and str(s.get("key") or "")]
+        if not valid_raw:
             raise ValueError("no valid Gemini slot credentials")
-        self._ring = ring
-        self._index = 0
+        raw_tiers = _slot_tiers(valid_raw)
+        unique_tiers = sorted(set(raw_tiers))
+        tier_map = {t: pos for pos, t in enumerate(unique_tiers)}
+        for _ in unique_tiers:
+            self._tiers.append([])
+            self._tier_rings.append([])
+            self._tier_ptrs.append(0)
+
+        for idx, (raw, raw_t) in enumerate(zip(valid_raw, raw_tiers)):
+            base = str(raw.get("base") or "")
+            key = str(raw.get("key") or "")
+            tier_id = tier_map[raw_t]
+            weight = max(1, min(16, _positive_int(raw.get("concurrency"), 1)))
+            spec = {
+                "name": str(raw.get("name") or f"slot_{idx}"),
+                "base": base,
+                "key": key,
+                "model": str(raw.get("model") or ""),
+                "concurrency": weight,
+                "_idx": idx,
+                "_tier": tier_id,
+            }
+            self._slots.append(spec)
+            self._tiers[tier_id].append(idx)
+            self._tier_rings[tier_id].extend([idx] * weight)
+
+        if not self._slots:
+            raise ValueError("no valid Gemini slot credentials")
+        self._time = time_fn or time.monotonic
+        self._cooldown_until: list[float] = [0.0] * len(self._slots)
+        self._consec_failures: list[int] = [0] * len(self._slots)
+        self._last_errors: list[str] = [""] * len(self._slots)
+        self._fallback_count = 0
+        self._tier_success_counts: dict[int, int] = {t: 0 for t in range(len(self._tiers))}
         self._lock = threading.Lock()
 
-    def acquire_slot(self) -> tuple[str, str]:
+    def _next_in_tier_locked(self, tier_id: int, now: float, *, allow_cooled: bool = False) -> int | None:
+        ring = self._tier_rings[tier_id]
+        if not ring:
+            return None
+        ptr = self._tier_ptrs[tier_id]
+        n = len(ring)
+        for step in range(n):
+            idx = ring[(ptr + step) % n]
+            if allow_cooled or self._cooldown_until[idx] <= now:
+                self._tier_ptrs[tier_id] = (ptr + step + 1) % n
+                return idx
+        return None
+
+    def acquire_slot_spec(self) -> dict[str, Any]:
         with self._lock:
-            pair = self._ring[self._index]
-            self._index = (self._index + 1) % len(self._ring)
-            return pair
+            now = self._time()
+            for tier_id in range(len(self._tiers)):
+                chosen = self._next_in_tier_locked(tier_id, now, allow_cooled=False)
+                if chosen is not None:
+                    return dict(self._slots[chosen])
+            chosen = self._next_in_tier_locked(0, now, allow_cooled=True)
+            return dict(self._slots[chosen if chosen is not None else 0])
+
+    def acquire_slot(self) -> tuple[str, str]:
+        spec = self.acquire_slot_spec()
+        return str(spec["base"]), str(spec["key"])
+
+    def iter_failover_slots(self) -> list[dict[str, Any]]:
+        with self._lock:
+            now = self._time()
+            candidates: list[dict[str, Any]] = []
+            for tier_id in range(len(self._tiers)):
+                chosen = self._next_in_tier_locked(tier_id, now, allow_cooled=False)
+                if chosen is not None:
+                    candidates.append(dict(self._slots[chosen]))
+            if candidates:
+                return candidates
+            for tier_id in range(len(self._tiers)):
+                chosen = self._next_in_tier_locked(tier_id, now, allow_cooled=True)
+                if chosen is not None:
+                    candidates.append(dict(self._slots[chosen]))
+            return candidates
+
+    def record_success(self, slot_idx: int, tier_id: int | None = None) -> None:
+        with self._lock:
+            if 0 <= slot_idx < len(self._slots):
+                self._cooldown_until[slot_idx] = 0.0
+                self._consec_failures[slot_idx] = 0
+                self._last_errors[slot_idx] = ""
+                t = int(self._slots[slot_idx]["_tier"]) if tier_id is None else int(tier_id)
+                self._tier_success_counts[t] = self._tier_success_counts.get(t, 0) + 1
+
+    def record_failure(self, slot_idx: int, exc: Exception) -> float:
+        with self._lock:
+            if not (0 <= slot_idx < len(self._slots)):
+                return 0.0
+            self._consec_failures[slot_idx] += 1
+            dur = _cooldown_duration_s(exc, self._consec_failures[slot_idx])
+            self._cooldown_until[slot_idx] = self._time() + dur
+            self._last_errors[slot_idx] = type(exc).__name__
+            return dur
+
+    def execute(self, fn: Any, *, treat_content_filter_as_error: bool = True) -> Any:
+        candidates = self.iter_failover_slots()
+        last_exc: Exception | None = None
+        failover_log = logging.getLogger("koeaxis.llm_failover")
+        for idx, slot in enumerate(candidates):
+            has_backup = idx < len(candidates) - 1
+            prev = getattr(_FAILOVER_STATE, "has_backup", False)
+            _FAILOVER_STATE.has_backup = has_backup
+            try:
+                res = fn(slot)
+            except Exception as exc:
+                if type(exc).__name__ == "CircuitOpen":
+                    raise
+                last_exc = exc
+                self.record_failure(int(slot["_idx"]), exc)
+                if has_backup:
+                    next_slot = candidates[idx + 1]
+                    with self._lock:
+                        self._fallback_count += 1
+                    failover_log.warning(
+                        "LLM slot %s (%s / %s) failed (%s); failing over to %s (%s / %s)",
+                        slot.get("name"),
+                        urlparse(slot.get("base") or "").netloc,
+                        slot.get("model"),
+                        type(exc).__name__,
+                        next_slot.get("name"),
+                        urlparse(next_slot.get("base") or "").netloc,
+                        next_slot.get("model"),
+                    )
+                    continue
+                raise
+            finally:
+                _FAILOVER_STATE.has_backup = prev
+
+            if treat_content_filter_as_error and has_backup and _is_blocked_content_filter(res):
+                err = RuntimeError("content_filter empty response")
+                last_exc = err
+                self.record_failure(int(slot["_idx"]), err)
+                next_slot = candidates[idx + 1]
+                with self._lock:
+                    self._fallback_count += 1
+                failover_log.warning(
+                    "LLM slot %s (%s / %s) returned content_filter; failing over to %s (%s / %s)",
+                    slot.get("name"),
+                    urlparse(slot.get("base") or "").netloc,
+                    slot.get("model"),
+                    next_slot.get("name"),
+                    urlparse(next_slot.get("base") or "").netloc,
+                    next_slot.get("model"),
+                )
+                continue
+
+            self.record_success(int(slot["_idx"]), int(slot["_tier"]))
+            return res
+        if last_exc is not None:
+            raise last_exc
+        raise RuntimeError("No Gemini slots available")
+
+    def summary(self) -> dict[str, Any]:
+        with self._lock:
+            now = self._time()
+            return {
+                "tier_count": len(self._tiers),
+                "fallback_count": self._fallback_count,
+                "tier_success_counts": {str(k): v for k, v in sorted(self._tier_success_counts.items())},
+                "slots": [
+                    {
+                        "name": s["name"],
+                        "tier": s["_tier"],
+                        "host": (urlparse(s["base"]).netloc or "").lower(),
+                        "model": s["model"],
+                        "cooled_down": self._cooldown_until[s["_idx"]] > now,
+                        "last_error": self._last_errors[s["_idx"]],
+                    }
+                    for s in self._slots
+                ],
+            }
 
 
 def resolve_stage_reasoning_effort(api: Any, stage_key: str, stage_env: str, default: str = "") -> str:
