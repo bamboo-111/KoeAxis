@@ -1888,6 +1888,52 @@ class RinaFlashAndGuardRegressionTests(unittest.TestCase):
                 self.assertFalse(any(n.startswith("clips/") for n in names_lite))
                 ev_lite = json.loads(zf.read("evidence.json").decode("utf-8"))
                 self.assertEqual(ev_lite["meta"]["audio_mode"], "none")
+                self.assertEqual(ev_lite["alignment_anomalies"], [])
+
+            (work / "aligned_segments.json").write_text(
+                json.dumps(
+                    {
+                        "segments": [
+                            {
+                                "segment_id": "segment_000001",
+                                "global_start_time": 0.4,
+                                "global_end_time": 2.3,
+                                "alignment_state": "completed_exact",
+                                "alignment_unknown_count": 0,
+                                "tokens": [
+                                    {"text": "ラジオネーム", "start_time": 0.52, "end_time": 1.15},
+                                    {"text": "かすみさん", "start_time": 1.15, "end_time": 2.18},
+                                ],
+                            },
+                            {
+                                "segment_id": "segment_000002",
+                                "global_start_time": 2.3,
+                                "global_end_time": 4.2,
+                                "alignment_state": "fallback_approximate",
+                                "alignment_unknown_count": 2,
+                                "alignment_coverage": 0.72,
+                                "alignment_failure_reason": "low_ratio",
+                                "tokens": [
+                                    {"text": "かすみさんも", "start_time": 2.35, "end_time": 3.10},
+                                    {"text": "頑張って", "start_time": 3.12, "end_time": 4.15},
+                                ],
+                            },
+                        ]
+                    },
+                    ensure_ascii=False,
+                ),
+                encoding="utf-8",
+            )
+            raw_aligned = build_review_bundle_zip(run_dir, audio_mode="none")
+            with zipfile.ZipFile(io.BytesIO(raw_aligned), "r") as zf:
+                ev_al = json.loads(zf.read("evidence.json").decode("utf-8"))
+                self.assertTrue(ev_al["suspect_queue"])
+                wt = ev_al["suspect_queue"][0].get("word_timings")
+                self.assertTrue(wt)
+                self.assertEqual(wt[0], ["ラジオネーム", 0.52, 1.15])
+                self.assertEqual(len(ev_al["alignment_anomalies"]), 1)
+                self.assertEqual(ev_al["alignment_anomalies"][0]["segment_id"], "segment_000002")
+                self.assertEqual(ev_al["alignment_anomalies"][0]["unknown_count"], 2)
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

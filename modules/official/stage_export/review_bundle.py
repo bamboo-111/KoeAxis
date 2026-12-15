@@ -39,7 +39,7 @@ _FALLBACK_PROMPT_MD = r"""# KoeAxis 外部 Codex 二次校对执行规范（`rev
 
 1. 当前目录结构为完全正交、无重复的精简输入：
    - `subtitles.ass`：已过完规范化（normalize）与声纹定轨的唯一最终版双语字幕（上方中文 + `\N` + 下方日文；Layer 0 主轨、Layer 1 重叠副轨）。
-   - `evidence.json`：仅含与 `subtitles.ass` 正交的工程辅助证据（高疑点候选队列 `suspect_queue`、低置信度边界声纹分 `borderline_scores`、主/副 ASR 分歧点 `dual_asr_diffs`、同名多译名实体清单 `entity_consistency`、节目记忆预警 `program_memory_flags`）。
+   - `evidence.json`：仅含与 `subtitles.ass` 正交的工程辅助证据（高疑点候选队列 `suspect_queue` 及其时间窗 `±0.5s` 词级时间戳 `word_timings`、`alignment_anomalies` 对齐异常段、低置信度边界声纹分 `borderline_scores`、主/副 ASR 分歧点 `dual_asr_diffs`、同名多译名实体清单 `entity_consistency`、节目记忆预警 `program_memory_flags`）。
    - `glossary.csv`：本期专名与译名术语对照表。
    - `clips/cue_*.wav`：针对 `suspect_queue` 预切好的短原声切片（如存在；若用户另附完整音频，仅对确认需要追溯的时间窗切听，禁止从头到尾全量遍历）。
 2. **禁止行为**：不要在外部仓库运行 `git`/`rg`/`glob`，不要重新生成多语种拆分稿，也不要假设任何未被本包提供的工程状态。
@@ -52,13 +52,13 @@ _FALLBACK_PROMPT_MD = r"""# KoeAxis 外部 Codex 二次校对执行规范（`rev
 
 1. **专名 / 音近错听与混合插话**：
    - 对照音频与 `qwen3_alt`，修正主 ASR 错听的片假名曲名/团名/人名汉字（优先以 `glossary.csv` 与真实发音为准）。
-   - 若听到两人同时发声但主 ASR 把旁人短插话（如「そう」「おお」「うん」）混进主句、破坏原句语义并导致说话人翻转，拆出或还原主说话人的真实日文原话。
+   - 若听到两人同时发声但主 ASR 把旁人短插话（如「そう」「おお」「うん」）混进主句、破坏原句语义并导致说话人翻转，拆出或还原主说话人的真实日文原话；需微调拆句边界时参考 `word_timings` 给出的 `[词, 起秒, 止秒]` 坐标。
    - 遇到口癖后缀/收尾音连读时，核查原声是否完整说出（禁止凭空补出原声未读出的数字或完整官方副标题；若原声确实只说了部分词，保持对原声的忠实转写）。
 2. **模糊说话人与齐声/独白归属**：
    - 结合 `borderline_scores`、`subtitles.ass` 上下文对话逻辑与真实音色，判断 `说话人待确认` 句的真实归属；去除确认无误句的 `说话人待确认` 标记（改为 `Name` 留空；`重叠` 副轨保持 `Name=重叠`）。
    - 区分“多人真齐声（台呼/口号/同时致谢）”与“单人高置信度报幕/领喊”，以及“主层 L0 与副层 L1 同时叠出不同台词”的说话人归属。
 3. **半截断句 / 漏词复核**：
-   - 核对句首或句尾是否被吞词；如能听清被吞掉的词（例如口播末尾补音或承接副词），在尊重时间窗的前提下补齐原音和对应中文。
+   - 核对句首或句尾是否被吞词；如能听清被吞掉的词（例如口播末尾补音或承接副词），结合 `word_timings` 与时间窗补齐原音和对应中文，并在必要时按词级边界微调起止时间；对 `alignment_anomalies` 列出的异常段重点核查是否漏字或轴偏。
 4. **严谨原则**：听不清或双人混音难以定夺时，**宁可保守保留工程原句与 `说话人待确认`，绝不脑补原声未说出的内容**。
 
 ---
@@ -71,7 +71,7 @@ _FALLBACK_PROMPT_MD = r"""# KoeAxis 外部 Codex 二次校对执行规范（`rev
 2. **格式与卫生检查**：
    - 清除残留的悬空半边引号/书名号（如孤立 `『` / `《` / `』`）、残留邮件拼读碎片。
    - 检查是否存在 `<0.50s` 连续无意义重复碎句可安全合并或明显翻译腔错误。
-3. **禁止无故改轴**：`subtitles.ass` 时间轴已做过静音收紧与防重叠重排，除确实被截断的音节微调外，不得整体平移或批量重构时间轴，也不得随意删减真实口语重复。
+3. **禁止无故改轴**：`subtitles.ass` 时间轴已做过静音收紧与防重叠重排，除依据 `word_timings` / `alignment_anomalies` 对被截断音节或混入换人处做毫秒级边界微调外，不得整体平移或批量重构时间轴，也不得随意删减真实口语重复。
 
 ---
 
@@ -176,6 +176,96 @@ def _load_secondary_words(run_dir: Path) -> list[dict[str, Any]]:
 
 def _sec_span(words: list[dict[str, Any]], lo_ms: int, hi_ms: int) -> str:
     return "".join(w["text"] for w in words if w["e_ms"] >= lo_ms and w["s_ms"] <= hi_ms).strip()
+
+
+def _item_span_ms(item: dict[str, Any]) -> tuple[int, int]:
+    if "start_ms" in item or "end_ms" in item:
+        return int(item.get("start_ms") or 0), int(item.get("end_ms") or 0)
+    return (
+        round(float(item.get("start_time") or 0.0) * 1000.0),
+        round(float(item.get("end_time") or 0.0) * 1000.0),
+    )
+
+
+def _load_aligned_data(run_dir: Path) -> tuple[list[tuple[int, int, str]], list[dict[str, Any]]]:
+    aligned_path = run_dir / "work/aligned_segments.json"
+    if not aligned_path.is_file():
+        return [], []
+    try:
+        raw = json.loads(aligned_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return [], []
+    segments = raw.get("segments", raw) if isinstance(raw, dict) else raw
+    if not isinstance(segments, list):
+        return [], []
+
+    all_tokens: list[tuple[int, int, str]] = []
+    anomalies: list[dict[str, Any]] = []
+    for seg in segments:
+        if not isinstance(seg, dict):
+            continue
+        seg_tokens: list[tuple[int, int, str]] = []
+        raw_tokens = seg.get("tokens") if isinstance(seg.get("tokens"), list) else seg.get("words")
+        if isinstance(raw_tokens, list):
+            for tok in raw_tokens:
+                if not isinstance(tok, dict):
+                    continue
+                txt = str(tok.get("text") or "").strip()
+                ts, te = _item_span_ms(tok)
+                if txt and te > ts:
+                    entry = (ts, te, txt)
+                    seg_tokens.append(entry)
+                    all_tokens.append(entry)
+
+        state = str(seg.get("alignment_state") or "").strip()
+        unk = int(seg.get("alignment_unknown_count") or 0)
+        cov_raw = seg.get("alignment_coverage")
+        cov = float(cov_raw) if cov_raw is not None else None
+        is_bad_state = bool(state) and state not in {"completed_exact", "ok", "aligned"}
+        is_bad_cov = cov is not None and cov < 0.95
+        if is_bad_state or unk > 0 or is_bad_cov:
+            if "global_start_time" in seg or "global_end_time" in seg:
+                s_ms = round(float(seg.get("global_start_time") or 0.0) * 1000.0)
+                e_ms = round(float(seg.get("global_end_time") or 0.0) * 1000.0)
+            else:
+                s_ms = seg_tokens[0][0] if seg_tokens else 0
+                e_ms = seg_tokens[-1][1] if seg_tokens else 0
+            rec: dict[str, Any] = {
+                "segment_id": str(seg.get("segment_id") or ""),
+                "time": f"{_fmt_ms(s_ms)}-{_fmt_ms(e_ms)}",
+                "s_ms": s_ms,
+                "e_ms": e_ms,
+                "state": state,
+                "unknown_count": unk,
+                "coverage": cov,
+                "reason": str(seg.get("alignment_failure_reason") or "")[:120],
+            }
+            if seg_tokens:
+                rec["word_timings"] = [[t, round(ts / 1000.0, 2), round(te / 1000.0, 2)] for ts, te, t in seg_tokens[:40]]
+            anomalies.append(rec)
+
+    all_tokens.sort(key=lambda x: (x[0], x[1]))
+    return all_tokens, anomalies[:20]
+
+
+def _word_timings_span(
+    aligned_tokens: list[tuple[int, int, str]],
+    s_ms: int,
+    e_ms: int,
+    pad_ms: int = 500,
+    limit: int = 40,
+) -> list[list[Any]]:
+    lo = max(0, s_ms - pad_ms)
+    hi = e_ms + pad_ms
+    out: list[list[Any]] = []
+    for ts, te, txt in aligned_tokens:
+        if ts > hi:
+            break
+        if te >= lo:
+            out.append([txt, round(ts / 1000.0, 2), round(te / 1000.0, 2)])
+            if len(out) >= limit:
+                break
+    return out
 
 
 def _kana_containment_ratio(sub: str, sup: str) -> float:
@@ -385,6 +475,7 @@ def build_review_bundle_zip(
     resolved_glossary = _resolve_glossary_path(run_dir, glossary_path)
     styles, cues, title = _parse_ass_cues(resolved_ass)
     words = _load_secondary_words(run_dir)
+    aligned_tokens, alignment_anomalies = _load_aligned_data(run_dir)
     spk_meta, spk_scores, duration_s = _load_speaker_scores(run_dir, cues)
     stage2_summary, stage2_notes = _load_stage2_evidence(run_dir)
 
@@ -476,6 +567,9 @@ def build_review_bundle_zip(
             entry["scores"] = sc
         if alt:
             entry["qwen3_alt"] = alt
+        wt = _word_timings_span(aligned_tokens, cue["s_ms"], cue["e_ms"], pad_ms=500)
+        if wt:
+            entry["word_timings"] = wt
         if cid in stage2_notes:
             entry["stage2_note"] = stage2_notes[cid]
         chosen_queue.append(entry)
@@ -512,6 +606,7 @@ def build_review_bundle_zip(
             "stage2_summary": stage2_summary,
         },
         "suspect_queue": chosen_queue,
+        "alignment_anomalies": alignment_anomalies,
         "borderline_scores": borderline_scores,
         "dual_asr_diffs": dual_asr_diffs,
         "entity_consistency": _extract_entity_consistency(cues),

@@ -693,7 +693,7 @@
         },
         {
           "path": "modules/official/stage_export/review_bundle.py",
-          "sha256": "a57c8f4711625300af629d04af3f745c20198165f98010bed19c0f03f808d26c"
+          "sha256": "78fca6a0adb8af1db9bfadaf4d930520f2414107f39cdb333f1def63bffb2cc6"
         },
         {
           "path": "modules/official/stage_export/speaker_export.py",
@@ -708,7 +708,7 @@
         "role": "export",
         "interface_version": "0.1.0-real-chain-runner"
       },
-      "content_digest": "d6b2e927414a2dba3a92b6f45ea5e1bf6379faa9cdcf2add7f47f6411445c8f3"
+      "content_digest": "987a44d0f9fc96abe9e811c0dd76fe57f576c54f74c497b439a8d36068abcf0d"
     },
     {
       "module_id": "prompt.translate",
