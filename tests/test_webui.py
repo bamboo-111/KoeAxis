@@ -421,10 +421,11 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(st_zip, 200)
         with zipfile.ZipFile(io.BytesIO(zip_bytes), "r") as zf:
             names = set(zf.namelist())
-            self.assertEqual(names, {"subtitles.ass", "evidence.json", "glossary.csv", "PROMPT.md"})
-            self.assertIn('model_reasoning_effort = "high"', zf.read("PROMPT.md").decode("utf-8"))
+            self.assertEqual(names, {"subtitles.ass", "evidence.json", "glossary.csv", "AGENTS.md", "PROMPT.md", "listen.py"})
+            self.assertIn('model_reasoning_effort = "high"', zf.read("AGENTS.md").decode("utf-8"))
+            self.assertIn("def listen(", zf.read("listen.py").decode("utf-8"))
 
-        st_bad_audio, _ = self.e.call("GET", f"/api/jobs/{job['id']}/result?file=review_bundle&audio=full")
+        st_bad_audio, _ = self.e.call("GET", f"/api/jobs/{job['id']}/result?file=review_bundle&audio=invalid")
         self.assertEqual(st_bad_audio, 400)
 
         self.assertIn(b"llmRoutesBox", html_bytes)

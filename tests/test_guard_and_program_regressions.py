@@ -2404,8 +2404,14 @@ class RinaFlashAndGuardRegressionTests(unittest.TestCase):
             )
             raw = build_review_bundle_zip(run_dir, audio_mode="none")
             with zipfile.ZipFile(io.BytesIO(raw), "r") as zf:
+                names_v2 = set(zf.namelist())
                 ev = json.loads(zf.read("evidence.json").decode("utf-8"))
                 prompt = zf.read("PROMPT.md").decode("utf-8")
+                agents_md = zf.read("AGENTS.md").decode("utf-8")
+                listen_py = zf.read("listen.py").decode("utf-8")
+            self.assertEqual(names_v2, {"subtitles.ass", "evidence.json", "glossary.csv", "AGENTS.md", "PROMPT.md", "listen.py"})
+            self.assertEqual(agents_md, prompt)
+            self.assertIn("def listen(", listen_py)
             self.assertEqual(ev["schema"], "koeaxis-review-evidence/v2")
             self.assertIn("理名", ev["speaker_anchors"])
             self.assertTrue(len(ev["overlap_hotspots"]) >= 1)
@@ -2506,6 +2512,58 @@ class RinaFlashAndGuardRegressionTests(unittest.TestCase):
             filter_rule_only_entities=True,
         )
         self.assertEqual(rep[0]["suspect_ids"], ["1"])
+
+    def test_jpop_utagassen_feedback_guards(self):
+        import io
+        import zipfile
+        import numpy as np
+        from modules.official.stage_audio_review.mimo_candidates import has_asr_repetition_loop
+        from modules.official.stage_export.review_bundle import build_review_bundle_zip
+        from modules.official.stage_speaker import voiceprint
+
+        # 1. Open-set low-abs stranger voice must NOT trigger local_regions (e.g. non-present 朱李 at 0.25-0.35)
+        ws = np.zeros((300, 3), dtype=np.float32)
+        ws[:, 0] = 0.65  # 理名 present
+        # Stranger segment (t=20..50s): 朱李 wins relative gap (+0.15) but absolute score is only 0.32 (< 0.40)
+        ws[50:125, :] = [0.15, 0.17, 0.32]
+        self.assertEqual(voiceprint.local_regions(ws, ["理名", "夕莉", "朱李"], ["理名"], hop=0.4), {})
+        # Real local speaker (>=0.48) MUST still be detected
+        ws[150:230, :] = [0.15, 0.17, 0.56]
+        regs = voiceprint.local_regions(ws, ["理名", "夕莉", "朱李"], ["理名"], hop=0.4)
+        self.assertIn("朱李", regs)
+
+        # 2. Latin repetition loop caught by both Stage 1 and review_bundle
+        self.assertTrue(has_asr_repetition_loop("大正解DarlingDarlingDarlingDarlingDarlingDarling"))
+        self.assertFalse(has_asr_repetition_loop("Hold on, hold on"))
+
+        # 3. review_bundle surfaces missing-translation cue, Latin loop, same-role-prefix surname conflict & lyric guidance
+        with tempfile.TemporaryDirectory() as td:
+            run = Path(td)
+            (run / "work/export").mkdir(parents=True)
+            ass = (
+                "[Script Info]\r\nTitle: test\r\nScriptType: v4.00+\r\nPlayResX: 1920\r\nPlayResY: 1080\r\n\r\n"
+                "[V4+ Styles]\r\n"
+                "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\r\n"
+                "Style: others,思源黑体 Heavy,72,&H00F2F4F8,&H000000FF,&H00181C24,&H64000000,0,0,0,0,100,100,0,0,1,3.2,1.0,2,20,20,18,1\r\n\r\n"
+                "[Events]\r\n"
+                "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\r\n"
+                "Dialogue: 0,0:00:01.00,0:00:04.00,others,,0,0,0,,音乐记者柴田元子女士\\N音楽ジャーナリストの柴田元子さんと\r\n"
+                "Dialogue: 0,0:00:05.00,0:00:08.00,others,,0,0,0,,って初めて思いました\r\n"
+                "Dialogue: 0,0:00:10.00,0:00:13.00,others,,0,0,0,,达令\\NDarlingDarlingDarlingDarlingDarling\r\n"
+                "Dialogue: 0,0:00:20.00,0:00:23.00,others,,0,0,0,,音乐记者柴那典先生\\N音楽ジャーナリストの柴那典さんでした\r\n"
+            )
+            (run / "work/export/subtitles.ass").write_bytes(b"\xef\xbb\xbf" + ass.encode("utf-8"))
+            raw_zip = build_review_bundle_zip(run, audio_mode="none")
+            with zipfile.ZipFile(io.BytesIO(raw_zip), "r") as zf:
+                ev = json.loads(zf.read("evidence.json").decode("utf-8"))
+                agents_md = zf.read("AGENTS.md").decode("utf-8")
+            q_by_id = {it["id"]: it["reasons"] for it in ev["suspect_queue"]}
+            self.assertIn("missing_translation", q_by_id.get(2, []))
+            self.assertIn("asr_repetition_loop", q_by_id.get(3, []))
+            ec_forms = [set(item["ja_forms"]) for item in ev["entity_consistency"]]
+            self.assertIn({"柴田元子", "柴那典"}, ec_forms)
+            self.assertIn("官方歌词", agents_md)
+            self.assertIn("Layer 1", agents_md)
 
 
 if __name__ == "__main__":

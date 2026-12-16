@@ -745,7 +745,7 @@ class Implementation:
                     snapshot_glossary(work, config_entry(api, "glossary", ""), task_program(api))
                     build_review_bundle_zip(
                         work.parent, output_zip=work / "export/review_bundle.zip", ass_path=ass_src,
-                        audio_mode="clips" if paths.audio_path.is_file() else "none",
+                        audio_mode="full" if paths.audio_path.is_file() else "none",
                     )
                 except Exception as exc:  # Optional handoff must never block core exports.
                     LOGGER.warning("Review bundle export skipped: %s", exc)

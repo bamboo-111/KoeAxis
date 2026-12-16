@@ -1526,7 +1526,7 @@ function renderJobsDom(rawList) {
             dl(j.id, b.dataset.a, b.dataset.a, sel ? sel.value : "bilingual");
           };
         }
-        else if (b.dataset.a === "review_bundle") b.onclick = () => dl(j.id, "review_bundle", "zip", "bilingual", { audio: "clips" });
+        else if (b.dataset.a === "review_bundle") b.onclick = () => dl(j.id, "review_bundle", "zip", "bilingual", { audio: "full" });
         else b.onclick = () => act(j.id, b.dataset.a);
       });
       const p = document.createElement("koeaxis-progress");

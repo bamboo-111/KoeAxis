@@ -29,7 +29,7 @@ def _legacy_ass_language(data: bytes, lang: str) -> bytes:
     return "".join(lines).encode("utf-8")
 
 
-def render_export_bytes(run_dir: Path, file_key: str, *, lang: str = "bilingual", audio_mode: str = "clips") -> tuple[bytes, str]:
+def render_export_bytes(run_dir: Path, file_key: str, *, lang: str = "bilingual", audio_mode: str = "full") -> tuple[bytes, str]:
     work = run_dir / "work"
     export = work / "export"
     if file_key == "review_bundle":
@@ -38,7 +38,7 @@ def render_export_bytes(run_dir: Path, file_key: str, *, lang: str = "bilingual"
         if audio_mode not in VALID_AUDIO_MODES:
             raise ValueError("invalid_review_audio_mode")
         cached = export / "review_bundle.zip"
-        if audio_mode == "clips" and cached.is_file():
+        if audio_mode == "full" and cached.is_file():
             stamp = cached.stat().st_mtime_ns
             sources = (export / "subtitles.ass", work / "subtitles.ass", work / "normalized_segments.json",
                        work / "project.json", export / "review_glossary.csv")

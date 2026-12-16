@@ -620,11 +620,11 @@ class App:
         )
         return snap
 
-    def export_result(self, job, file_key, *, lang="bilingual", audio_mode="clips"):
+    def export_result(self, job, file_key, *, lang="bilingual", audio_mode="full"):
         if file_key not in RESULT_FILES:
             raise FileNotFoundError("result_not_found")
         if file_key == "review_bundle":
-            norm_audio = str(audio_mode or "clips").strip().lower()
+            norm_audio = str(audio_mode or "full").strip().lower()
             try:
                 data, suffix = render_export_bytes(
                     self.root / job["run_dir"], file_key, audio_mode=norm_audio

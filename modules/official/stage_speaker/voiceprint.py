@@ -33,6 +33,7 @@ DETECT_STRONG_SHARE = 0.05
 LOCAL_BLOCK = 30.0
 LOCAL_STEP = 5.0
 LOCAL_MIN_SHARE = 0.15
+LOCAL_MIN_ABS = 0.40
 LOCAL_DOMINANCE = 1.5
 LOCAL_PAD = 2.0
 SHORT_LOCAL_BLOCK = 10.0
@@ -259,6 +260,7 @@ def local_regions(
     block: float = LOCAL_BLOCK,
     step: float = LOCAL_STEP,
     min_share: float = LOCAL_MIN_SHARE,
+    min_abs: float = LOCAL_MIN_ABS,
     dominance: float = LOCAL_DOMINANCE,
     margin: float = DETECT_MARGIN,
     pad: float = LOCAL_PAD,
@@ -272,6 +274,10 @@ def local_regions(
     gap = top[:, -1] - top[:, -2]
     best = window_scores.argmax(1)
     conf = np.stack([(best == j) & (gap > margin) for j in range(len(members))], 1)
+    block_conf = np.stack(
+        [(best == j) & (gap > margin) & (window_scores[:, j] >= min_abs) for j in range(len(members))],
+        1,
+    )
     t = np.arange(len(window_scores)) * hop
     total = float(t[-1] + win)
     out: dict[str, list[tuple[float, float]]] = {}
@@ -283,10 +289,10 @@ def local_regions(
             sel = (t >= b0) & (t < b0 + block)
             if not sel.any():
                 continue
-            share = conf[sel].mean(0)
+            share = block_conf[sel].mean(0)
             others = float(np.delete(share, j).max())
             if share[j] >= min_share and share[j] >= dominance * others:
-                hits = t[sel][conf[sel, j]]
+                hits = t[sel][block_conf[sel, j]]
                 spans.append([float(hits.min()) - pad, float(hits.max()) + max(win, hop * 4) + pad])
         for gs, ge in guest_spans or ():
             if ge <= gs:

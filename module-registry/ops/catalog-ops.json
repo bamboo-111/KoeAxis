@@ -139,7 +139,7 @@
         },
         {
           "path": "modules/official/service_jobs/downloads.py",
-          "sha256": "cd0b43ccc1f6dd32407fa7b9ef4bcf633a32c32502e0bc6e88f78090f580ed6a"
+          "sha256": "37e97a7fe0005117ba6a2ebb0ddb1a715f05303ea1e5e55c136352c2060f3d8a"
         },
         {
           "path": "modules/official/service_jobs/hot_update.py",
@@ -147,7 +147,7 @@
         },
         {
           "path": "modules/official/service_jobs/index.html",
-          "sha256": "79ac6254b711c43728cd42064b973f26be10bb2373b3909306b95909f2d34bcd"
+          "sha256": "422ebe1a4d2f92e58a0d5209dac87f037f5687fbd135d78a56ee2f8c84b78507"
         },
         {
           "path": "modules/official/service_jobs/jobconfig.py",
@@ -155,7 +155,7 @@
         },
         {
           "path": "modules/official/service_jobs/jobs_service.py",
-          "sha256": "33497afd5c0b2852899cd63cadf57192009ad6f7621d4c2667547ba7e68c63f5"
+          "sha256": "9e62386696376e588b09bb5e10a3c0a58266614f8632e22acc42a7e49b5bd3fb"
         },
         {
           "path": "modules/official/service_jobs/koeaxis-progress.js",
@@ -171,7 +171,7 @@
         },
         {
           "path": "modules/official/service_jobs/web_server.py",
-          "sha256": "074b3dcace6325ef9f23d73d9eaee5b14d9783be9a8635321f44a6691369e886"
+          "sha256": "11c55a0d56826f9a565510060f73770f610e31b5f1bb05dc2a1cb09591d9323d"
         },
         {
           "path": "modules/official/stage_export/reference_diagnostic.py",
@@ -179,14 +179,14 @@
         },
         {
           "path": "modules/official/stage_export/review_bundle.py",
-          "sha256": "b9f01437783c6ab9886ed377675fd3a1427dd9754bb0d3c4aae7e0b2990ed619"
+          "sha256": "3ae532bbaabd800b9b47d814ce55b9ce39d383272ed60cab88909f3024ba8f23"
         }
       ],
       "settings": {
         "role": "entry_web_api",
         "interface_version": "0.2.0-ops"
       },
-      "content_digest": "af55250e68456b02bb74e0d2c709678bbf8b59c4db35a9a98574bc634cbc1fc6"
+      "content_digest": "a9aa8a5525b073b7a02c28397aa2721653bdf4d30b62ad08825631990678a8d6"
     },
     {
       "module_id": "service.jobs",
@@ -285,7 +285,7 @@
         },
         {
           "path": "modules/official/service_jobs/downloads.py",
-          "sha256": "cd0b43ccc1f6dd32407fa7b9ef4bcf633a32c32502e0bc6e88f78090f580ed6a"
+          "sha256": "37e97a7fe0005117ba6a2ebb0ddb1a715f05303ea1e5e55c136352c2060f3d8a"
         },
         {
           "path": "modules/official/service_jobs/hot_update.py",
@@ -293,7 +293,7 @@
         },
         {
           "path": "modules/official/service_jobs/index.html",
-          "sha256": "79ac6254b711c43728cd42064b973f26be10bb2373b3909306b95909f2d34bcd"
+          "sha256": "422ebe1a4d2f92e58a0d5209dac87f037f5687fbd135d78a56ee2f8c84b78507"
         },
         {
           "path": "modules/official/service_jobs/jobconfig.py",
@@ -301,7 +301,7 @@
         },
         {
           "path": "modules/official/service_jobs/jobs_service.py",
-          "sha256": "33497afd5c0b2852899cd63cadf57192009ad6f7621d4c2667547ba7e68c63f5"
+          "sha256": "9e62386696376e588b09bb5e10a3c0a58266614f8632e22acc42a7e49b5bd3fb"
         },
         {
           "path": "modules/official/service_jobs/koeaxis-progress.js",
@@ -317,7 +317,7 @@
         },
         {
           "path": "modules/official/service_jobs/web_server.py",
-          "sha256": "074b3dcace6325ef9f23d73d9eaee5b14d9783be9a8635321f44a6691369e886"
+          "sha256": "11c55a0d56826f9a565510060f73770f610e31b5f1bb05dc2a1cb09591d9323d"
         },
         {
           "path": "modules/official/stage_export/reference_diagnostic.py",
@@ -325,14 +325,14 @@
         },
         {
           "path": "modules/official/stage_export/review_bundle.py",
-          "sha256": "b9f01437783c6ab9886ed377675fd3a1427dd9754bb0d3c4aae7e0b2990ed619"
+          "sha256": "3ae532bbaabd800b9b47d814ce55b9ce39d383272ed60cab88909f3024ba8f23"
         }
       ],
       "settings": {
         "role": "service_jobs",
         "interface_version": "0.2.0-ops"
       },
-      "content_digest": "1d9d9456ecd80fbc6212034b034639adfe4353287ec39b3c826a90d8353e9e65"
+      "content_digest": "a26fe1128886a13f942f941b0ed89fa930fd7ba1da0174d7b08a2bbd72b3aa48"
     },
     {
       "module_id": "observe",

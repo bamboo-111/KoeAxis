@@ -200,7 +200,7 @@ class Handler(BaseHTTPRequestHandler):
                 if method == "GET" and action == "result":
                     key = query.get("file", ["srt"])[0]
                     lang = (query.get("lang", ["bilingual"])[0] or "bilingual").strip().lower()
-                    audio = (query.get("audio", ["clips"])[0] or "clips").strip().lower()
+                    audio = (query.get("audio", ["full"])[0] or "full").strip().lower()
                     if job["state"] != "completed" or key not in RESULT_FILES:
                         return self.send(404, {"error": "result_not_found"})
                     try:

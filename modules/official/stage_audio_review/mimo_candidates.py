@@ -130,11 +130,14 @@ def _is_rule_only_low_signal(
     return bool(reasons) and all(_is_rule_generated_reason(reason) for reason in reasons) and clean_types <= RULE_SUSPECT_TYPES
 
 
-_ASR_REPETITION_LOOP_RE = re.compile(r"([ァ-ヴーぁ-ん]{1,3})[\s、。]*(?:\1[\s、。]*){5,}")
+_ASR_REPETITION_LOOP_RE = re.compile(
+    r"(?:([ァ-ヴーぁ-ん]{1,3})[\s、。]*(?:\1[\s、。]*){5,}|([A-Za-z]{2,12})(?:[\s,.\-]*\2){4,})",
+    re.IGNORECASE,
+)
 
 
 def has_asr_repetition_loop(text: str) -> bool:
-    """Return True when a short 1-3 kana syllable repeats mechanically >=6 times (e.g. humming/stutter hallucination)."""
+    """Return True when a short kana syllable (>=6x) or Latin word (>=5x) repeats mechanically."""
     return bool(_ASR_REPETITION_LOOP_RE.search(str(text or "")))
 
 

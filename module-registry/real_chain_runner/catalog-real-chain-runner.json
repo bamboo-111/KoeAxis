@@ -701,7 +701,7 @@
         },
         {
           "path": "modules/official/stage_export/operations.py",
-          "sha256": "5f362c8876a955e4c2fc47dd6397327874b7329cd65ea8c871d7380dee29358a"
+          "sha256": "5744eb1573a99e89b61b03046b607a4bdc016e243e8d008cf70f6450eee9c0d9"
         },
         {
           "path": "modules/official/stage_export/reference_diagnostic.py",
@@ -709,7 +709,7 @@
         },
         {
           "path": "modules/official/stage_export/review_bundle.py",
-          "sha256": "b9f01437783c6ab9886ed377675fd3a1427dd9754bb0d3c4aae7e0b2990ed619"
+          "sha256": "3ae532bbaabd800b9b47d814ce55b9ce39d383272ed60cab88909f3024ba8f23"
         },
         {
           "path": "modules/official/stage_export/speaker_export.py",
@@ -781,14 +781,14 @@
         },
         {
           "path": "modules/official/stage_speaker/voiceprint.py",
-          "sha256": "e229d641c31f39586462fed9ab0f11692025f5233fe6be5b9e620e3dad460b72"
+          "sha256": "472c57bd43fa5a424d7a95d1a51bb95c1c09108eeb63ceb62eec52a976b9a936"
         }
       ],
       "settings": {
         "role": "export",
         "interface_version": "0.1.0-real-chain-runner"
       },
-      "content_digest": "acd8c513707e77543d1c43262f6f1042f1ae18e8568fa541649af2bc0a363e1a"
+      "content_digest": "671ba281cc0eeb2642f2c7ecc60b7b8d303c7a388e5c34f9d74aa6b4fb1f408c"
     },
     {
       "module_id": "prompt.translate",
@@ -2057,7 +2057,7 @@
         },
         {
           "path": "modules/official/stage_audio_review/mimo_candidates.py",
-          "sha256": "0cd52e3c79a0d480607b11f96b8cc30766dcfeb1e753b50f0f98ab83c05b3d4a"
+          "sha256": "458bab324eb1186231aad1669d790d3d2827218800eea091b27d37f77137b28b"
         },
         {
           "path": "modules/official/stage_audio_review/mimo_checkpoints.py",
@@ -2097,7 +2097,7 @@
         },
         {
           "path": "modules/official/stage_export/operations.py",
-          "sha256": "5f362c8876a955e4c2fc47dd6397327874b7329cd65ea8c871d7380dee29358a"
+          "sha256": "5744eb1573a99e89b61b03046b607a4bdc016e243e8d008cf70f6450eee9c0d9"
         },
         {
           "path": "modules/official/stage_export/reference_diagnostic.py",
@@ -2120,7 +2120,7 @@
         "role": "audio_review",
         "interface_version": "0.1.0-real-chain-runner"
       },
-      "content_digest": "dde6939b070295734fefa03c3ed0997755ff25eef0c11fd1656e2edd45240920"
+      "content_digest": "be331e095f14ad7ac416a642adcf542142110d93a79d35812f993d9ce62c1c3c"
     },
     {
       "module_id": "credentials",
@@ -2837,7 +2837,7 @@
         },
         {
           "path": "modules/official/stage_speaker/voiceprint.py",
-          "sha256": "e229d641c31f39586462fed9ab0f11692025f5233fe6be5b9e620e3dad460b72"
+          "sha256": "472c57bd43fa5a424d7a95d1a51bb95c1c09108eeb63ceb62eec52a976b9a936"
         },
         {
           "path": "modules/official/common/program_rules.py",
@@ -2848,7 +2848,7 @@
         "role": "speaker",
         "interface_version": "0.1.0-real-chain-runner"
       },
-      "content_digest": "4339373168b5aa33711abbba72793cd2ff1d1eb657048e067842ad89fe5a3fab"
+      "content_digest": "dcf9c174b34c3d1e4335a3da676edc89d3c5a2b1c8d7db1db4f2df140399b43e"
     },
     {
       "module_id": "stage.align",
@@ -3581,7 +3581,7 @@
         },
         {
           "path": "modules/official/stage_speaker/voiceprint.py",
-          "sha256": "e229d641c31f39586462fed9ab0f11692025f5233fe6be5b9e620e3dad460b72"
+          "sha256": "472c57bd43fa5a424d7a95d1a51bb95c1c09108eeb63ceb62eec52a976b9a936"
         },
         {
           "path": "modules/official/stage_transcribe/__init__.py",
@@ -3620,7 +3620,7 @@
         "role": "resource_models",
         "interface_version": "0.1.0-real-chain-runner"
       },
-      "content_digest": "645b9f1452a569a748c94522d818cbe3ec706e13897ff066e768d588ffeb5ea7"
+      "content_digest": "d0ca1a95bcccd9aac81ed52a6422db1e13fef1c2051874061bdf8eacc3c8b2a9"
     },
     {
       "module_id": "resource.execution",
