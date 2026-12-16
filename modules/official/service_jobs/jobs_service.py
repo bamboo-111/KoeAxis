@@ -15,7 +15,7 @@ from pathlib import Path
 
 from modules.official.observe import progress_snapshot as ps
 from modules.official.service_jobs import jobconfig as jc
-from modules.official.service_jobs import review_editor as re_mod
+from modules.official.service_jobs.downloads import render_export_bytes
 from modules.official.service_jobs.auth_store import AuthStore
 from modules.official.service_jobs.llm_routes_store import LlmRoutesStore
 
@@ -143,12 +143,12 @@ class App:
                 enrolls.append({"name": p.name, "label": p.name, **info, "default": False})
             except (OSError, ValueError):
                 continue
-        glossaries = [{"name": "none", "label": "不使用", "default": False}]
+        glossaries = [
+            {"name": "default", "label": "跟随节目预设（无预设时不使用）", "default": True},
+            {"name": "none", "label": "不使用", "default": False},
+        ]
         for p in sorted((self.lib / "glossary").glob("*.csv")):
-            glossaries.append({"name": p.name, "label": p.name, "default": p.name == DEFAULT_GLOSSARY})
-        has_default = (self.lib / "glossary" / DEFAULT_GLOSSARY).is_file()
-        if not has_default:
-            glossaries[0]["default"] = True
+            glossaries.append({"name": p.name, "label": p.name, "default": False})
         return {
             "enrollments": enrolls,
             "glossaries": glossaries,
@@ -237,18 +237,22 @@ class App:
         if enroll != "default":
             enroll_path = self.lib / "enrollment" / jc.safe_name(enroll)
             jc.validate_enrollment(jc.load_json(enroll_path), self.default_enrollment())
+        context = body.get("content_context", "")
         glossary = body.get("glossary", "default")
         if glossary == "default":
-            glossary = DEFAULT_GLOSSARY if (self.lib / "glossary" / DEFAULT_GLOSSARY).is_file() else "none"
+            if not context:
+                glossary = "none"
+            elif (self.lib / "glossary" / DEFAULT_GLOSSARY).is_file():
+                glossary = DEFAULT_GLOSSARY
         gpath = None
-        if glossary != "none":
+        if glossary not in ("none", "default"):
             gpath = self.lib / "glossary" / jc.safe_name(glossary)
             if not gpath.is_file():
                 raise jc.OptionError("glossary_not_found")
         version = body.get("prompt_version", "v2")
-        context = body.get("content_context", "")
         custom = body.get("custom_prompt", "")
         jc.validate_prompt(version, context, custom)
+        jc.scope_template(template, context)
 
         raw_allow_others = body.get("allow_others")
         if raw_allow_others is not None and type(raw_allow_others) is not bool:
@@ -306,6 +310,8 @@ class App:
             "attempts": 0,
             "error": None,
         }
+        if glossary == "default":
+            job["env"]["KOEAXIS_GLOSSARY"] = ""  # Use the selected preset's built-in glossary.
         if created_by:
             job["created_by"] = str(created_by)
         self.save(job)
@@ -423,6 +429,8 @@ class App:
                 *self.extra_args,
             ]
             env = dict(os.environ)
+            # An empty WebUI preset must not inherit a station preset from the server.
+            env.pop("OPT54_CONTENT_CONTEXT", None)
             for k, v in self.llm_routes.build_runtime_env(os.environ).items():
                 if v == "":
                     env.pop(k, None)
@@ -524,7 +532,6 @@ class App:
                 "attempts",
                 "error",
                 "created_by",
-                "edited_by",
             )
         }
         view["audio_available"] = (self.uploads / job["media_upload"]).is_dir()
@@ -543,7 +550,7 @@ class App:
             q = self.root / job["run_dir"] / "work" / "final_quality.json"
             try:
                 data = json.loads(q.read_text(encoding="utf-8"))
-                view["quality"] = {k: data[k] for k in ("status", "overall", "verdict", "manual_edits") if k in data} or None
+                view["quality"] = {k: data[k] for k in ("status", "overall", "verdict") if k in data} or None
             except (OSError, ValueError):
                 view["quality"] = None
         return view
@@ -613,55 +620,13 @@ class App:
         )
         return snap
 
-    def job_review(self, job_id):
-        job = self.load(job_id)
-        if job is None:
-            return None
-        if job["state"] != "completed":
-            raise jc.OptionError("job_not_completed")
-        run_dir = self.root / job["run_dir"]
-        cfg_path = self.jobs_dir / (job["id"] + ".config.json")
-        upload_dir = self.uploads / job["media_upload"]
-        return re_mod.build_review_payload(run_dir, cfg_path, upload_dir)
-
-    def job_clip(self, job_id, start_ms, end_ms):
-        job = self.load(job_id)
-        if job is None:
-            return None
-        if job["state"] != "completed":
-            raise jc.OptionError("job_not_completed")
-        run_dir = self.root / job["run_dir"]
-        upload_dir = self.uploads / job["media_upload"]
-        try:
-            return re_mod.extract_audio_clip_wav(run_dir, upload_dir, int(start_ms), int(end_ms))
-        except ValueError as exc:
-            raise jc.OptionError(str(exc)) from None
-
-    def update_job_cues(self, job_id, edits, *, edited_by=None):
-        with self.lock:
-            job = self.load(job_id)
-            if job is None:
-                return None
-            if job["state"] != "completed":
-                raise jc.OptionError("job_not_completed")
-            run_dir = self.root / job["run_dir"]
-            cfg_path = self.jobs_dir / (job["id"] + ".config.json")
-            try:
-                res = re_mod.apply_cue_edits_and_reexport(run_dir, cfg_path, edits)
-            except ValueError as exc:
-                raise jc.OptionError(str(exc)) from None
-            if edited_by:
-                job["edited_by"] = str(edited_by)
-                self.save(job)
-            return res
-
     def export_result(self, job, file_key, *, lang="bilingual", audio_mode="clips"):
         if file_key not in RESULT_FILES:
             raise FileNotFoundError("result_not_found")
         if file_key == "review_bundle":
             norm_audio = str(audio_mode or "clips").strip().lower()
             try:
-                data, suffix = re_mod.render_export_bytes(
+                data, suffix = render_export_bytes(
                     self.root / job["run_dir"], file_key, audio_mode=norm_audio
                 )
             except ValueError as exc:
@@ -670,7 +635,7 @@ class App:
             return data, f"review-bundle-{job['id']}{tag}{suffix}"
         norm_lang = str(lang or "bilingual").strip().lower()
         try:
-            data, suffix = re_mod.render_export_bytes(self.root / job["run_dir"], file_key, lang=norm_lang)
+            data, suffix = render_export_bytes(self.root / job["run_dir"], file_key, lang=norm_lang)
         except ValueError as exc:
             raise jc.OptionError(str(exc)) from None
         filename = (

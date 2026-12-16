@@ -143,8 +143,22 @@ def _input_signature(config, stats=None, config_view=None):
             )
         )
         environment = {name: os.environ[name] for name in env_names}
+    from modules.official.common.program_rules import REGISTRY, registry
+
+    selected = clean.get("content_context", environment.get("OPT54_CONTENT_CONTEXT", ""))
+    binding = registry().get(selected) if selected else None
+    if selected and binding is None:
+        raise ModuleError("InvalidConfig", "unknown content_context")
+    if binding:
+        entries["program_terms"] = digest_file(REGISTRY.parent / binding["terms"])
+    glossary = environment.get("KOEAXIS_GLOSSARY", "")
+    if not glossary and binding and binding.get("glossary"):
+        glossary = str(REGISTRY.parent / binding["glossary"])
+    if glossary and glossary.lower() != "none" and Path(glossary).is_file():
+        entries["glossary"] = digest_file(Path(glossary))
     encoded = json.dumps(
-        {"config": clean, "inputs": entries, "environment": environment},
+        # Invalidate earlier attempts without targeted overlap recovery.
+        {"text_policy": "task-program-v5", "program": binding, "config": clean, "inputs": entries, "environment": environment},
         ensure_ascii=True,
         sort_keys=True,
         separators=(",", ":"),
@@ -451,7 +465,7 @@ _AUDIO_REVIEW_REPORT_FILES = (
     "mimo_stage1_text_suspect_report.json",
     "mimo_stage2_nearby_audio_report.json",
 )
-_AUDIO_REVIEW_OPTIONAL_FILES = ("overlap_subtitles.json", "overlap_review_report.json")
+_AUDIO_REVIEW_OPTIONAL_FILES = ("overlap_subtitles.json", "overlap_review_report.json", "overlap_rescan_report.json")
 
 _STAGE_RESUME_SPEC: dict[str, dict[str, Any]] = {
     "stage.prepare": {

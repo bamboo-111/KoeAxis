@@ -64,17 +64,14 @@ def filter_glossary(
         for item in subtitle_entries.values()
         if isinstance(item, dict)
     )
-    general = [entry for entry in glossary if _always_relevant(entry)]
-    exact_matches = [
-        entry
-        for entry in glossary
-        if not _always_relevant(entry)
-        and (
-            (entry["source"] and entry["source"] in haystack)
-            or (len(entry.get("target") or "") >= 2 and entry["target"] in haystack)
-        )
-    ]
-    return [_compact_entry(entry) for entry in (general + exact_matches)[:limit]]
+    exact_matches, general = [], []
+    for entry in glossary:
+        source, target = entry["source"], entry.get("target") or ""
+        if (source and source in haystack) or (len(target) >= 2 and target in haystack):
+            exact_matches.append(entry)
+        elif _always_relevant(entry):
+            general.append(entry)
+    return [_compact_entry(entry) for entry in (exact_matches + general)[:limit]]
 
 
 def _compact_entry(entry: dict[str, str]) -> dict[str, str]:

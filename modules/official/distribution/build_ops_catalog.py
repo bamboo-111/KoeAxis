@@ -403,20 +403,30 @@ def build_ops_registry() -> dict:
         "modules/official/common/stage_runtime.py",
     ]
 
+    download_files = [
+        "modules/official/common/" + name + ".py"
+        for name in ("config_helpers", "program_rules", "asr_data", "models", "storage", "text_utils")
+    ] + [
+        "modules/official/stage_export/review_bundle.py",
+        "modules/official/stage_export/reference_diagnostic.py",
+        "modules/official/resources_llm/program_content_v1.json",
+        "modules/official/resources_llm/default_glossary.csv",
+        "modules/official/resources_llm/glossary.py",
+    ]
     specs = [
         (
             "entry.web_api",
             "official-entry-web-api",
             "entry_web_api",
             "modules/official/service_jobs/operations.py",
-            [*_pkg_files("service_jobs"), *_pkg_files("observe"), PLAN_REL],
+            [*_pkg_files("service_jobs"), *_pkg_files("observe"), *download_files, PLAN_REL],
         ),
         (
             "service.jobs",
             "official-service-jobs",
             "service_jobs",
             "modules/official/service_jobs/operations.py",
-            [*_pkg_files("service_jobs"), *_pkg_files("observe")],
+            [*_pkg_files("service_jobs"), *_pkg_files("observe"), *download_files],
         ),
         (
             "observe",

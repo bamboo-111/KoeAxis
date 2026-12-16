@@ -21,8 +21,9 @@ from modules.official.common.asr_data import (
     load_optimizer_export_source,
     redistribute_zero_gap_short_display_durations,
 )
-from modules.official.common.config_helpers import PROJECT_ROOT, ensure_work_inside_project
+from modules.official.common.config_helpers import PROJECT_ROOT, config_entry, ensure_work_inside_project
 from modules.official.common.models import WorkPaths
+from modules.official.common.program_rules import GENERIC, ProgramRules, task_program
 from modules.official.common.speaker_assign import OTHERS_SPEAKER
 from modules.official.common.text_utils import strip_display_punctuation, to_kana_reading
 from modules.official.common.storage import (
@@ -39,11 +40,14 @@ from modules.official.quality.final_quality import (
     run_quality_gate,
 )
 from modules.official.stage_export.ass_quality import run_ass_quality
-from modules.official.stage_export.review_bundle import build_review_bundle_zip
+from modules.official.stage_export.review_bundle import build_review_bundle_zip, snapshot_glossary
+from modules.official.stage_export.cue_review import limited_threads, review_cues
 from modules.official.stage_export.speaker_export import (
     CueSpeaker,
     SpeakerAssigner,
     build_speaker_ass,
+    is_unison_cue,
+    UNSURE_MARGIN,
     load_cached_speaker_track,
     load_enrollment,
 )
@@ -192,6 +196,7 @@ def _finalize_exports(
     export_mode: str = "custom",
     export_path_str: str = "",
     media_path: Path,
+    program: ProgramRules = GENERIC,
 ) -> list[str]:
     metadata = _load_project_metadata(work_paths)
     if export_mode not in {"source", "custom"}:
@@ -235,6 +240,7 @@ def _finalize_exports(
         "created_at": metadata.get("created_at") or datetime.now(timezone.utc).isoformat(),
         "updated_at": datetime.now(timezone.utc).isoformat(),
         "export_mode": export_mode,
+        "content_context": program.name,
         "custom_export_path": export_path_str,
         "last_exported": {key: str(value) for key, value in targets.items() if key in ready},
     }
@@ -346,12 +352,46 @@ def resolve_same_speaker_overlay_conflicts(
     return resolved
 
 
+def _review_uncertain_speakers(paths, enrollment, weights, track, segments, labels, overlays, program):
+    # Match the centisecond timestamps that a reviewer sees in the final ASS.
+    def rounded(ms):
+        return max(0, int(round(ms / 10))) * 10
+
+    pending = [
+        {"id": i + 1, "s_ms": rounded(seg.start_time), "e_ms": rounded(seg.end_time),
+         "ja": seg.text, "current": label.speaker}
+        for i, (seg, label) in enumerate(zip(segments, labels, strict=True))
+        if label.speaker in track.members and 0 < label.margin < UNSURE_MARGIN
+        and label.span_margin < UNSURE_MARGIN and not is_unison_cue(segments, i, label, program)
+    ]
+    spans = [(rounded(seg.start_time), rounded(seg.end_time)) for seg, _ in overlays]
+    revised = list(labels)
+    try:
+        with limited_threads():
+            report = review_cues(paths.audio_path, track, Path(enrollment), pending, spans, weights)
+        for row in report["candidates"]:
+            idx = row.pop("cue_id") - 1
+            old = labels[idx]
+            row.update(main_index=idx + 1, original_margin=float(old.margin), span_margin=float(old.span_margin))
+            revised[idx] = CueSpeaker(row["alternative"], old.margin, old.span_margin)
+        report.update(schema="cue-speaker-review/v1", status="completed", applied=len(report["candidates"]))
+    except Exception as exc:  # Optional CPU pass: never partially change an export.
+        LOGGER.warning("Cue speaker review unavailable: %s", exc)
+        report = {"schema": "cue-speaker-review/v1", "status": "degraded", "applied": 0,
+                  "error_type": type(exc).__name__}
+        revised = labels
+    write_json_atomic(paths.workdir / "reports/cue_speaker_review.json", report)
+    return revised
+
+
 def _write_speaker_ass(
     work_paths: WorkPaths,
     asr_data: ASRData,
     speaker_enroll: str,
     *,
     min_margin: float = 0.1,
+    program: ProgramRules = GENERIC,
+    review_weights: str = "",
 ) -> bool:
     try:
         tokens = aligned_manifest_to_asr_data(work_paths, ASRData, ASRDataSeg).segments
@@ -387,6 +427,7 @@ def _write_speaker_ass(
                 lambda text, s_ms, e_ms: ASRDataSeg(text, s_ms, e_ms, ""),
                 voice_runs=False,
                 min_piece_ms=350,
+                program=program,
             )
             if handoff_cuts > 0:
                 min_dur_ms = 500
@@ -462,6 +503,10 @@ def _write_speaker_ass(
         overlay_cues = resolve_same_speaker_overlay_conflicts(
             segments, labels, overlay_cues, assigner.members, min_margin=min_margin
         )
+        if review_weights and len(track.members) >= 2 and list(assigner.members) == list(track.members):
+            labels = _review_uncertain_speakers(
+                work_paths, speaker_enroll, review_weights, track, segments, labels, overlay_cues, program
+            )
         ass_config = load_enrollment(speaker_enroll).ass
         title = _load_project_metadata(work_paths).get("source_name", "") or work_paths.workdir.name
         text = build_speaker_ass(
@@ -471,6 +516,7 @@ def _write_speaker_ass(
             ass_config=ass_config,
             title=title,
             overlay_cues=overlay_cues,
+            program=program,
         )
         zh_text = build_speaker_ass(
             segments,
@@ -480,6 +526,7 @@ def _write_speaker_ass(
             title=title,
             language_mode="zh",
             overlay_cues=overlay_cues,
+            program=program,
         )
         ja_text = build_speaker_ass(
             segments,
@@ -489,6 +536,7 @@ def _write_speaker_ass(
             title=title,
             language_mode="ja",
             overlay_cues=overlay_cues,
+            program=program,
         )
     except Exception as exc:  # noqa: BLE001 - matching legacy optional ASS log behavior
         LOGGER.warning("Speaker ASS export skipped: %s", exc)
@@ -509,6 +557,8 @@ def _run_cmd_export(
     *,
     media_path: Path,
     speaker_enroll: str | None,
+    program: ProgramRules = GENERIC,
+    review_weights: str = "",
 ) -> int:
     gate_status = require_quality_gate_before_formal_output(work_paths)
     if gate_status != 0:
@@ -551,28 +601,16 @@ def _run_cmd_export(
             optimizer_asr_data.to_srt(language_mode="ja"), encoding="utf-8", newline="\n"
         )
         if speaker_enroll:
-            _write_speaker_ass(work_paths, optimizer_asr_data, speaker_enroll)
+            _write_speaker_ass(work_paths, optimizer_asr_data, speaker_enroll,
+                               program=program, review_weights=review_weights)
         ready = _finalize_exports(
             work_paths,
             format_name="srt",
             export_mode="custom",
             export_path_str=export_path_str,
+            program=program,
             media_path=media_path,
         )
-        try:
-            ass_src = work_paths.workdir / "export/subtitles.ass"
-            if not ass_src.is_file():
-                ass_src = _speaker_ass_path(work_paths)
-            if ass_src.is_file():
-                bundle_mode = "clips" if work_paths.audio_path.is_file() else "none"
-                build_review_bundle_zip(
-                    work_paths.workdir.parent,
-                    output_zip=work_paths.workdir / "export/review_bundle.zip",
-                    ass_path=ass_src,
-                    audio_mode=bundle_mode,
-                )
-        except Exception as exc:  # noqa: BLE001 - optional handoff zip must never block core exports
-            LOGGER.warning("Review bundle export skipped: %s", exc)
         write_progress(
             work_paths,
             stage="export",
@@ -609,6 +647,7 @@ def _run_cmd_export(
         format_name="srt",
         export_mode="custom",
         export_path_str=export_path_str,
+        program=program,
         media_path=media_path,
     )
     write_progress(
@@ -648,7 +687,10 @@ class Implementation:
                 speakers=None,
             )
 
-        code = _run_cmd_export(paths, media_path=media_path, speaker_enroll=speaker_enroll)
+        review_path = work / "reports/cue_speaker_review.json"
+        review_path.unlink(missing_ok=True)
+        code = _run_cmd_export(paths, media_path=media_path, speaker_enroll=speaker_enroll,
+                               program=task_program(api), review_weights=config_entry(api, "speaker_review_weights", ""))
         result_path = work / "export/subtitles.srt"
 
         if speaker_enroll and not (work / "export/subtitles.ass").is_file():
@@ -656,6 +698,16 @@ class Implementation:
 
         if code == 0:
             set_ass_canvas(work, source)
+            ass_src = work / "export/subtitles.ass"
+            if ass_src.is_file():
+                try:
+                    snapshot_glossary(work, config_entry(api, "glossary", ""), task_program(api))
+                    build_review_bundle_zip(
+                        work.parent, output_zip=work / "export/review_bundle.zip", ass_path=ass_src,
+                        audio_mode="clips" if paths.audio_path.is_file() else "none",
+                    )
+                except Exception as exc:  # Optional handoff must never block core exports.
+                    LOGGER.warning("Review bundle export skipped: %s", exc)
             if ass_reference:
                 reference = Path(ass_reference).resolve()
                 if not reference.is_file():
@@ -696,9 +748,11 @@ class Implementation:
         if not quality_path.is_file():
             raise RuntimeError("post-export quality report missing")
 
+        review = read_json(review_path, default={})
         report = {
             "stage": "export",
             "returncode": code,
+            "cue_speaker_review": {k: review[k] for k in ("status", "checked", "applied", "error_type") if k in review},
             "artifact": str(result_path),
             "post_export_quality": json.loads(quality_path.read_text(encoding="utf-8")),
             "ass_reference": "provided" if ass_reference else "not provided; ASS check may be skipped",

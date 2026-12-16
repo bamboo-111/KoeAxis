@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import copy
 import difflib
+import hashlib
 import json
 import logging
 import re
@@ -20,6 +21,7 @@ from modules.official.stage_audio_review import mimo_audio as _mimo_audio
 from modules.official.stage_audio_review import mimo_checkpoints as _mimo_checkpoints
 from modules.official.stage_audio_review import mimo_inputs as _mimo_inputs
 from modules.official.stage_audio_review import mimo_outputs as _mimo_outputs
+from modules.official.stage_audio_review.dual_asr_diff import plan_overlap_rescans
 from modules.official.stage_audio_review.mimo_application import evaluate_stage2_suggestion
 from modules.official.stage_audio_review.mimo_candidates import (
     _has_non_rule_reason,
@@ -1030,7 +1032,8 @@ def _filter_overlap_candidates(
 
 
 def _dedupe_overlap_candidates(candidates: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    ranked = sorted(candidates, key=lambda c: (-c["confidence"], -len(c["_kana"]), c["start_time"]))
+    # Supplemental detections may fill gaps, never displace a first-pass line.
+    ranked = sorted(candidates, key=lambda c: (bool(c.get("rescan")), -c["confidence"], -len(c["_kana"]), c["start_time"]))
     accepted: list[dict[str, Any]] = []
     for cand in ranked:
         ck = cand["_kana"]
@@ -1108,9 +1111,13 @@ def run_overlap_recovery_pass(
     confidence_threshold: float = OVERLAP_CONFIDENCE_THRESHOLD,
     max_batches: int | None = None,
     resume: bool = True,
+    rescan_limit: int = 0,
+    can_rescan: Callable[[], bool] | None = None,
 ) -> dict[str, Any]:
     """Run multimodal overlap speech recovery over contiguous windows and persist overlap_subtitles.json."""
-    del secondary_payload
+    rescan_path = output_dir / "overlap_rescan_report.json"
+    if type(rescan_limit) is not int or not 0 <= rescan_limit <= 4:
+        raise ValueError("overlap_rescan_limit must be an integer from 0 to 4")
     ensure_directory(output_dir)
     sidecar_path = output_dir / "overlap_subtitles.json"
     report_path = output_dir / "overlap_review_report.json"
@@ -1119,6 +1126,7 @@ def run_overlap_recovery_pass(
     if len(members) < 2:
         write_json_atomic(sidecar_path, {"schema": "overlap-subtitles/v1", "items": []})
         write_json_atomic(report_path, [])
+        rescan_path.unlink(missing_ok=True)
         return {"hotspots": 0, "batches": 0, "items": 0}
 
     effective_max_windows = int(max_batches) if max_batches is not None else OVERLAP_DEFAULT_MAX_WINDOWS
@@ -1142,6 +1150,7 @@ def run_overlap_recovery_pass(
     if not windows:
         write_json_atomic(sidecar_path, {"schema": "overlap-subtitles/v1", "items": []})
         write_json_atomic(report_path, [])
+        rescan_path.unlink(missing_ok=True)
         return {"hotspots": 0, "batches": 0, "items": 0}
 
     existing_report: list[dict[str, Any]] = []
@@ -1157,13 +1166,12 @@ def run_overlap_recovery_pass(
     clips_dir = output_dir / "overlap-audio-clips"
     ensure_directory(clips_dir)
 
-    pending: list[dict[str, Any]] = []
-    for win in windows:
-        wid = str(win["window_id"])
-        prev = by_batch_id.get(wid)
-        if prev is not None and prev.get("status") == "completed":
-            continue
-        pending.append(win)
+    # Validate each completed window: matching timestamps alone do not identify
+    # the audio or model inputs. Keep other checkpoints intact until validated.
+    previous = dict(by_batch_id)
+    completions = getattr(getattr(client, "chat", None), "completions", None)
+    settings = (config.model, config.temperature, config.max_tokens, config.extra_body,
+                getattr(completions, "reasoning_effort", ""), _mimo_requests.OVERLAP_RESPONSE_SCHEMA)
 
     def _run_window(win: dict[str, Any]) -> dict[str, Any]:
         started = time.monotonic()
@@ -1186,23 +1194,44 @@ def run_overlap_recovery_pass(
         clip_start_ms = int(round(clip_meta["start_s"] * 1000))
         clip_end_ms = int(round(clip_meta["end_s"] * 1000))
 
-        relevant_glossary = _mimo_audio.filter_glossary(glossary, win_entries, 60)
-        raw_content, usage = _mimo_requests.call_mimo_overlap_audio_with_retries(
-            client=client,
-            config=config,
-            clip_path=clip_path,
+        # Global cue numbers drift after even one upstream split. Only the prompt
+        # uses local ids; reports and exported parents always use this run's ids.
+        local_ids = {str(i): cid for i, cid in enumerate(win_entries, 1)}
+        request = dict(
             clip_start_ms=clip_start_ms,
             clip_duration_s=clip_meta["duration_s"],
-            nearby_entries=win_entries,
-            hotspot_ids=None,
+            nearby_entries={i: win_entries[cid] for i, cid in local_ids.items()},
             members=members,
-            glossary_entries=relevant_glossary,
-            max_retries=max_retries,
-            base_delay=base_delay,
-            max_delay=max_delay,
+            glossary_entries=_mimo_audio.filter_glossary(glossary, win_entries, 60),
         )
-        parsed = _parse_overlap_json(raw_content)
-        raw_overlaps = parsed.get("overlaps") if isinstance(parsed.get("overlaps"), list) else []
+        digest = hashlib.sha256(clip_path.read_bytes())
+        digest.update(_mimo_requests.prompt_json(settings).encode("utf-8"))
+        digest.update(_mimo_requests.overlap_prompt(**request).encode("utf-8"))
+        signature = digest.hexdigest()
+        prev = previous.get(wid, {})
+        old_ids = prev.get("target_ids")
+        if (prev.get("status") == "completed" and prev.get("request_sha256") == signature
+                and isinstance(old_ids, list) and len(old_ids) == len(local_ids)
+                and all(isinstance(cid, str) for cid in old_ids) and len(set(old_ids)) == len(old_ids)
+                and isinstance(prev.get("raw_overlaps"), list)):
+            remap = dict(zip(old_ids, local_ids.values(), strict=True))
+            raw_overlaps = prev["raw_overlaps"]
+            usage = prev.get("usage") or {}
+            resumed = True
+        else:
+            if "focus_id" in win:
+                raw_content, usage = _mimo_requests.call_mimo_overlap_audio(
+                    client=client, config=config, clip_path=clip_path, **request,
+                )
+            else:
+                raw_content, usage = _mimo_requests.call_mimo_overlap_audio_with_retries(
+                    client=client, config=config, clip_path=clip_path, hotspot_ids=None,
+                    max_retries=max_retries, base_delay=base_delay, max_delay=max_delay, **request,
+                )
+            parsed = _parse_overlap_json(raw_content)
+            raw_overlaps = parsed.get("overlaps") if isinstance(parsed.get("overlaps"), list) else []
+            remap = local_ids
+            resumed = False
         parent_speakers = {
             str(cid): str((item or {}).get("speaker") or "")
             for cid, item in win_entries.items()
@@ -1211,21 +1240,26 @@ def run_overlap_recovery_pass(
         return {
             "batch_id": wid,
             "status": "completed",
+            "request_sha256": signature,
+            "resumed": resumed,
             "target_ids": entry_ids,
             "clip_start_ms": clip_start_ms,
             "clip_end_ms": clip_end_ms,
             "clip_duration_s": clip_meta["duration_s"],
             "parent_speakers": parent_speakers,
-            "usage": _mimo_requests.usage_to_dict(usage),
+            "usage": usage if resumed else _mimo_requests.usage_to_dict(usage),
             "elapsed_ms": int((time.monotonic() - started) * 1000),
-            "raw_overlaps": [ov for ov in raw_overlaps if isinstance(ov, dict)],
+            "raw_overlaps": [
+                {**ov, "parent_id": remap.get(str(ov.get("parent_id") or "").strip(), "")}
+                for ov in raw_overlaps if isinstance(ov, dict)
+            ],
         }
 
     window_ids = [str(win["window_id"]) for win in windows]
-    if pending:
+    if windows:
         with ThreadPoolExecutor(max_workers=max(1, workers)) as executor:
             futures = _submit_with_cache_prewarm(
-                pending,
+                windows,
                 lambda w: executor.submit(_run_window, w),
             )
             for future in as_completed(futures):
@@ -1254,10 +1288,56 @@ def run_overlap_recovery_pass(
     final_items = _dedupe_overlap_candidates(candidates)
 
     write_json_atomic(sidecar_path, {"schema": "overlap-subtitles/v1", "items": final_items})
+    primary_count = len(final_items)
+    # Keep the first pass on disk even if optional processing is interrupted.
+    budget = rescan_limit
+    if effective_max_windows > 0:
+        budget = min(budget, max(0, effective_max_windows - len(windows)))
+    rescans = []
+    if source_audio_path and budget and all(row["status"] == "completed" for row in ordered_report):
+        rescans = plan_overlap_rescans(branch, secondary_payload, speaker_track, ordered_report, final_items, budget)
+    rescan_reports = []
+    if rescans and resume:
+        try:
+            for old in _mimo_checkpoints.load_existing_report(rescan_path):
+                previous[str(old.get("batch_id"))] = old
+        except (OSError, ValueError):
+            LOGGER.warning("Ignoring unreadable local overlap checkpoint")
+    for win in rescans:
+        if can_rescan is not None and not can_rescan():
+            break
+        wid = win["window_id"]
+        try:
+            row = _run_window(dict(win, audio_path=source_audio_path, segment_start_ms=0))
+            extra = _filter_overlap_candidates([row], branch, speaker_track, max(0.90, confidence_threshold))
+            eligible = [x for x in extra if x["parent_id"] == win["focus_id"]
+                        and min(x["end_time"], win["focus_end_ms"]) - max(x["start_time"], win["focus_start_ms"]) >= 250
+                        and not any(o["start_time"] < x["end_time"] and o["end_time"] > x["start_time"] for o in final_items)]
+            if eligible:
+                best = max(eligible, key=lambda x: (x["confidence"], len(x["_kana"])))
+                candidates.append(dict(best, rescan=True))
+        except Exception as exc:  # Stop optional work on the first failure.
+            LOGGER.warning("Local overlap rescan %s failed: %s", wid, type(exc).__name__)
+            row = {"batch_id": wid, "status": "failed", "error_type": type(exc).__name__}
+        row.update(focus_id=win["focus_id"], hotspot_score=win["score"])
+        rescan_reports.append(row)
+        previous[wid] = row
+        write_json_atomic(rescan_path, [previous[w["window_id"]] for w in rescans if w["window_id"] in previous])
+        if row["status"] != "completed":
+            break
+    if not rescans:
+        rescan_path.unlink(missing_ok=True)
+    if rescan_reports:
+        final_items = _dedupe_overlap_candidates(candidates)
+        write_json_atomic(sidecar_path, {"schema": "overlap-subtitles/v1", "items": final_items})
     return {
         "hotspots": len(windows),
         "batches": len(windows),
         "items": len(final_items),
+        "rescan_batches": len(rescan_reports),
+        "rescan_reused": sum(bool(row.get("resumed")) for row in rescan_reports),
+        "rescan_failed": sum(row["status"] == "failed" for row in rescan_reports),
+        "rescan_added": len(final_items) - primary_count,
     }
 
 

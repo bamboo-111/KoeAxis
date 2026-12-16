@@ -200,7 +200,7 @@ def resolve_glossary_path(
     override: str | Path | None = None,
     config_entries: dict[str, Any] | None = None,
 ) -> Path:
-    """Resolve glossary path: explicit override > config_view > KOEAXIS_GLOSSARY > official default CSV."""
+    """Resolve an explicit glossary first; only a selected program supplies a built-in CSV."""
     if override is not None:
         value = str(override).strip()
     elif isinstance(config_entries, dict) and "glossary" in config_entries:
@@ -209,7 +209,12 @@ def resolve_glossary_path(
         value = str(os.environ.get("KOEAXIS_GLOSSARY", "")).strip()
     if value.lower() == "none":
         return Path("/nonexistent-glossary")
-    return Path(value) if value else DEFAULT_GLOSSARY_CSV
+    if value:
+        return Path(value)
+    from modules.official.common.program_rules import program_rules
+
+    selected = (config_entries or {}).get("content_context", "")
+    return program_rules(selected).glossary or Path("/nonexistent-glossary")
 
 
 def write_canonical_glossary_xlsx(

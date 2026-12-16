@@ -6,6 +6,8 @@ import re
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import List, Union
 
+from modules.official.common.program_rules import GENERIC, ProgramRules
+
 from modules.official.common.asr_data import ASRData, ASRDataSeg
 from modules.official.common.text_utils import (
     count_words,
@@ -75,20 +77,11 @@ SUFFIX_WORD_RATIO = 0.4
 READABILITY_ZERO_DURATION = 200
 TAIL_FRAGMENT_MERGE_MAX_CJK = 32
 _DOMAIN_OR_DECIMAL_CONTINUATION_RE = re.compile(r"^(?:jp|com|net|org|co|io|tv|fm|\d)", re.IGNORECASE)
-_COMPOUND_JINGLE_PAIRS = frozenset(
-    {
-        ("声", "ログ"),
-        ("声", "ろぐ"),
-        ("インター", "fm"),
-        ("inter", "fm"),
-        ("インタ", "fm"),
-    }
-)
 _COMPOUND_JINGLE_MAX_GAP = 2500
 _JINGLE_EDGE_PUNCT_RE = re.compile(
     r"^[\s\u3000。、，,！？!?.・…「」『』]+|[\s\u3000。、，,！？!?.・…「」『』]+$"
 )
-_SPELLED_AT_INTER_RE = re.compile(r"^(?:アット|@)\s*(?:インター|inter)", re.IGNORECASE)
+_SPELLED_AT_RE = re.compile(r"^(?:アット|@)\s*")
 
 
 def preprocess_segments(segments: List[ASRDataSeg], need_lower: bool = True) -> List[ASRDataSeg]:
@@ -144,12 +137,14 @@ class SubtitleSplitter:
         llm_extra_body: dict | None = None,
         timeout: float = 120.0,
         bunsetsu_boundaries: bool = True,
+        program: ProgramRules = GENERIC,
     ) -> None:
         del model, base_url, api_key, prompt_limit_ratio, disable_thinking, llm_extra_body, timeout
         self.thread_num = thread_num
         self.max_word_count_cjk = max_word_count_cjk
         self.max_word_count_english = max_word_count_english
         self.bunsetsu_boundaries = bunsetsu_boundaries
+        self.program = program
         self.is_running = True
         self.executor: ThreadPoolExecutor | None = ThreadPoolExecutor(max_workers=self.thread_num)
 
@@ -543,8 +538,10 @@ class SubtitleSplitter:
                 left_norm = _JINGLE_EDGE_PUNCT_RE.sub("", str(prev.text or "")).casefold()
                 right_norm = _JINGLE_EDGE_PUNCT_RE.sub("", str(seg.text or "")).casefold()
                 gap = max(0, seg.start_time - prev.end_time)
-                is_pair = (left_norm, right_norm) in _COMPOUND_JINGLE_PAIRS
-                is_spelled_email = left_norm == "togeradi" and bool(_SPELLED_AT_INTER_RE.match(right_norm))
+                is_pair = (left_norm, right_norm) in self.program.compound_pairs
+                at = _SPELLED_AT_RE.match(right_norm)
+                is_spelled_email = (left_norm in self.program.mail_locals and at is not None
+                                    and right_norm.startswith(self.program.spoken_domains, at.end()))
                 if (is_pair or is_spelled_email) and gap <= _COMPOUND_JINGLE_MAX_GAP:
                     result[-1] = _merge_asr_segments(prev, seg)
                     merge_count += 1

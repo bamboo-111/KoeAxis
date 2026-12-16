@@ -10,6 +10,8 @@ import sys
 from dataclasses import dataclass
 from typing import Any, Sequence
 
+from modules.official.common.program_rules import GENERIC, ProgramRules
+
 import numpy as np
 
 from modules.official.common.model_runtime import (
@@ -893,8 +895,6 @@ def _repair_window(
 
 _SILERO_CACHE: Any = None
 _LEADING_PARTICLE_CHARS = frozenset("がをはにでのとも")
-_EMAIL_MARKER_RE = re.compile(r"(?:interfm|togeradi|togeraji|togerati|@)", re.IGNORECASE)
-_MERGED_INTERFM_SNS_RE = re.compile(r"^(.+?interfm\.?jp)(sns)$", re.IGNORECASE)
 
 
 def _silero_speech_intervals(audio_path: str | os.PathLike[str], start_s: float, end_s: float) -> list[tuple[float, float]]:
@@ -951,12 +951,62 @@ def _silero_speech_intervals(audio_path: str | os.PathLike[str], start_s: float,
         return []
 
 
+def repair_collapsed_name_timing(
+    rows: list[dict[str, Any]], words: list[dict[str, Any]], program: ProgramRules,
+) -> int:
+    """Recover timing, not spelling, from a second name + honorific in a silent gap."""
+    names = {alias for member in program.aliases for alias in program.names_for(member)}
+    if not names or not words:
+        return 0
+    changes = 0
+    for row in rows:
+        tokens = row.get("tokens") or []
+        for i, (name, honor) in enumerate(zip(tokens, tokens[1:])):
+            if name["text"] not in names or name["end_time"] != name["start_time"]:
+                continue
+            suffix = honor["text"]
+            if suffix not in ("さん", "ちゃん", "くん", "様"):
+                continue
+            start, end = round(name["start_time"] * 1000), round(honor["start_time"] * 1000)
+            if not 500 <= end - start <= 3000:
+                continue
+            window = [w for w in words if start <= w["start_ms"] <= end + 200]
+            anchors = [j for j, w in enumerate(window) if w["text"].startswith(suffix)
+                       and abs(w["start_ms"] - end) <= 200]
+            if len(anchors) != 1:
+                continue
+            j = anchors[0]
+            # Require contiguous words and a known reading immediately before the honorific.
+            for k in range(j - 1, -1, -1):
+                if window[k + 1]["start_ms"] - window[k]["end_ms"] > 120:
+                    break
+                reading = "".join(w["text"] for w in window[k:j])
+                onset = window[k]["start_ms"]
+                if reading not in names or not start + 250 <= onset <= end - 80:
+                    continue
+                if i and tokens[i - 1]["end_time"] > onset / 1000:
+                    break
+                name.update(start_time=onset / 1000, end_time=honor["start_time"])
+                changes += 1
+                # A preceding repeated token can have collapsed into the same frame.
+                if i >= 2 and k and tokens[i - 2]["text"] == tokens[i - 1]["text"]:
+                    prev = tokens[i - 1]
+                    if (prev["end_time"] - prev["start_time"] <= 0.0011
+                            and "".join(w["text"] for w in window[:k]) == prev["text"]
+                            and start <= window[0]["start_ms"] < window[k - 1]["end_ms"] <= onset):
+                        prev.update(start_time=window[0]["start_ms"] / 1000, end_time=window[k - 1]["end_ms"] / 1000)
+                        changes += 1
+                break
+    return changes
+
+
 def trim_leading_bgm_and_gap_drift(
     aligned_rows: list[dict[str, Any]],
     source_audio_path: str | os.PathLike[str] | None = None,
     *,
     vad_detector: Any = None,
     enable_vad: bool = True,
+    program: ProgramRules = GENERIC,
 ) -> int:
     """Repair anomalous leading BGM token onsets, overlapping leading phrases across long gaps, and email+SNS drift."""
     changes = 0
@@ -1040,6 +1090,10 @@ def trim_leading_bgm_and_gap_drift(
         prev_last_tok_end = max(float(t.get("end_time", 0.0) or 0.0) for t in toks)
 
     # Pass 2: Email + isolated short ASCII/SNS token anchored before long blank followed by continuation particle.
+    markers = ("@", *program.mail_locals, *(d.split(".")[0] for d in program.mail_domains))
+    marker_re = re.compile("|".join(map(re.escape, markers)), re.IGNORECASE)
+    domains = "|".join(re.escape(d).replace(r"\.", r"\.?") for d in program.mail_domains)
+    merged_sns = re.compile(rf"^(.+?(?:{domains}))(sns)$", re.IGNORECASE) if domains else None
     flat_refs: list[tuple[dict[str, Any], int]] = []
     for row in aligned_rows:
         if not isinstance(row, dict) or row.get("status") not in {None, "completed"}:
@@ -1058,10 +1112,10 @@ def trim_leading_bgm_and_gap_drift(
         tok_next = row_next["tokens"][i_next]
         nxt_txt = str(tok_next.get("text") or "").strip()
         recent_email = any(
-            _EMAIL_MARKER_RE.search(str(flat_refs[idx - off][0]["tokens"][flat_refs[idx - off][1]].get("text") or ""))
+            marker_re.search(str(flat_refs[idx - off][0]["tokens"][flat_refs[idx - off][1]].get("text") or ""))
             for off in range(1, min(4, idx + 1))
         )
-        m_merged = _MERGED_INTERFM_SNS_RE.match(txt_a)
+        m_merged = merged_sns.match(txt_a) if merged_sns else None
         if (
             m_merged
             and recent_email
@@ -1102,7 +1156,7 @@ def trim_leading_bgm_and_gap_drift(
                 tok_prev = row_prev["tokens"][i_prev]
                 sns_dur = min(0.75, max(0.45, t_e - t_s))
                 new_sns_s = round(max(t_s, nxt_s - sns_dur), 3)
-                if _EMAIL_MARKER_RE.search(str(tok_prev.get("text") or "")):
+                if marker_re.search(str(tok_prev.get("text") or "")):
                     tok_prev["end_time"] = max(float(tok_prev.get("end_time", 0.0) or 0.0), new_sns_s)
                 tok_a["start_time"] = new_sns_s
                 tok_a["end_time"] = round(nxt_s, 3)

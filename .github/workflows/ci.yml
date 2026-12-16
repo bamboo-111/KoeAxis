@@ -78,5 +78,6 @@ jobs:
             tests.test_real_chain_performance \
             tests.test_ass_source \
             tests.test_opt_next3.GeminiNativeUpgradeTests \
-            tests.test_opt_next3.WebUIReviewAndEnrollmentTests
+            tests.test_opt_next3.WebUIDownloadAndEnrollmentTests \
+            tests.test_guard_and_program_regressions.ProgramPromptTests
           rm -rf runs

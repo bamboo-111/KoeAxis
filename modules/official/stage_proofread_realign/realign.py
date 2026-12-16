@@ -277,6 +277,10 @@ def _realign_one(
         item["realign_error"] = "empty-original-subtitle"
         return {"id": subtitle_id, "status": "failed", "error": "empty-original-subtitle"}
 
+    # With sub-second utterances the default context may contain more of the
+    # preceding (often repeated) phrase than of the target itself.
+    if end_ms - start_ms < 1000:
+        padding_ms = min(padding_ms, 120)
     clip_start_ms = max(0, start_ms - max(0, padding_ms))
     clip_end_ms = end_ms + max(0, padding_ms)
     clip_path = output_dir / f"{_safe_id(subtitle_id)}.wav"
@@ -352,6 +356,7 @@ def _realign_one(
         end_ms=token_end_ms,
         clip_start_ms=clip_start_ms,
         clip_end_ms=clip_end_ms,
+        max_overlap_ms=0,
     )
     realign_method: str | None = None
     realign_warning: str | None = None

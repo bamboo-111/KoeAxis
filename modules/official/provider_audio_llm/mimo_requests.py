@@ -278,6 +278,9 @@ def call_mimo_nearby_audio(
         "band or member names, dates, and numbers.\n"
         "If ASR wrote a glossary member or proper name in kana (including slight long-vowel drift), "
         "put the standard glossary form in suggested_original.\n"
+        "For a possible homophone or stylized title flagged in suspect_reason, verify pronunciation AND context. "
+        "If both support the reference spelling, return the full corrected suggested_original even when the translation is already correct. "
+        "A translation alone is not evidence. If uncertain, leave suggested_original empty and set needs_audio_review=true.\n"
         "If an entry includes asr_alt_text or asr_dual_mismatch, primary and secondary ASR diverged phonetically here: "
         "listen carefully to arbitrate between original_subtitle, asr_alt_text, or the exact words spoken.\n"
         "The translation is Simplified Chinese. Japanese Hiragana or Katakana in a translated subtitle is an error, "
@@ -435,20 +438,14 @@ OVERLAP_RESPONSE_SCHEMA: dict[str, Any] = {
 }
 
 
-def call_mimo_overlap_audio(
+def overlap_prompt(
     *,
-    client: Any,
-    config: Any,
-    clip_path: Path,
     clip_start_ms: int,
     clip_duration_s: float,
     nearby_entries: dict[str, Any],
     members: list[str],
     glossary_entries: list[dict[str, str]],
-    hotspot_ids: set[str] | list[str] | None = None,
-) -> tuple[str, Any]:
-    del hotspot_ids
-    audio_data = base64.b64encode(clip_path.read_bytes()).decode("ascii")
+) -> str:
     dur_s = round(max(0.2, float(clip_duration_s)), 3)
     compact_entries: dict[str, Any] = {}
     for cid, item in nearby_entries.items():
@@ -466,7 +463,7 @@ def call_mimo_overlap_audio(
             "speaker": str(item.get("speaker") or "") or "?",
             "original_subtitle": str(item.get("original_subtitle") or ""),
         }
-    prompt = (
+    return (
         f"Listen to this {dur_s:.2f}s Japanese radio podcast clip (0.0s to {dur_s:.2f}s) from start to finish.\n"
         "This is a lively multi-host radio show where single-track ASR frequently drops simultaneous interjections, "
         "interruptions, quiet background remarks, half-clauses, or unison lines from another speaker.\n"
@@ -489,6 +486,26 @@ def call_mimo_overlap_audio(
         f"Active speakers JSON: {prompt_json(members)}\n"
         f"Glossary JSON: {prompt_json(glossary_entries)}\n"
         f"Main-track subtitles JSON: {prompt_json(compact_entries)}"
+    )
+
+
+def call_mimo_overlap_audio(
+    *,
+    client: Any,
+    config: Any,
+    clip_path: Path,
+    clip_start_ms: int,
+    clip_duration_s: float,
+    nearby_entries: dict[str, Any],
+    members: list[str],
+    glossary_entries: list[dict[str, str]],
+    hotspot_ids: set[str] | list[str] | None = None,
+) -> tuple[str, Any]:
+    del hotspot_ids
+    audio_data = base64.b64encode(clip_path.read_bytes()).decode("ascii")
+    prompt = overlap_prompt(
+        clip_start_ms=clip_start_ms, clip_duration_s=clip_duration_s, nearby_entries=nearby_entries,
+        members=members, glossary_entries=glossary_entries,
     )
     extra = dict(getattr(config, "extra_body", None) or {})
     extra["response_schema"] = OVERLAP_RESPONSE_SCHEMA

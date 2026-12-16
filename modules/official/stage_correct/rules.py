@@ -13,7 +13,7 @@ def run_rules_correction(
     work_paths: WorkPaths,
     transcripts: list[TranscriptSegment],
 ) -> tuple[list[TranscriptSegment], list[CorrectionReportItem]]:
-    """Apply deterministic text cleanup and fixed radio term rules without any LLM calls."""
+    """Format ASR text without guessing program-specific terms or calling a model."""
     if not work_paths.raw_transcript_manifest.exists():
         shutil.copy2(work_paths.transcript_manifest, work_paths.raw_transcript_manifest)
 

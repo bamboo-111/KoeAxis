@@ -12,6 +12,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Sequence
 
+from modules.official.common.program_rules import GENERIC, ProgramRules
+
 import numpy as np
 
 LOGGER = logging.getLogger(__name__)
@@ -305,59 +307,51 @@ def _key(texts: Sequence[str]) -> str:
     return "".join(c for text in texts for c, _ in _norm_chars(text))
 
 
-_MEMBER_ALIASES: dict[str, tuple[str, ...]] = {
-    "理名": ("理名", "りな", "リナ"),
-    "夕莉": ("夕莉", "ゆり", "ユリ", "ユイ"),
-    "美怜": ("美怜", "みれい", "ミレイ"),
-    "凪都": ("凪都", "なつ", "ナツ"),
-    "朱李": ("朱李", "しゅり", "シュリ", "朱里"),
-}
 _POLITE_REPEAT_KEY_RE = re.compile(r"(?:ありがとう|こんにちは|こんばんは|お疲れ様|お願い)")
-_SENO_OTSUTOGE_RE = re.compile(r"^([\s「『]*せー?の[\s、，！!]*)(おつ(?:トゲ|とげ).*)$")
+_COUNT_IN_RE = re.compile(r"^[\s「『]*せー?の[\s、，！!]*")
 _HANDOFF_ZH_SEPS_RE = re.compile(r"(?:和|与|、|\s+)")
 _SENO_ZH_RE = re.compile(r"^(\s*(?:预备|准备|一二|来)[!！。、，,\s]*)(.+)$")
 
 
-def _member_alt_pattern(member: str) -> str:
-    aliases = _MEMBER_ALIASES.get(member, (member,))
-    return "|".join(re.escape(a) for a in aliases)
+def _signoff_offset(text: str, program: ProgramRules) -> int:
+    lead = _COUNT_IN_RE.match(text)
+    return lead.end() if lead and text.startswith(program.signoffs, lead.end()) else 0
 
 
-def _deterministic_handoff_cut_offsets(text: str, members: Sequence[str]) -> list[int]:
-    """Find character offsets where fixed multi-speaker handoffs (`Aと Bでした`, `せーの おつトゲ`) split cleanly."""
+def _deterministic_handoff_cut_offsets(text: str, members: Sequence[str], program: ProgramRules = GENERIC) -> list[int]:
+    """Find name handoffs and configured sign-offs, without rewriting names."""
     offsets: list[int] = []
     if len(members) >= 2 and text:
         clean_members = [m for m in members if m != OTHERS_SPEAKER]
         for ma in clean_members:
-            pat_a = _member_alt_pattern(ma)
+            pat_a = "|".join(map(re.escape, program.names_for(ma)))
             for mb in clean_members:
                 if mb == ma:
                     continue
-                pat_b = _member_alt_pattern(mb)
+                pat_b = "|".join(map(re.escape, program.names_for(mb)))
                 rx = re.compile(rf"(?:{pat_a})と[\s、，]*(?=(?:{pat_b})(?:です|でした))")
                 for m in rx.finditer(text):
                     pos = m.end()
                     if 0 < pos < len(text) and text[pos:].strip():
                         offsets.append(pos)
-    m_seno = _SENO_OTSUTOGE_RE.match(text)
-    if m_seno and 0 < m_seno.start(2) < len(text):
-        offsets.append(m_seno.start(2))
+    if pos := _signoff_offset(text, program):
+        offsets.append(pos)
     return sorted(set(offsets))
 
 
-def _split_bilingual_pair_text(orig_left: str, orig_right: str, translated: str, members: Sequence[str]) -> tuple[str, str]:
+def _split_bilingual_pair_text(orig_left: str, orig_right: str, translated: str, members: Sequence[str],
+                               program: ProgramRules = GENERIC) -> tuple[str, str]:
     zh = str(translated or "").strip()
     if not zh:
         return "", ""
-    m_seno = _SENO_OTSUTOGE_RE.match(orig_left + orig_right)
-    if m_seno:
+    if _signoff_offset(orig_left + orig_right, program):
         m_zh = _SENO_ZH_RE.match(zh)
         if m_zh and m_zh.group(2).strip():
             return m_zh.group(1).strip(" ，,、"), m_zh.group(2).strip()
     # Two-member `<A>と` / `<B>です(でした)` handoff (match kanji or kana aliases of member B)
     clean_members = [m for m in members if m != OTHERS_SPEAKER]
     for mb in clean_members:
-        aliases_b = _MEMBER_ALIASES.get(mb, (mb,))
+        aliases_b = program.names_for(mb)
         if any(a in orig_right for a in aliases_b) and mb in zh:
             idx = zh.rfind(mb)
             if idx > 0:
@@ -553,6 +547,7 @@ class SpeakerAssigner:
         *,
         voice_runs: bool = True,
         min_piece_ms: int = 0,
+        program: ProgramRules = GENERIC,
     ) -> tuple[list[Any], int]:
         """Cut cues at confident speaker changes without slicing inside Japanese words or after opening brackets."""
         if len(self.members) < 2:
@@ -583,7 +578,7 @@ class SpeakerAssigner:
                     continue
                 bounds.append((pos, self.token_times[idx[chosen_idx - 1]][1], self.token_times[idx[chosen_idx]][0]))
                 last = pos
-            for hand_pos in _deterministic_handoff_cut_offsets(text, self.members):
+            for hand_pos in _deterministic_handoff_cut_offsets(text, self.members, program):
                 if any(abs(existing_pos - hand_pos) <= 2 for existing_pos, _, _ in bounds):
                     continue
                 if not text[:hand_pos].strip() or not text[hand_pos:].strip():
@@ -631,7 +626,7 @@ class SpeakerAssigner:
                 continue
             cuts += len(piece_items) - 1
             if len(piece_items) == 2 and orig_zh:
-                zh_l, zh_r = _split_bilingual_pair_text(piece_items[0][0], piece_items[1][0], orig_zh, self.members)
+                zh_l, zh_r = _split_bilingual_pair_text(piece_items[0][0], piece_items[1][0], orig_zh, self.members, program)
                 piece_zhs = [zh_l, zh_r]
             else:
                 piece_zhs = [orig_zh if i == 0 else "" for i in range(len(piece_items))] if orig_zh else [""] * len(piece_items)

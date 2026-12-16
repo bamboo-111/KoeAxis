@@ -11,6 +11,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Sequence
 
+from modules.official.common.program_rules import GENERIC, ProgramRules
+
 import numpy as np
 
 from modules.official.common.asr_data import VALID_LANGUAGE_MODES, format_bilingual_subtitle
@@ -174,6 +176,7 @@ def load_cached_speaker_track(
 class CueSpeaker:
     speaker: str
     margin: float
+    span_margin: float = 0.0  # Corroboration for the ASS note, never for speaker changes.
 
 
 def _norm_chars(text: str) -> list[tuple[str, int]]:
@@ -409,10 +412,32 @@ class SpeakerAssigner:
     def label_cues(self, cues: Sequence[Any]) -> list[CueSpeaker]:
         by_cue, _ = self._tokens_by_cue([str(c.text) for c in cues])
         base_labels = [cue_speaker(self.token_scores[by_cue.get(j, [])], self.members) for j in range(len(cues))]
-        return [
-            self._adjust_short_cue(j, by_cue.get(j, []), base_labels)
-            for j in range(len(cues))
-        ]
+        labels = []
+        for j, cue in enumerate(cues):
+            tids = by_cue.get(j, [])
+            label = self._adjust_short_cue(j, tids, base_labels)
+            if (len(tids) >= 2 and 0 < label.margin < UNSURE_MARGIN
+                    and label.speaker == base_labels[j].speaker and label.speaker != OTHERS_SPEAKER):
+                label = self._corroborate_span(cue, tids, label)
+            labels.append(label)
+        return labels
+
+    def _corroborate_span(self, cue: Any, tids: list[int], label: CueSpeaker) -> CueSpeaker:
+        """Check equal-token voting against time-weighted voice and display spans."""
+        if self.track is None or len(self.active_indices) < 2 or self.others_threshold is not None:
+            return label
+        start = min(self.token_times[i][0] for i in tids)
+        end = max(self.token_times[i][1] for i in tids)
+        if end - start < 500 or min(end, cue.end_time) - max(start, cue.start_time) < 500:
+            return label
+        margins = []
+        for a, b in ((start, end), (cue.start_time, cue.end_time)):
+            scores = self.track.span_scores(a / 1000, b / 1000, pad=0.0)[list(self.active_indices)]
+            vote = cue_speaker(scores[None, :], self.members)
+            if vote.speaker != label.speaker or not np.isfinite(vote.margin):
+                return label
+            margins.append(vote.margin)
+        return CueSpeaker(label.speaker, label.margin, min(margins))
 
     def split_cues(
         self,
@@ -421,6 +446,7 @@ class SpeakerAssigner:
         *,
         voice_runs: bool = True,
         min_piece_ms: int = 0,
+        program: ProgramRules = GENERIC,
     ) -> tuple[list[Any], int]:
         if len(self.members) < 2:
             return list(cues), 0
@@ -450,7 +476,7 @@ class SpeakerAssigner:
                     continue
                 bounds.append((pos, self.token_times[idx[chosen_idx - 1]][1], self.token_times[idx[chosen_idx]][0]))
                 last = pos
-            for hand_pos in _deterministic_handoff_cut_offsets(text, self.members):
+            for hand_pos in _deterministic_handoff_cut_offsets(text, self.members, program):
                 if any(abs(existing_pos - hand_pos) <= 2 for existing_pos, _, _ in bounds):
                     continue
                 if not text[:hand_pos].strip() or not text[hand_pos:].strip():
@@ -498,7 +524,7 @@ class SpeakerAssigner:
                 continue
             cuts += len(piece_items) - 1
             if len(piece_items) == 2 and orig_zh:
-                zh_l, zh_r = _split_bilingual_pair_text(piece_items[0][0], piece_items[1][0], orig_zh, self.members)
+                zh_l, zh_r = _split_bilingual_pair_text(piece_items[0][0], piece_items[1][0], orig_zh, self.members, program)
                 piece_zhs = [zh_l, zh_r]
             else:
                 piece_zhs = [orig_zh if i == 0 else "" for i in range(len(piece_items))] if orig_zh else [""] * len(piece_items)
@@ -600,50 +626,19 @@ def _ass_text(text: str) -> str:
 
 _UNISON_PUNCT_RE = re.compile(r"[\s\u3000。、，,！？!?.・…「」『』（）()【】《》〈〉\-—~〜～]+")
 _UNISON_CHEER_RE = re.compile(r"^(?:フレー|フレ)+$|^(?:フレー|フレ)+.{1,16}(?:さん|ちゃん|くん)$")
-_UNISON_JINGLE_EXACT = frozenset(
-    {
-        "interfm",
-        "トゲナシトゲアリのトゲラジ",
-        "川崎から世界へ",
-        "声ログ",
-    }
-)
-_UNISON_OPENING_EXACT = frozenset(
-    {
-        "皆さんこんばんは",
-        "みなさんこんばんは",
-        "トゲナシトゲアリの",
-        "よろしくお願いします",
-        "よろしく",
-    }
-)
 
 
 def _normalize_unison_text(text: str) -> str:
     return _UNISON_PUNCT_RE.sub("", unicodedata.normalize("NFKC", str(text or "")))
 
 
-_UNISON_STATION_JINGLES = frozenset(
-    {
-        "interfm",
-        "トゲナシトゲアリのトゲラジ",
-        "川崎から世界へ",
-    }
-)
-_UNISON_JINGLE_PARTS = (
-    "トゲナシトゲアリのトゲラジ",
-    "トゲナシトゲアリの",
-    "川崎から世界へ",
-    "トゲラジ",
-    "川崎から",
-    "世界へ",
-    "interfm",
-)
+def _is_signoff(text: str, program: ProgramRules) -> bool:
+    return any(text in (word, word + "ー", word + "さま") for word in program.signoffs)
 
 
-def _station_jingle_component_count(folded: str) -> int:
+def _station_jingle_component_count(folded: str, program: ProgramRules) -> int:
     """Return >0 component count if `folded` is completely formed by concatenating station jingle parts."""
-    if not folded or len(folded) > 32:
+    if not program.jingle_parts or not folded or len(folded) > 32:
         return 0
     memo: dict[int, int] = {len(folded): 0}
 
@@ -651,7 +646,7 @@ def _station_jingle_component_count(folded: str) -> int:
         if pos in memo:
             return memo[pos]
         best = -1
-        for part in _UNISON_JINGLE_PARTS:
+        for part in program.jingle_parts:
             if folded.startswith(part, pos):
                 sub = _solve(pos + len(part))
                 if sub >= 0:
@@ -663,7 +658,7 @@ def _station_jingle_component_count(folded: str) -> int:
     return res if res > 0 else 0
 
 
-def is_fixed_unison_cue(segments: Sequence[Any], index: int) -> bool:
+def is_fixed_unison_cue(segments: Sequence[Any], index: int, program: ProgramRules = GENERIC) -> bool:
     """Return True when a cue matches a fixed program unison jingle, sign-off, or cheer."""
     if not (0 <= index < len(segments)):
         return False
@@ -674,37 +669,36 @@ def is_fixed_unison_cue(segments: Sequence[Any], index: int) -> bool:
     folded = norm.casefold()
     start_ms = int(getattr(seg, "start_time", 0) or 0)
     end_ms = int(getattr(seg, "end_time", 0) or 0)
-    if norm == "声ログ":
+    if norm in program.bumpers:
         if len(segments) == 1 or start_ms <= 45000:
             return True
         if index > 0:
             prev = segments[index - 1]
             prev_folded = _normalize_unison_text(getattr(prev, "text", "")).casefold()
-            if _station_jingle_component_count(prev_folded) and (start_ms - int(getattr(prev, "end_time", 0) or 0)) <= 3500:
+            if _station_jingle_component_count(prev_folded, program) and start_ms - int(getattr(prev, "end_time", 0) or 0) <= 3500:
                 return True
         if index + 1 < len(segments):
             nxt = segments[index + 1]
             nxt_folded = _normalize_unison_text(getattr(nxt, "text", "")).casefold()
-            if _station_jingle_component_count(nxt_folded) and (int(getattr(nxt, "start_time", 0) or 0) - end_ms) <= 3500:
+            if _station_jingle_component_count(nxt_folded, program) and int(getattr(nxt, "start_time", 0) or 0) - end_ms <= 3500:
                 return True
         left_isolated = index == 0 or (start_ms - int(getattr(segments[index - 1], "end_time", 0) or 0)) >= 1500
         right_isolated = (
             index + 1 == len(segments) or (int(getattr(segments[index + 1], "start_time", 0) or 0) - end_ms) >= 1500
         )
         return left_isolated and right_isolated
-    jingle_parts = _station_jingle_component_count(folded)
+    jingle_parts = _station_jingle_component_count(folded, program)
     if jingle_parts > 0:
         if start_ms <= 45000:
             return True
-        # Full multi-part jingle bumper (`InterFM` + `トゲナシトゲアリのトゲラジ` + ...) is unambiguously unison.
-        if jingle_parts >= 2 and len(norm) >= 15 and ("interfm" in folded or "トゲナシトゲアリ" in folded):
+        if jingle_parts >= 2 and len(norm) >= 15 and any(anchor in folded for anchor in program.jingle_anchors):
             return True
         head = index
         while head > 0:
             prev = segments[head - 1]
             prev_folded = _normalize_unison_text(getattr(prev, "text", "")).casefold()
             gap = int(getattr(segments[head], "start_time", 0) or 0) - int(getattr(prev, "end_time", 0) or 0)
-            if _station_jingle_component_count(prev_folded) and gap <= 3000:
+            if _station_jingle_component_count(prev_folded, program) and gap <= 3000:
                 head -= 1
             else:
                 break
@@ -718,25 +712,25 @@ def is_fixed_unison_cue(segments: Sequence[Any], index: int) -> bool:
             nxt = segments[tail + 1]
             nxt_folded = _normalize_unison_text(getattr(nxt, "text", "")).casefold()
             gap = int(getattr(nxt, "start_time", 0) or 0) - int(getattr(segments[tail], "end_time", 0) or 0)
-            if nxt_folded == "声ログ" and gap <= 3500:
+            if nxt_folded in program.bumpers and gap <= 3500:
                 return True
-            if _station_jingle_component_count(nxt_folded) and gap <= 3000:
+            if _station_jingle_component_count(nxt_folded, program) and gap <= 3000:
                 tail += 1
             else:
                 break
         return False
-    if start_ms <= 45000 and norm in _UNISON_OPENING_EXACT:
+    if start_ms <= 45000 and norm in program.openings:
         return True
-    if len(norm) <= 14 and norm.startswith("せーの") and ("おつトゲ" in norm or "おつとげ" in norm):
+    if len(norm) <= 14 and norm.startswith("せーの") and any(word in norm for word in program.signoffs):
         return True
-    if len(norm) <= 10 and (norm.startswith("おつトゲ") or norm.startswith("おつとげ")):
+    if len(norm) <= 10 and norm.startswith(program.signoffs):
         if index > 0:
             prev = segments[index - 1]
             prev_norm = _normalize_unison_text(getattr(prev, "text", ""))
             prev_gap = start_ms - int(getattr(prev, "end_time", 0) or 0)
             if prev_norm == "せーの" and prev_gap <= 2500:
                 return True
-        if folded in {"おつトゲ", "おつトゲー", "おつトゲさま", "おつとげ", "おつとげー", "おつとげさま"}:
+        if _is_signoff(folded, program):
             return True
     if len(norm) <= 24 and _UNISON_CHEER_RE.match(norm):
         return True
@@ -745,12 +739,12 @@ def is_fixed_unison_cue(segments: Sequence[Any], index: int) -> bool:
     return False
 
 
-def _is_solo_high_margin_otsutoge(segments: Sequence[Any], index: int, label: Any) -> bool:
+def _is_solo_high_margin_signoff(segments: Sequence[Any], index: int, label: Any, program: ProgramRules) -> bool:
     if len(segments) <= 1 or float(getattr(label, "margin", 0.0) or 0.0) < 0.11:
         return False
     seg = segments[index]
     folded = _normalize_unison_text(getattr(seg, "text", "")).casefold()
-    if folded not in {"おつトゲ", "おつトゲー", "おつトゲさま", "おつとげ", "おつとげー", "おつとげさま"}:
+    if not _is_signoff(folded, program):
         return False
     if index > 0:
         prev = segments[index - 1]
@@ -761,24 +755,14 @@ def _is_solo_high_margin_otsutoge(segments: Sequence[Any], index: int, label: An
     return True
 
 
-def _is_solo_high_margin_opening(segments: Sequence[Any], index: int, label: Any) -> bool:
+def _is_solo_high_margin_opening(segments: Sequence[Any], index: int, label: Any, program: ProgramRules) -> bool:
     if len(segments) <= 1 or float(getattr(label, "margin", 0.0) or 0.0) < 0.14:
         return False
     norm = _normalize_unison_text(getattr(segments[index], "text", ""))
-    return norm in _UNISON_OPENING_EXACT
+    return norm in program.openings
 
 
-_SOLO_JINGLE_CONTINUATIONS = (
-    "トゲラジ川崎から世界へは",
-    "川崎から世界へは",
-    "ここからは",
-    "は毎週",
-    "毎週火曜日",
-    "毎週",
-)
-
-
-def _is_solo_high_margin_jingle(segments: Sequence[Any], index: int, label: Any) -> bool:
+def _is_solo_high_margin_jingle(segments: Sequence[Any], index: int, label: Any, program: ProgramRules) -> bool:
     if len(segments) <= 1 or not (0 <= index < len(segments)):
         return False
     seg = segments[index]
@@ -786,7 +770,7 @@ def _is_solo_high_margin_jingle(segments: Sequence[Any], index: int, label: Any)
     if start_ms <= 45000:
         return False
     folded = _normalize_unison_text(getattr(seg, "text", "")).casefold()
-    if not _station_jingle_component_count(folded):
+    if not _station_jingle_component_count(folded, program):
         return False
     margin = float(getattr(label, "margin", 0.0) or 0.0)
     if margin >= 0.18:
@@ -801,9 +785,9 @@ def _is_solo_high_margin_jingle(segments: Sequence[Any], index: int, label: Any)
             if int(getattr(nxt, "start_time", 0) or 0) - int(getattr(prev, "end_time", 0) or 0) > 600:
                 break
             nxt_norm = _normalize_unison_text(getattr(nxt, "text", ""))
-            if any(nxt_norm.startswith(prefix) for prefix in _SOLO_JINGLE_CONTINUATIONS):
+            if nxt_norm.startswith(program.solo_continuations):
                 return True
-            if not _station_jingle_component_count(nxt_norm.casefold()):
+            if not _station_jingle_component_count(nxt_norm.casefold(), program):
                 break
     return False
 
@@ -828,6 +812,58 @@ def _is_detached_cheer_unison(segments: Sequence[Any], index: int, label: Any) -
     return False
 
 
+def is_unison_cue(segments: Sequence[Any], index: int, label: Any, program: ProgramRules) -> bool:
+    return (
+        is_fixed_unison_cue(segments, index, program)
+        and not _is_solo_high_margin_signoff(segments, index, label, program)
+        and not _is_solo_high_margin_opening(segments, index, label, program)
+        and not _is_solo_high_margin_jingle(segments, index, label, program)
+    ) or _is_detached_cheer_unison(segments, index, label)
+
+
+def _style_fontsize(style_line: str) -> float:
+    raw = style_line[6:] if style_line.startswith("Style:") else style_line
+    fields = raw.split(",")
+    if len(fields) >= 3:
+        try:
+            return float(fields[2].strip())
+        except ValueError:
+            return 0.0
+    return 0.0
+
+
+def _normalize_script_info_canvas(info: dict[str, str], style_lines: Sequence[str]) -> dict[str, str]:
+    """Guard against legacy SD (e.g. 640x480) script_info headers paired with 1080p font sizes."""
+    out = dict(info)
+    try:
+        res_x = int(float(out.get("PlayResX", "1920")))
+        res_y = int(float(out.get("PlayResY", "1080")))
+    except (TypeError, ValueError):
+        return out
+    max_font = max((_style_fontsize(line) for line in style_lines), default=0.0)
+    if (res_x < 1280 or res_y < 720) and max_font >= 55.0:
+        LOGGER.warning(
+            "Upgrading mismatched ASS canvas %sx%s -> 1920x1080 for 1080p font size %.1f",
+            res_x,
+            res_y,
+            max_font,
+        )
+        out["PlayResX"] = "1920"
+        out["PlayResY"] = "1080"
+        out.setdefault("YCbCr Matrix", "None")
+    return out
+
+
+def _overlay_margin_v(info: dict[str, str], language_mode: str) -> int:
+    """Vertical margin for Layer 1 overlay cues so they stack cleanly above Layer 0 without colliding."""
+    try:
+        res_y = int(float(info.get("PlayResY", "1080")))
+    except (TypeError, ValueError):
+        res_y = 1080
+    ratio = 0.176 if language_mode == "bilingual" else 0.097
+    return max(10, round(res_y * ratio))
+
+
 def build_speaker_ass(
     segments: Sequence[Any],
     labels: Sequence[Any],
@@ -838,6 +874,7 @@ def build_speaker_ass(
     title: str = "",
     language_mode: str = "bilingual",
     overlay_cues: Sequence[tuple[Any, Any]] | None = None,
+    program: ProgramRules = GENERIC,
 ) -> str:
     if language_mode not in VALID_LANGUAGE_MODES:
         raise ValueError(f"Unsupported subtitle language_mode: {language_mode!r}")
@@ -848,19 +885,15 @@ def build_speaker_ass(
     unison_style_line = configured_styles.get("unison")
     info = {"WrapStyle": "0", "PlayResX": "1920", "PlayResY": "1080", "ScaledBorderAndShadow": "yes", "YCbCr Matrix": "None"}
     info.update({str(k): str(v) for k, v in (config.get("script_info") or {}).items()})
+    probe_styles = [styles[m] for m in members]
+    if unison_style_line:
+        probe_styles.append(unison_style_line)
+    info = _normalize_script_info_canvas(info, probe_styles or ["Style: " + FALLBACK_STYLE.format(name=DEFAULT_STYLE_NAME)])
     events, used_default, used_others, used_unison = [], False, False, False
     sortable: list[tuple[int, int, int, str]] = []
     for index, (segment, label) in enumerate(zip(segments, labels, strict=True)):
         speaker = getattr(label, "speaker", "") or ""
-        is_unison = len(members) >= 2 and (
-            (
-                is_fixed_unison_cue(segments, index)
-                and not _is_solo_high_margin_otsutoge(segments, index, label)
-                and not _is_solo_high_margin_opening(segments, index, label)
-                and not _is_solo_high_margin_jingle(segments, index, label)
-            )
-            or _is_detached_cheer_unison(segments, index, label)
-        )
+        is_unison = len(members) >= 2 and is_unison_cue(segments, index, label, program)
         if is_unison:
             if unison_style_line:
                 style = _style_name(unison_style_line)
@@ -871,7 +904,13 @@ def build_speaker_ass(
             name = SPEAKER_UNISON_NAME
         elif speaker in styles:
             style = _style_name(styles[speaker])
-            name = "" if float(getattr(label, "margin", 0.0)) >= unsure_margin else SPEAKER_UNSURE
+            confirmed = float(getattr(label, "margin", 0.0)) >= unsure_margin
+            if not confirmed and float(getattr(label, "span_margin", 0.0)) >= unsure_margin:
+                confirmed = not any(
+                    ov.start_time < segment.end_time and ov.end_time > segment.start_time
+                    for ov, _ in overlay_cues or ()
+                )
+            name = "" if confirmed else SPEAKER_UNSURE
         elif speaker == OTHERS_SPEAKER:
             style = _style_name(others_style_line)
             name = ""
@@ -890,6 +929,7 @@ def build_speaker_ass(
         events.append(line)
         sortable.append((int(segment.start_time), int(segment.end_time), 0, line))
     if overlay_cues:
+        ov_margin_v = _overlay_margin_v(info, language_mode)
         for ov_seg, ov_label in overlay_cues:
             ov_spk = getattr(ov_label, "speaker", "") or ""
             if ov_spk in styles:
@@ -907,7 +947,7 @@ def build_speaker_ass(
             )
             ov_line = (
                 f"Dialogue: 1,{_ass_time(int(ov_seg.start_time))},{_ass_time(int(ov_seg.end_time))},{ov_style},{SPEAKER_OVERLAP_NAME},"
-                f"0,0,0,,{_ass_text(ov_text)}"
+                f"0,0,{ov_margin_v},,{_ass_text(ov_text)}"
             )
             sortable.append((int(ov_seg.start_time), int(ov_seg.end_time), 1, ov_line))
         sortable.sort(key=lambda row: (row[0], row[1], row[2]))
@@ -919,6 +959,7 @@ def build_speaker_ass(
         style_lines.append(unison_style_line)
     if used_default:
         style_lines.append("Style: " + FALLBACK_STYLE.format(name=DEFAULT_STYLE_NAME))
+    info = _normalize_script_info_canvas(info, style_lines)
     head = ["[Script Info]", f"Title: {title or 'KoeAxis'}", "ScriptType: v4.00+"]
     head += [f"{key}: {value}" for key, value in info.items()]
     body = ["", "[V4+ Styles]", STYLE_FORMAT, *style_lines, "", "[Events]", EVENT_FORMAT, *events]

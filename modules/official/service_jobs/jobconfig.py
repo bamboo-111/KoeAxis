@@ -4,6 +4,8 @@ import json
 import re
 from pathlib import Path
 
+from modules.official.common.program_rules import legacy_owner
+
 OVERRIDABLE_CONFIG = ("media", "enrollment")
 PROMPT_VERSIONS = ("v1", "v2")
 CONTEXTS = ("", "togeradi-v1")
@@ -19,6 +21,33 @@ def safe_name(name):
     if not isinstance(name, str) or not NAME.fullmatch(name) or ".." in name:
         raise OptionError("invalid_name")
     return name
+
+
+def scope_template(template, selected):
+    """Scope a freshly loaded WebUI template without dropping custom ASR inputs."""
+    cfg = template["config"]
+    cfg.pop("content_context", None)  # The validated job option owns the selection.
+
+    def foreign(value):
+        owner = legacy_owner(value, "legacy_asr_digests")
+        return owner and owner != selected
+
+    cloud = cfg.get("cloud_asr") or {}
+    for provider in (cloud, cloud.get("secondary") or {}):
+        for key in ("context", "keyterms"):
+            if key in provider and foreign(provider[key]):
+                del provider[key]
+
+    options = cfg.get("transcribe_options") or []
+    if "--asr-context-file" in options:
+        index = options.index("--asr-context-file")
+        if index + 1 < len(options):
+            path = Path(options[index + 1])
+            if path.is_file() and foreign(path.read_text(encoding="utf-8-sig").strip()):
+                del options[index:index + 2]
+                if "--asr-context-mode" in options:
+                    mode = options.index("--asr-context-mode")
+                    del options[mode:mode + 2]
 
 
 def build_config(template, media, enrollment=None):

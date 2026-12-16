@@ -54,6 +54,7 @@ from modules.official.stage_split.bridge_guards import (
     validate_split_content_preserved,
     validate_split_short_responses_preserved,
 )
+from modules.official.common.program_rules import GENERIC, ProgramRules, task_program
 from modules.official.stage_split.split_runner import run_split_stage
 
 SPEAKER_ENROLL_ENV = "REAL_CHAIN_LLM_SPEAKER_ENROLL"
@@ -454,6 +455,7 @@ def _execute_split(
     model_sent: str = RELAY_GEMINI_MODEL,
     reasoning_effort: str = "",
     workers: int = WORKERS,
+    program: ProgramRules = GENERIC,
 ) -> dict[str, Any]:
     started = time.perf_counter()
     secrets = [slot["key"] for slot in slots]
@@ -496,6 +498,7 @@ def _execute_split(
         slot = slots[0]
         slot_pool = GeminiSlotPool(slots) if len(slots) > 1 else None
         run_split_stage(
+            program=program,
             work_paths=WorkPaths.from_workdir(work),
             llm_model=model_sent,
             base_url=slot["base"],
@@ -674,4 +677,6 @@ class Implementation:
             return {"report": _bound_failure(output, repeat, "invalid_config", str(exc))}, []
 
         workers = resolve_llm_workers(api, slots, stage_key="split_concurrency")
-        return {"report": _execute_split(output, repeat, slots, before, source, label, speaker=speaker, model_sent=sent, reasoning_effort=effort, workers=workers)}, []
+        report = _execute_split(output, repeat, slots, before, source, label, speaker=speaker,
+                                model_sent=sent, reasoning_effort=effort, workers=workers, program=task_program(api))
+        return {"report": report}, []

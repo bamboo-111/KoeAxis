@@ -1,6 +1,7 @@
 """Build zero-redundancy handoff ZIP bundles for external Codex second-pass review."""
 from __future__ import annotations
 
+import csv
 import difflib
 import io
 import json
@@ -14,78 +15,56 @@ from typing import Any
 
 import numpy as np
 
-from modules.official.common.config_helpers import PROJECT_ROOT
+from modules.official.common.program_rules import GENERIC, ProgramRules, program_rules
+from modules.official.stage_export.reference_diagnostic import speaker as style_speaker
 from modules.official.common.text_utils import to_kana_reading
 
 VALID_AUDIO_MODES = frozenset({"clips", "none"})
-DEFAULT_GLOSSARY_PATH = PROJECT_ROOT / "modules/official/resources_llm/default_glossary.csv"
-DEFAULT_PROMPT_DOC = PROJECT_ROOT / "docs/codex-review-prompt.md"
 
 _HONORIFIC_TERM_RE = re.compile(r"([ァ-ヴー]{2,12}|[ぁ-ん]{2,8})(?=さん|ちゃん|くん)")
 _LATIN_TOKEN_RE = re.compile(r"\b[A-Za-z][A-Za-z0-9'\-]{2,20}\b")
 _QUOTED_TERM_RE = re.compile(r"[『「《]([^』」》\n]{2,24})[』」》]")
-_UNISON_HINT_RE = re.compile(r"(?:フレー|頑張れ|ありがと|こんばん|こんトゲ|おつトゲ|よろしく|トゲラジ)")
+_UNISON_HINT_RE = re.compile(r"(?:フレー|頑張れ|ありがと|こんばん|よろしく)")
 _MIXED_INTERJECTION_RE = re.compile(r"(?:あ\s*そう|あ、そう|おおー|いえーい|イェーイ)")
 
-_FALLBACK_PROMPT_MD = r"""# KoeAxis 外部 Codex 二次校对执行规范（`review_bundle.zip` 专用）
+_REVIEW_PROMPT_MD = r"""# KoeAxis 字幕自主精校指南（`review_bundle.zip` 专用）
 
-> **推荐推理强度**：默认推荐使用 `model_reasoning_effort = "high"`（实测在双声部混叠、疑难说话人归属与通篇术语一致性上最稳健）；预算紧张或纯单人清晰口播时可降级用 `"medium"`；**不建议用 `"low"`**（实测 `"low"` 虽省 token，但在部分交叠句如 `今回は 終わります` 上容易过度删词或漏掉末尾标点/语境补全）。
+> **推荐推理强度**：默认使用 `model_reasoning_effort = "high"`；如使用支持原生听音的客户端或听音工具，请按需切片听原声并如实记录已听区间，**禁止未听音却声称已听音**。
 
-你正在对 KoeAxis 导出的终版字幕校对包（已解压目录）执行最终二次精校。请**严格按以下固定四步顺序执行**，避免无效工具调用与冗余搜索，以高信噪比完成高质量校对：
-
----
-
-## 第一步：输入限定（零多余探索）
-
-1. 当前目录结构为完全正交、无重复的精简输入：
-   - `subtitles.ass`：已过完规范化（normalize）与声纹定轨的唯一最终版双语字幕（上方中文 + `\N` + 下方日文；Layer 0 主轨、Layer 1 重叠副轨）。
-   - `evidence.json`：仅含与 `subtitles.ass` 正交的工程辅助证据（高疑点候选队列 `suspect_queue` 及其时间窗 `±0.5s` 词级时间戳 `word_timings`、`alignment_anomalies` 对齐异常段、低置信度边界声纹分 `borderline_scores`、主/副 ASR 分歧点 `dual_asr_diffs`、同名多译名实体清单 `entity_consistency`、节目记忆预警 `program_memory_flags`）。
-   - `glossary.csv`：本期专名与译名术语对照表。
-   - `clips/cue_*.wav`：针对 `suspect_queue` 预切好的短原声切片（如存在；若用户另附完整音频，仅对确认需要追溯的时间窗切听，禁止从头到尾全量遍历）。
-2. **禁止行为**：不要在外部仓库运行 `git`/`rg`/`glob`，不要重新生成多语种拆分稿，也不要假设任何未被本包提供的工程状态。
+请以拥有最终编辑权的字幕校对身份，把 `subtitles.ass` 这份工程初稿打磨成可直接发布的成片。目标是忠实于原声、人物和上下文，让观众看得清、跟得上；充分利用已完成的对齐、声纹和翻译成果，不必从零制轴。
 
 ---
 
-## 第二步：定点原声仲裁（按 `evidence.json.suspect_queue` 顺序）
+## 一、可用材料与编辑权限
 
-按 `evidence.json.suspect_queue` 逐条批处理（如音频工具支持批读取，建议分 2–3 批集中听完 `clips/cue_*.wav`），每条重点裁决 4 类问题：
+- `subtitles.ass`：已过完规范化与声纹定轨的唯一双语初稿（上方中文 `\N` 下方日文；`Layer 0` 主轨、`Layer 1` 重叠副轨，`MarginV` 已分离防撞）。
+- `evidence.json`：与 `subtitles.ass` 正交的工程线索（**只是线索，不是强制清单或修改上限**）：
+  - `overlap_hotspots`：按多人声纹交错、双 ASR 额外读音与已有副轨聚合的 10–20 秒重叠热点长窗；优先用于发现漏掉的插话/复述及纠正错误副轨。
+  - `suspect_queue`：高疑点单句（含 `±0.5s` `word_timings` 与 `clips/cue_*.wav` 预切短片）。
+  - `speaker_anchors`：每位已出场成员的高置信度单人独白锚点时间，可直接用于建立音色参照，避免全片盲扫声谱。
+  - `borderline_scores` 与 `cue_speaker_review`：低置信度声纹分及本地三窗逐句声纹复核记录。
+  - `dual_asr_diffs`、`alignment_anomalies`、`entity_consistency`、`program_memory_flags`。
+- `glossary.csv`：本期专名与译名对照表。
+- 完整原声（如用户另附）：按需针对热点窗或疑点段切片复听，不必无差别遍历全片。
 
-1. **专名 / 音近错听与混合插话**：
-   - 对照音频与 `qwen3_alt`，修正主 ASR 错听的片假名曲名/团名/人名汉字（优先以 `glossary.csv` 与真实发音为准）。
-   - 若听到两人同时发声但主 ASR 把旁人短插话（如「そう」「おお」「うん」）混进主句、破坏原句语义并导致说话人翻转，拆出或还原主说话人的真实日文原话；需微调拆句边界时参考 `word_timings` 给出的 `[词, 起秒, 止秒]` 坐标。
-   - 遇到口癖后缀/收尾音连读时，核查原声是否完整说出（禁止凭空补出原声未读出的数字或完整官方副标题；若原声确实只说了部分词，保持对原声的忠实转写）。
-2. **模糊说话人与齐声/独白归属**：
-   - 结合 `borderline_scores`、`subtitles.ass` 上下文对话逻辑与真实音色，判断 `说话人待确认` 句的真实归属；去除确认无误句的 `说话人待确认` 标记（改为 `Name` 留空；`重叠` 副轨保持 `Name=重叠`）。
-   - 区分“多人真齐声（台呼/口号/同时致谢）”与“单人高置信度报幕/领喊”，以及“主层 L0 与副层 L1 同时叠出不同台词”的说话人归属。
-3. **半截断句 / 漏词复核**：
-   - 核对句首或句尾是否被吞词；如能听清被吞掉的词（例如口播末尾补音或承接副词），结合 `word_timings` 与时间窗补齐原音和对应中文，并在必要时按词级边界微调起止时间；对 `alignment_anomalies` 列出的异常段重点核查是否漏字或轴偏。
-4. **严谨原则**：听不清或双人混音难以定夺时，**宁可保守保留工程原句与 `说话人待确认`，绝不脑补原声未说出的内容**。
-
----
-
-## 第三步：零音频全片一致性扫校
-
-不消耗音频调用，仅对照 `evidence.json.dual_asr_diffs`、`entity_consistency`、`program_memory_flags`、`glossary.csv` 与 `subtitles.ass` 全文做一遍快速扫校：
-
-1. **实体译名全文统一**：针对 `entity_consistency` 列出的同一日文实体（例如同一听众昵称在同一期先出现拉丁转写又出现中文音译/意译，或同团成员同音汉字未统一），在不改动日文原文正常转写的前提下，全篇统一其**中文译文**写法；同时对照 `glossary.csv` 核查专名与固定栏目名（如 `トゲウラナイの館 -> トゲ占いの館`、曲名、成员名、听众昵称）时须**全篇检索所有出现位置统一修正**，避免只修单处而遗漏其余条目。
-2. **格式与卫生检查**：
-   - 清除残留的悬空半边引号/书名号（如孤立 `『` / `《` / `』`）、残留邮件拼读碎片。
-   - 检查是否存在 `<0.50s` 连续无意义重复碎句可安全合并或明显翻译腔错误。
-3. **禁止无故改轴**：`subtitles.ass` 时间轴已做过静音收紧与防重叠重排，除依据 `word_timings` / `alignment_anomalies` 对被截断音节或混入换人处做毫秒级边界微调外，不得整体平移或批量重构时间轴，也不得随意删减真实口语重复。
+**你拥有完整编辑自主权**：可以改正错听、专名和译文，调整说话人、齐声、断句、起止时间和主副轨，也可以补漏、删重、合并碎句或精简无意义的口语填充；注意不要把有意义的短回应、复述、情绪或同时发言一并删掉。你可以自行编写检查或渲染脚本并返工，没有修改配额，不为改而改。
 
 ---
 
-## 第四步：固定输出格式
+## 二、高效精校建议（省时且避免误改）
 
-请在当前工作目录下写出以下 **2 个交付文件**，结束后简要总结关键改动数量即可：
+1. **先读线索再听音**：优先根据 `overlap_hotspots` 和 `suspect_queue` 合并规划听音区间，避免对同一时间段重复切片听音；听不清或双人混音无法定夺时如实说明，不脑补原声未说出的台词。
+2. **慎改高置信说话人**：未出现在 `borderline_scores` 且不带 `说话人待确认` 的主轨字幕已通过高分差声纹判定；仅当原声或明确语境反证时才改判，避免无据误改。改判确认后移除 `说话人待确认`（`Name` 留空；齐声保持 `齐声`；副轨保持 `重叠`）。
+3. **全片一致与可读性**：通览 `entity_consistency`、`glossary.csv` 与 `dual_asr_diffs`，确保同一人名/听众昵称/曲名/活动名全片统一，清除残留悬空引号或碎片；优先延续原 `PlayResX/PlayResY` 与角色样式，除非实际渲染确有出界或主副轨相撞，否则不必批量重写字号。
 
-1. `subtitles.reviewed.ass`
-   - 保留原 `subtitles.ass` 的全部 `[Script Info]`、`[V4+ Styles]`、`Format:` 头信息与 `Style`/`Layer` 结构；
-   - 保持每条字幕为 `中文\N日文` 双语顺序（若某条原本仅单行则保持单行）；
-   - 使用 UTF-8（含 BOM）与 `\r\n` 换行输出，确保 Aegisub 与主流播放器直接兼容。
-2. `review_changelog.md`
-   - 简明 Markdown 变更清单，按列表/表格记录所有被修改的条目：
-     - `cue_id`、时间段、变更类型（`听原声纠错` / `说话人与齐声修正` / `术语与译名统一` / `标点与格式清洗`）、改前 -> 改后、简短依据。
+---
+
+## 三、交付要求
+
+请保留原 `subtitles.ass` 不覆盖，在当前目录交付以下 **2 个文件**：
+
+1. `subtitles.reviewed.ass`：完整可播放的 ASS 成片，延续原节目角色样式与双语顺序（`中文\N日文`），保持 `Layer 0`/`Layer 1` 垂直分离不重叠、无主轨时间冲突与 `<0.50s` 闪现句，使用 **UTF-8（含 BOM）与 CRLF** 换行。
+2. `review_changelog.md`：简述重要修改及依据（附时间或原行号方便定位，不必逐条抄录机械微调）、仍不确定的疑点、实际听取的音频区间及执行的校验方式。
 """
 
 
@@ -147,11 +126,10 @@ def _parse_ass_cues(ass_path: Path) -> tuple[list[str], list[dict[str, Any]], st
 def _speaker_label(cue: dict[str, Any]) -> str:
     if cue["name"] == "齐声":
         return "齐声"
-    st = cue["style"]
-    for cand in ("理名", "夕莉", "朱李", "美怜", "凪都", "其他"):
-        if cand in st:
-            return f"{cand}(待确认)" if "待确认" in cue["name"] else cand
-    return st or cue["name"] or "未知"
+    label = style_speaker(cue["style"])
+    if not label or label.casefold() == "default":
+        return cue["name"] or "未知"
+    return f"{label}(待确认)" if "待确认" in cue["name"] else label
 
 
 def _load_secondary_words(run_dir: Path) -> list[dict[str, Any]]:
@@ -279,14 +257,14 @@ def _kana_containment_ratio(sub: str, sup: str) -> float:
 
 def _load_speaker_scores(
     run_dir: Path, cues: list[dict[str, Any]]
-) -> tuple[dict[str, Any], dict[int, dict[str, float]], float]:
+) -> tuple[dict[str, Any], dict[int, dict[str, float]], dict[int, float], float]:
     for cand in (run_dir / "work/speaker_scores.npz", run_dir / "work/alignment/speaker_scores.npz"):
         if cand.is_file():
             npz_path = cand
             break
     else:
         duration_s = round(max((c["e_ms"] for c in cues), default=0) / 1000.0, 2)
-        return {}, {}, duration_s
+        return {}, {}, {}, duration_s
 
     z = np.load(npz_path, allow_pickle=True)
     scores = z["scores"].astype(np.float32)
@@ -300,15 +278,228 @@ def _load_speaker_scores(
         except Exception:
             meta_info = {}
     per_cue: dict[int, dict[str, float]] = {}
+    purity_by_cue: dict[int, float] = {}
     for cue in cues:
         i0 = max(0, int(round(cue["s_ms"] / 1000.0 / step)))
         i1 = min(len(scores), max(i0 + 1, int(round(cue["e_ms"] / 1000.0 / step))))
         if i0 >= len(scores):
             continue
-        mean = scores[i0:i1].mean(axis=0)
+        window = scores[i0:i1]
+        mean = window.mean(axis=0)
         per_cue[cue["id"]] = {m: round(float(mean[k]), 3) for k, m in enumerate(members)}
+        if len(members) >= 2 and len(window) > 0:
+            winners = np.argmax(window, axis=1)
+            counts = np.bincount(winners, minlength=len(members))
+            purity_by_cue[cue["id"]] = round(float(counts.max()) / float(len(window)), 3)
     duration_s = round(len(scores) * step, 2)
-    return meta_info, per_cue, duration_s
+    return meta_info, per_cue, purity_by_cue, duration_s
+
+
+def _load_cue_speaker_review(run_dir: Path) -> dict[str, Any]:
+    path = run_dir / "work/reports/cue_speaker_review.json"
+    if not path.is_file():
+        return {}
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+    if not isinstance(raw, dict):
+        return {}
+    raw_items = raw.get("candidates") if isinstance(raw.get("candidates"), list) else raw.get("changes")
+    changes = []
+    for item in raw_items or []:
+        if not isinstance(item, dict):
+            continue
+        margins = item.get("margins")
+        min_margin = min(margins) if isinstance(margins, list) and margins else item.get("min_margin")
+        changes.append(
+            {
+                "id": item.get("main_index") or item.get("cue_id") or item.get("index"),
+                "time": f"{_fmt_ms(int(item.get('start_ms') or 0))}-{_fmt_ms(int(item.get('end_ms') or 0))}",
+                "from": str(item.get("current") or item.get("before") or item.get("original_speaker") or ""),
+                "to": str(item.get("alternative") or item.get("after") or item.get("new_speaker") or ""),
+                "orig_margin": round(float(item["original_margin"]), 4) if item.get("original_margin") is not None else None,
+                "min_margin": round(float(min_margin), 4) if min_margin is not None else None,
+            }
+        )
+    out: dict[str, Any] = {
+        "status": str(raw.get("status") or "completed"),
+        "checked": int(raw.get("checked") or 0),
+        "applied": int(raw.get("applied") if raw.get("applied") is not None else raw.get("changed", len(changes))),
+    }
+    if changes:
+        out["changes"] = changes[:30]
+    return out
+
+
+def _load_overlap_rescan_spans(run_dir: Path) -> list[tuple[int, int, str]]:
+    for cand in (
+        run_dir / "work/reports/overlap_rescan_report.json",
+        run_dir / "stages/audio-openai/experiments/mimo-proofread/overlap_rescan_report.json",
+        run_dir / "work/experiments/mimo-proofread/overlap_rescan_report.json",
+    ):
+        if not cand.is_file():
+            continue
+        try:
+            raw = json.loads(cand.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        items = raw.get("windows") if isinstance(raw, dict) else (raw if isinstance(raw, list) else [])
+        out: list[tuple[int, int, str]] = []
+        for it in items or []:
+            if not isinstance(it, dict):
+                continue
+            s_ms = int(it.get("start_ms", round(float(it.get("start_s", 0.0) or 0.0) * 1000)) or 0)
+            e_ms = int(it.get("end_ms", round(float(it.get("end_s", 0.0) or 0.0) * 1000)) or 0)
+            if e_ms > s_ms:
+                out.append((s_ms, e_ms, "rescan_planned"))
+        if out:
+            return out
+    return []
+
+
+def _extract_speaker_anchors(
+    cues: list[dict[str, Any]],
+    spk_scores: dict[int, dict[str, float]],
+    purity_by_cue: dict[int, float],
+    l1_cues: list[dict[str, Any]],
+    per_speaker: int = 4,
+) -> dict[str, list[dict[str, Any]]]:
+    by_spk: dict[str, list[tuple[float, dict[str, Any]]]] = defaultdict(list)
+    for cue in cues:
+        if cue["layer"] != 0 or cue["name"] in {"齐声", "说话人待确认"} or "待确认" in cue["name"]:
+            continue
+        dur = cue["e_ms"] - cue["s_ms"]
+        if dur < 1800:
+            continue
+        if any(min(cue["e_ms"], o["e_ms"]) - max(cue["s_ms"], o["s_ms"]) > 0 for o in l1_cues):
+            continue
+        sc = spk_scores.get(cue["id"])
+        if not sc:
+            continue
+        ranked = sorted(sc.items(), key=lambda kv: -kv[1])
+        top_spk, top_score = ranked[0]
+        second_score = ranked[1][1] if len(ranked) >= 2 else 0.0
+        margin = round(top_score - second_score, 3)
+        lbl = style_speaker(cue["style"])
+        if lbl and lbl != top_spk:
+            continue
+        purity = purity_by_cue.get(cue["id"], 1.0)
+        if margin < 0.12 or purity < 0.90:
+            continue
+        rank_key = margin * 2.0 + top_score + min(dur, 6000) / 10000.0
+        by_spk[top_spk].append(
+            (
+                rank_key,
+                {
+                    "id": cue["id"],
+                    "time": f"{_fmt_ms(cue['s_ms'])}-{_fmt_ms(cue['e_ms'])}",
+                    "s_ms": cue["s_ms"],
+                    "e_ms": cue["e_ms"],
+                    "margin": margin,
+                    "score": top_score,
+                },
+            )
+        )
+    anchors: dict[str, list[dict[str, Any]]] = {}
+    for spk in sorted(by_spk):
+        chosen: list[dict[str, Any]] = []
+        for _, item in sorted(by_spk[spk], key=lambda row: -row[0]):
+            if any(abs(item["s_ms"] - prev["s_ms"]) < 15000 for prev in chosen):
+                continue
+            chosen.append(item)
+            if len(chosen) >= per_speaker:
+                break
+        if chosen:
+            chosen.sort(key=lambda item: item["s_ms"])
+            anchors[spk] = chosen
+    return anchors
+
+
+def _build_overlap_hotspots(
+    cues: list[dict[str, Any]],
+    l1_cues: list[dict[str, Any]],
+    spk_scores: dict[int, dict[str, float]],
+    purity_by_cue: dict[int, float],
+    rescan_spans: list[tuple[int, int, str]],
+    dual_diff_ids: set[int],
+    duration_s: float,
+    max_hotspots: int = 12,
+) -> list[dict[str, Any]]:
+    """Cluster multi-speaker switches, dual-ASR divergences, rescan spans and L1 cues into 10-20s listening windows."""
+    seeds: list[tuple[int, int, float, int | None, str]] = []
+    for s_ms, e_ms, reason in rescan_spans:
+        seeds.append((s_ms, e_ms, 5.0, None, reason))
+    for cue in cues:
+        cid = cue["id"]
+        s_ms, e_ms = cue["s_ms"], cue["e_ms"]
+        dur = max(0, e_ms - s_ms)
+        if cue["layer"] == 1:
+            seeds.append((s_ms, e_ms, 3.0, cid, "l1_overlay"))
+            continue
+        sc = spk_scores.get(cid)
+        vals = sorted(sc.values(), reverse=True) if sc else []
+        gap = (vals[0] - vals[1]) if len(vals) >= 2 else 1.0
+        purity = purity_by_cue.get(cid, 1.0)
+        if purity <= 0.72 and dur >= 900:
+            w = 3.2 if cid in dual_diff_ids else 2.2
+            seeds.append((s_ms, e_ms, w, cid, f"spk_switch(purity={purity:.2f})"))
+        elif gap < 0.06 and cid in dual_diff_ids and dur >= 800:
+            seeds.append((s_ms, e_ms, 2.8, cid, f"low_margin_dual_diff(gap={gap:.3f})"))
+        elif _MIXED_INTERJECTION_RE.search(cue["ja"] or "") and dur >= 1800:
+            seeds.append((s_ms, e_ms, 3.0, cid, "possible_overlap_mix"))
+    if not seeds:
+        return []
+    seeds.sort(key=lambda row: (row[0], row[1]))
+    clusters: list[dict[str, Any]] = []
+    max_ms = int(round(max(duration_s, max((c["e_ms"] for c in cues), default=0) / 1000.0) * 1000))
+    for s_ms, e_ms, weight, cid, reason in seeds:
+        if clusters and s_ms - clusters[-1]["e_ms"] <= 4500 and (e_ms - clusters[-1]["s_ms"]) <= 18000:
+            cur = clusters[-1]
+            cur["e_ms"] = max(cur["e_ms"], e_ms)
+            cur["score"] += weight
+            if cid is not None and cid not in cur["cue_ids"]:
+                cur["cue_ids"].append(cid)
+            if reason not in cur["reasons"]:
+                cur["reasons"].append(reason)
+        else:
+            clusters.append(
+                {
+                    "s_ms": s_ms,
+                    "e_ms": e_ms,
+                    "score": weight,
+                    "cue_ids": [cid] if cid is not None else [],
+                    "reasons": [reason],
+                }
+            )
+    clusters.sort(key=lambda c: (-c["score"], c["s_ms"]))
+    selected: list[dict[str, Any]] = []
+    for cl in clusters:
+        if len(selected) >= max_hotspots:
+            break
+        s_ms = max(0, cl["s_ms"] - 2500)
+        e_ms = min(max_ms, cl["e_ms"] + 2500) if max_ms > 0 else cl["e_ms"] + 2500
+        if e_ms - s_ms < 10000:
+            pad = (10000 - (e_ms - s_ms)) // 2
+            s_ms = max(0, s_ms - pad)
+            e_ms = min(max_ms, e_ms + pad) if max_ms > 0 else e_ms + pad
+        if e_ms - s_ms > 22000:
+            e_ms = s_ms + 22000
+        if any(min(e_ms, prev["e_ms"]) - max(s_ms, prev["s_ms"]) > 3000 for prev in selected):
+            continue
+        selected.append(
+            {
+                "time": f"{_fmt_ms(s_ms)}-{_fmt_ms(e_ms)}",
+                "s_ms": s_ms,
+                "e_ms": e_ms,
+                "duration_s": round((e_ms - s_ms) / 1000.0, 2),
+                "score": round(cl["score"], 2),
+                "cue_ids": cl["cue_ids"][:12],
+                "reasons": cl["reasons"][:6],
+            }
+        )
+    selected.sort(key=lambda item: item["s_ms"])
+    return selected
 
 
 def _load_stage2_evidence(run_dir: Path) -> tuple[dict[str, Any], dict[int, str]]:
@@ -355,7 +546,7 @@ def _load_stage2_evidence(run_dir: Path) -> tuple[dict[str, Any], dict[int, str]
     return rep, notes
 
 
-def _extract_entity_consistency(cues: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def _extract_entity_consistency(cues: list[dict[str, Any]], program: ProgramRules = GENERIC) -> list[dict[str, Any]]:
     term_hits: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for cue in cues:
         ja, zh = cue["ja"], cue["zh"]
@@ -370,7 +561,7 @@ def _extract_entity_consistency(cues: list[dict[str, Any]]) -> list[dict[str, An
                 found.add(t)
         for term in found:
             kana = to_kana_reading(term)
-            if len(kana) < 2 or term in {"理名", "朱李", "夕莉", "美怜", "凪都", "トゲラジ", "トゲナシトゲアリ"}:
+            if len(kana) < 2 or term in program.aliases or term in program.entity_exclusions:
                 continue
             term_hits[kana].append(
                 {
@@ -413,18 +604,37 @@ def _resolve_ass_path(run_dir: Path, ass_path: Path | None) -> Path:
     raise FileNotFoundError("work/export/subtitles.ass")
 
 
-def _resolve_glossary_path(run_dir: Path, glossary_path: Path | None) -> Path:
+def snapshot_glossary(work: Path, override: str | None, program: ProgramRules) -> None:
+    """Freeze the selected CSV for both the initial ZIP and later clip-free downloads."""
+    value = str(override or "").strip()
+    source = Path(value) if value else program.glossary
+    target = work / "export/review_glossary.csv"
+    if value.lower() == "none" or not source or not source.is_file():
+        target.write_bytes(b"group,source,target,note\n")
+    elif source.suffix.lower() == ".csv":
+        target.write_bytes(source.read_bytes())
+    else:
+        from modules.official.resources_llm.glossary import read_glossary
+
+        entries = read_glossary(source)
+        with target.open("w", encoding="utf-8", newline="") as stream:
+            writer = csv.writer(stream, lineterminator="\n")
+            writer.writerow(("group", "source", "target", "note"))
+            writer.writerows((e.group, e.source, e.target, e.note) for e in entries)
+
+
+def _resolve_glossary_path(run_dir: Path, glossary_path: Path | None, program: ProgramRules) -> Path | None:
     if glossary_path is not None and glossary_path.is_file():
         return glossary_path
     for cand in (
+        run_dir / "work/export/review_glossary.csv",
         run_dir / "work/glossary.csv",
         run_dir / "glossary.csv",
         run_dir / "library/glossary.csv",
-        DEFAULT_GLOSSARY_PATH,
     ):
         if cand.is_file():
             return cand
-    raise FileNotFoundError("glossary.csv")
+    return program.glossary
 
 
 def _load_program_memory_flags(run_dir: Path) -> list[dict[str, Any]]:
@@ -472,12 +682,19 @@ def build_review_bundle_zip(
         raise ValueError(f"Unsupported review_bundle audio_mode: {audio_mode!r}")
 
     resolved_ass = _resolve_ass_path(run_dir, ass_path)
-    resolved_glossary = _resolve_glossary_path(run_dir, glossary_path)
+    try:
+        proj_meta = json.loads((run_dir / "work/project.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        proj_meta = {}
+    program = program_rules(proj_meta.get("content_context"))
+    resolved_glossary = _resolve_glossary_path(run_dir, glossary_path, program)
     styles, cues, title = _parse_ass_cues(resolved_ass)
     words = _load_secondary_words(run_dir)
     aligned_tokens, alignment_anomalies = _load_aligned_data(run_dir)
-    spk_meta, spk_scores, duration_s = _load_speaker_scores(run_dir, cues)
+    spk_meta, spk_scores, purity_by_cue, duration_s = _load_speaker_scores(run_dir, cues)
     stage2_summary, stage2_notes = _load_stage2_evidence(run_dir)
+    cue_speaker_review = _load_cue_speaker_review(run_dir)
+    rescan_spans = _load_overlap_rescan_spans(run_dir)
 
     l1_cues = [c for c in cues if c["layer"] == 1]
     scored_candidates: list[tuple[float, dict[str, Any], list[str], str]] = []
@@ -522,7 +739,8 @@ def build_review_bundle_zip(
         if "待确认" in cue["name"] and dur >= 1100:
             pri += 2.0 + max(0.0, 0.15 - gap) * 10.0
             reasons.append(f"pending_spk(gap={gap:.3f})")
-        if _UNISON_HINT_RE.search(ja) and (cue["name"] == "齐声" or "待确认" in cue["name"]) and dur >= 800:
+        unison_hint = _UNISON_HINT_RE.search(ja) or any(word in ja for word in program.unison_hints)
+        if unison_hint and (cue["name"] == "齐声" or "待确认" in cue["name"]) and dur >= 800:
             pri += 1.8
             reasons.append("unison_boundary_check")
         if _MIXED_INTERJECTION_RE.search(ja) and dur >= 1800:
@@ -577,17 +795,15 @@ def build_review_bundle_zip(
 
     chosen_queue.sort(key=lambda item: item["s_ms"])
 
-    proj_meta = {}
-    proj_path = run_dir / "work/project.json"
-    if proj_path.is_file():
-        try:
-            proj_meta = json.loads(proj_path.read_text(encoding="utf-8"))
-        except Exception:
-            proj_meta = {}
+    dual_diff_ids = {int(item["id"]) for item in dual_asr_diffs}
+    speaker_anchors = _extract_speaker_anchors(cues, spk_scores, purity_by_cue, l1_cues)
+    overlap_hotspots = _build_overlap_hotspots(
+        cues, l1_cues, spk_scores, purity_by_cue, rescan_spans, dual_diff_ids, duration_s
+    )
 
-    members = [s for s in styles if any(m in s for m in ("理名", "夕莉", "朱李", "美怜", "凪都"))]
+    members = [s for s in styles if style_speaker(s).casefold() not in {"", "default", "其他", "齐声"}]
     evidence = {
-        "schema": "koeaxis-review-evidence/v1",
+        "schema": "koeaxis-review-evidence/v2",
         "meta": {
             "source_name": proj_meta.get("source_name") or title or run_dir.name,
             "duration_s": duration_s,
@@ -605,19 +821,18 @@ def build_review_bundle_zip(
             },
             "stage2_summary": stage2_summary,
         },
+        "overlap_hotspots": overlap_hotspots,
+        "speaker_anchors": speaker_anchors,
+        "cue_speaker_review": cue_speaker_review,
         "suspect_queue": chosen_queue,
         "alignment_anomalies": alignment_anomalies,
         "borderline_scores": borderline_scores,
         "dual_asr_diffs": dual_asr_diffs,
-        "entity_consistency": _extract_entity_consistency(cues),
+        "entity_consistency": _extract_entity_consistency(cues, program),
         "program_memory_flags": _load_program_memory_flags(run_dir),
     }
 
-    prompt_text = (
-        DEFAULT_PROMPT_DOC.read_text(encoding="utf-8")
-        if DEFAULT_PROMPT_DOC.is_file()
-        else _FALLBACK_PROMPT_MD
-    )
+    prompt_text = _REVIEW_PROMPT_MD
 
     zip_buf = io.BytesIO()
     with zipfile.ZipFile(zip_buf, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
@@ -626,7 +841,7 @@ def build_review_bundle_zip(
             "evidence.json",
             (json.dumps(evidence, ensure_ascii=False, indent=2) + "\n").encode("utf-8"),
         )
-        zf.writestr("glossary.csv", resolved_glossary.read_bytes())
+        zf.writestr("glossary.csv", resolved_glossary.read_bytes() if resolved_glossary else b"group,source,target,note\n")
         zf.writestr("PROMPT.md", prompt_text.encode("utf-8"))
         if has_audio and chosen_queue:
             with wave.open(str(audio_wav), "rb") as wf:

@@ -17,7 +17,305 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 
+class CueSpeakerProbeTests(unittest.TestCase):
+    def test_requires_three_strong_votes_and_a_constant_pair(self):
+        import numpy as np
+        from modules.official.stage_export.cue_review import SpeakerTrack, active_pair, stable_alternative
+
+        votes = np.tile([.36, .44], (3, 1))
+        self.assertEqual(stable_alternative(votes, 0), 1)
+        self.assertEqual(stable_alternative(votes[:, ::-1], 1), 0)
+        self.assertIsNone(stable_alternative(votes, 1))
+        self.assertIsNone(stable_alternative(votes[:2], 0))
+        for row in ([.45, .37], [.1, .25], [.36, .4099999], [.2, np.nan]):
+            votes[2] = row
+            self.assertIsNone(stable_alternative(votes, 0))
+        track = SpeakerTrack(["A", "B", "C"], np.tile([.44, -1., .36], (100, 1)))
+        self.assertEqual(active_pair(track, 100, 900), [0, 2])
+        track.scores[90, 1] = .42
+        self.assertEqual(active_pair(track, 100, 900), [])
+        track.scores[:, 1] = .42
+        self.assertEqual(active_pair(track, 100, 900), [])
+
+    def test_probe_checks_bound_inputs_and_never_writes_subtitles(self):
+        import numpy as np
+        from tools.verify import probe_cue_speakers as probe
+        from modules.official.common.speaker_assign import cache_key, load_enrollment
+        from modules.official.stage_export.cue_review import SpeakerTrack, voiceprint
+
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            (work / "export").mkdir()
+            ass = work / "export/subtitles.ass"
+            ass.write_text(
+                "[Events]\n"
+                "Dialogue: 0,0:00:00.10,0:00:02.11,1.A,说话人待确认,0,0,0,,甲\\Nあ\n"
+                "Dialogue: 0,0:00:02.20,0:00:02.80,1.A,说话人待确认,0,0,0,,乙\\Nい\n"
+                "Dialogue: 1,0:00:02.82,0:00:03.40,2.B,,0,0,0,,丙\\Nう\n"
+                "Dialogue: 0,0:00:03.50,0:00:04.20,1.A,,0,0,0,,丁\\Nえ\n",
+                encoding="utf-8", newline="\n",
+            )
+            enrollment = work / "enroll.json"
+            enrollment.write_text('{"members":{"A":[1,0],"B":[0,1]}}', encoding="utf-8")
+            audio = work / "audio.wav"
+            audio.write_bytes(b"mock")
+            track = SpeakerTrack(["A", "B"], np.tile([.42, .41], (500, 1)))
+            track.save(work / "speaker_scores.npz", cache_key(audio, load_enrollment(enrollment), None))
+            snapshot = lambda: {p: p.read_bytes() for p in work.rglob("*") if p.is_file()}
+            before = snapshot()
+            with (patch.object(voiceprint, "read_wav_16k", return_value=np.arange(80000)),
+                  patch.object(voiceprint, "load_redimnet", return_value=object()),
+                  patch.object(voiceprint, "window_embeddings", return_value=np.tile([.36, .44], (3, 1))) as embed):
+                report = probe.probe(work, enrollment)
+            self.assertEqual((report["pending"], report["checked"]), (2, 1))
+            self.assertEqual([c["alternative"] for c in report["candidates"]], ["B"])
+            embed.assert_called_once()
+            self.assertEqual(int(embed.call_args.kwargs["win"] * 16000), 2010 * 16)
+            clips = embed.call_args.args[0].reshape(3, 2010 * 16)
+            self.assertEqual(clips[:, 0].tolist(), [1600, 960, 2240])
+            self.assertEqual(snapshot(), before)
+            audio.write_bytes(b"different")
+            with self.assertRaisesRegex(ValueError, "mismatched speaker cache"):
+                probe.probe(work, enrollment)
+
+    def test_production_review_keeps_uncertainty_and_falls_back_as_a_batch(self):
+        from contextlib import nullcontext
+        from modules.official.common.asr_data import ASRDataSeg
+        from modules.official.common.models import WorkPaths
+        from modules.official.stage_export import operations as export
+        from modules.official.stage_export.speaker_export import CueSpeaker
+
+        with tempfile.TemporaryDirectory() as tmp, patch.object(export, "limited_threads", nullcontext):
+            paths = WorkPaths.from_workdir(Path(tmp))
+            cues = [ASRDataSeg("質問です", i * 1200 + 104, i * 1200 + 926) for i in range(3)]
+            labels = [CueSpeaker("A", .01), CueSpeaker("A", .1), CueSpeaker("A", .03, .09)]
+            track = SimpleNamespace(members=["A", "B"])
+            args = paths, "enroll", "weights", track, cues, labels, [], export.GENERIC
+            with patch.object(export, "review_cues", return_value={"candidates": [{"cue_id": 1, "alternative": "B"}]}) as run:
+                revised = export._review_uncertain_speakers(*args)
+                self.assertEqual(run.call_args.args[3], [{"id": 1, "s_ms": 100, "e_ms": 930,
+                                                        "current": "A", "ja": "質問です"}])
+                self.assertEqual(run.call_args.args[-1], "weights")
+            self.assertEqual(revised, [CueSpeaker("B", .01), *labels[1:]])
+            self.assertIn(",2.B,说话人待确认,", export.build_speaker_ass(cues, revised, members=track.members))
+            report = paths.workdir / "reports/cue_speaker_review.json"
+            self.assertEqual(json.loads(report.read_text(encoding="utf-8"))["candidates"][0]["original_margin"], .01)
+            with patch.object(export, "review_cues", side_effect=RuntimeError("missing model")):
+                self.assertEqual(export._review_uncertain_speakers(*args), labels)
+            self.assertEqual(json.loads(report.read_text(encoding="utf-8"))["status"], "degraded")
+
+
 class DualAsrPhoneticDiffTests(unittest.TestCase):
+    def test_local_rescan_requires_dual_evidence_and_preserves_primary(self):
+        import wave
+        import numpy as np
+        from modules.official.common.speaker_assign import SpeakerTrack
+        from modules.official.stage_audio_review import mimo_proofread as review
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            audio = root / "source.wav"
+            with wave.open(str(audio), "wb") as out:
+                out.setparams((1, 2, 16000, 0, "NONE", "not compressed"))
+                out.writeframes(bytes(16000 * 2 * 12))
+            track = SpeakerTrack(["A", "B"], np.tile([.55, .51], (1200, 1)))
+            track.scores[500:600] = [.51, .55]
+            segments = [{"source_audio_path": str(audio), "global_start_time": 0, "global_end_time": 12}]
+            secondary = {"words": [{"text": "カタカナモジ", "start_ms": 4200, "end_ms": 5000}]}
+            cfg = review.MiMoConfig("", "", "test", 30, 512, 0., False, None, False)
+            first = {"original_subtitle": "おめでとう", "translated_subtitle": "恭喜", "speaker": "B",
+                     "parent_id": "1", "confidence": .91, "start_offset_s": .3, "end_offset_s": 1.1}
+            local = dict(first, original_subtitle="すばらしい", translated_subtitle="太棒了",
+                         confidence=.95, start_offset_s=1.6, end_offset_s=2.4)
+            def response(*items):
+                return json.dumps({"overlaps": items}), None
+
+            def run(offset=10, sec=secondary, limit=3, **kwargs):
+                branch = {str(offset + i): {"original_subtitle": text, "start_time": i * 4000,
+                                              "end_time": i * 4000 + 2000, "speaker": "A"}
+                          for i, text in enumerate(("最初", "本題", "最後"))}
+                stats = review.run_overlap_recovery_pass(client=object(), config=cfg, segments=segments,
+                    branch=branch, glossary=[], output_dir=root, speaker_track=track, secondary_payload=sec,
+                    workers=1, rescan_limit=limit, **kwargs)
+                items = json.loads((root / "overlap_subtitles.json").read_text(encoding="utf-8"))["items"]
+                self.assertEqual(items[0]["original_subtitle"], first["original_subtitle"])
+                return stats, items
+
+            with (patch.object(review._mimo_requests, "call_mimo_overlap_audio_with_retries",
+                               return_value=response(first)) as primary,
+                  patch.object(review._mimo_requests, "call_mimo_overlap_audio", return_value=response(
+                      local, dict(local, confidence=.89, original_subtitle="フライパン"),
+                      dict(local, start_offset_s=.2, end_offset_s=.7, confidence=.99),
+                      dict(local, original_subtitle="本題", confidence=.99))) as extra):
+                self.assertEqual(run(limit=0)[0]["rescan_batches"], 0)
+                self.assertEqual(run(sec=None)[0]["rescan_batches"], 0)
+                self.assertEqual(run(max_batches=1)[0]["rescan_batches"], 0)
+                self.assertEqual(run(can_rescan=lambda: False)[0]["rescan_batches"], 0)
+                track.scores[500:600] = [.55, .51]
+                self.assertEqual(run()[0]["rescan_batches"], 0)
+                track.scores[585:600] = [.51, .55]  # Only the edge changes speaker.
+                self.assertEqual(run()[0]["rescan_batches"], 0)
+                track.scores[500:600] = [.51, .55]
+                extra.assert_not_called()
+                stats, items = run()
+                self.assertEqual((stats["rescan_batches"], stats["rescan_added"]), (1, 1))
+                self.assertEqual((items[1]["start_time"], items[1]["parent_id"]), (4100, "11"))
+                self.assertEqual(extra.call_args.kwargs["clip_duration_s"], 5.)
+                stats, items = run(20)
+                self.assertEqual(stats["rescan_reused"], 1)
+                self.assertEqual(items[1]["parent_id"], "21")
+                extra.assert_called_once()
+                primary.assert_called_once()
+                extra.side_effect = TimeoutError("unavailable")
+                stats, items = run(resume=False)
+                self.assertEqual((stats["rescan_failed"], len(items)), (1, 1))
+                primary.return_value = response(first, dict(local, parent_id="2", start_offset_s=4.1, end_offset_s=4.9))
+                self.assertEqual(run(resume=False)[0]["rescan_batches"], 0)
+                self.assertEqual(extra.call_count, 2)
+                with self.assertRaises(ValueError):
+                    run(limit=5)
+
+    def test_audio_entry_restores_only_valid_workflow_checkpoints(self):
+        from modules.official.provider_audio_llm import telemetry
+        from modules.official.stage_audio_review import operations as audio
+        from modules.official.workflow_pipeline.operations import _seed_partial_stage_checkpoints
+
+        relative = Path("stages/audio-openai/experiments/mimo-proofread")
+        manifest = "mimo_proofread_segments.json"
+        first = "mimo_stage1_text_suspect_report.json"
+        second = "mimo_stage2_nearby_audio_report.json"
+        overlap = "overlap_review_report.json"
+        translated = {"1": {"translated_subtitle": "原文"}, "2": {"translated_subtitle": "下一句"}}
+        corrected = {**translated, "1": {"translated_subtitle": "修正"}}
+        completed = [{"id": "1", "status": "completed"}]
+        cases = (
+            ("full", True, corrected, {manifest, first, second, overlap}),
+            ("full", True, None, {first, overlap}),
+            ("full", True, {"1": corrected["1"]}, {first, overlap}),
+            ("full", True, {}, {first, overlap}),
+            ("full", False, corrected, set()),
+            ("first-batch", True, corrected, set()),
+        )
+        for phase, marked, branch, expected in cases:
+            with self.subTest(phase=phase, marked=marked, branch=branch), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                old, new = root / "old", root / "new"
+                work = new / "work"
+                work.mkdir(parents=True)
+                for name in audio.BOUND_FILES:
+                    payload = [] if name == "segments.json" else translated
+                    (work / name).write_text(json.dumps(payload), encoding="utf-8")
+                (old / relative).mkdir(parents=True)
+                files = {first: [], second: completed, overlap: [{"batch_id": "window"}],
+                         "overlap_subtitles.json": {}, "unrelated.txt": "old"}
+                if branch is not None:
+                    files[manifest] = branch
+                for name, payload in files.items():
+                    (old / relative / name).write_text(json.dumps(payload), encoding="utf-8")
+                _seed_partial_stage_checkpoints({"prev_out": old, "prev_work": old / "work",
+                                                 "stages": {"stage.translate"}}, new, work)
+                target = new / relative
+                if not marked:
+                    (target / ".resume_seed").unlink()
+                with (patch.object(telemetry, "ROOT", root), patch.object(audio, "_client", return_value=object()),
+                      patch.object(audio, "_review_batches", return_value=([], ["1"], [["1"]])),
+                      patch.object(audio.mimo_proofread, "run_two_stage_nearby", return_value=0) as full,
+                      patch.object(audio, "_run_one_batch", return_value=[]) as single):
+                    result = audio._execute_audio(phase, "new", "", work, "test", [], "")
+                    self.assertEqual((full.call_count, single.call_count), (1, 0) if phase == "full" else (0, 1), result)
+                    self.assertEqual({p.name for p in target.iterdir()} if target.exists() else set(), expected)
+                    loaded = audio.mimo_checkpoints.load_existing_branch(target / manifest, translated)
+                    self.assertEqual(loaded, corrected if manifest in expected else translated)
+                    self.assertEqual(result["business_ok"], second in expected)
+                    if second in expected:
+                        (new / "chain-state.json").write_text("{}", encoding="utf-8")
+                        (work / "segments.json").write_text("[{}]", encoding="utf-8")
+                        failed = audio._execute_audio("full", "new", "", work, "test", [], "")
+                        self.assertEqual(failed["status"], "failed")
+                        self.assertIn("bound work input mismatch", failed["detail"])
+                        full.assert_called_once()
+
+    def test_overlap_local_ids_resume_and_input_invalidation(self):
+        import wave
+        import numpy as np
+        from modules.official.common.speaker_assign import SpeakerTrack
+        from modules.official.stage_audio_review import mimo_proofread as review
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            audio = root / "sample.wav"
+
+            def write_audio(value):
+                with wave.open(str(audio), "wb") as target:
+                    target.setparams((1, 2, 16000, 0, "NONE", "not compressed"))
+                    target.writeframes(bytes([value, 0]) * 64000)
+
+            write_audio(0)
+            track = SpeakerTrack(["甲", "乙"], np.tile([0.65, 0.31], (400, 1)))
+            segments = [{"global_start_time": 0.0, "global_end_time": 4.0, "source_audio_path": str(audio)}]
+            cfg = review.MiMoConfig("", "", "test", 30, 512, 0.0, False, None, False)
+            raw = {"parent_id": "2", "speaker": "乙", "original_subtitle": "マジでさ",
+                   "translated_subtitle": "真的啊", "confidence": 0.94, "start_offset_s": 2.2, "end_offset_s": 3.1}
+            response = json.dumps({"overlaps": [raw, {**raw, "parent_id": "94"}]})
+
+            def run(offset, text="二つ目", model=cfg):
+                branch = {str(offset + i): {"start_time": i * 1500, "end_time": i * 1500 + 1400,
+                                             "speaker": "甲", "original_subtitle": t}
+                          for i, t in enumerate(("最初", text))}
+                review.run_overlap_recovery_pass(client=object(), config=model, segments=segments, branch=branch,
+                                                 glossary=[], output_dir=root, speaker_track=track,
+                                                 secondary_payload=None, workers=1, resume=True)
+                row = json.loads((root / "overlap_review_report.json").read_text(encoding="utf-8"))[0]
+                self.assertEqual(row["status"], "completed")
+                self.assertEqual([o["parent_id"] for o in row["raw_overlaps"]], [str(offset + 1), ""])
+                self.assertEqual(row["target_ids"], [str(offset), str(offset + 1)])
+                return row
+
+            with patch.object(review._mimo_requests, "call_mimo_overlap_audio_with_retries",
+                              return_value=(response, None)) as call:
+                first = run(93)
+                self.assertEqual(list(call.call_args.kwargs["nearby_entries"]), ["1", "2"])
+                second = run(103)
+                self.assertTrue(second["resumed"])
+                self.assertEqual(first["request_sha256"], second["request_sha256"])
+                self.assertEqual(first["usage"], second["usage"])
+                self.assertEqual(call.call_count, 1)
+                self.assertFalse(run(103, "変更")["resumed"])
+                write_audio(1)
+                self.assertFalse(run(103, "変更")["resumed"])
+                self.assertFalse(run(103, "変更", review.replace(cfg, model="other"))["resumed"])
+                self.assertEqual(call.call_count, 4)
+
+    def test_export_requires_consistent_spans_and_keeps_raw_margin(self):
+        import numpy as np
+        from modules.official.common.asr_data import ASRDataSeg
+        from modules.official.stage_export.speaker_export import (
+            CueSpeaker, SpeakerAssigner, SpeakerTrack, SPEAKER_UNSURE, build_speaker_ass,
+        )
+
+        track = SpeakerTrack(["甲", "乙"], np.tile([0.65, 0.53], (300, 1)))
+        cue = ASRDataSeg("前後", 0, 1100, "前后")
+        assigner = SpeakerAssigner(track.members, ["前", "後"], [(0, 900), (900, 1100)],
+                                   np.array([[0.65, 0.53], [0.50, 0.54]]), track=track, active_indices=(0, 1))
+
+        def render(overlays=()):
+            labels = assigner.label_cues([cue])
+            self.assertAlmostEqual(labels[0].margin, 0.04)
+            self.assertEqual(labels[0].speaker, "甲")
+            return build_speaker_ass([cue], labels, members=track.members, overlay_cues=overlays)
+
+        self.assertNotIn(SPEAKER_UNSURE, render())
+        self.assertIn(SPEAKER_UNSURE, render([(ASRDataSeg("別", 200, 800), CueSpeaker("乙", .8))]))
+        track.scores[110:] = [0.2, 0.8]
+        cue.end_time = 2000
+        self.assertIn(SPEAKER_UNSURE, render())
+        cue.end_time = 1100
+        track.scores[:] = [0.5, 0.49]
+        self.assertIn(SPEAKER_UNSURE, render())
+        track.scores[:] = [0.65, 0.53]
+        assigner.token_times = [(0, 100), (100, 200)]
+        self.assertIn(SPEAKER_UNSURE, render())
+
     def test_homophone_and_boundary_suppression_vs_real_mismatch(self):
         from modules.official.stage_audio_review.dual_asr_diff import (
             DUAL_ASR_SUSPECT_TYPE,
@@ -154,7 +452,7 @@ class DualAsrPhoneticDiffTests(unittest.TestCase):
         self.assertFalse(is_valid_glossary_entry(GlossaryEntry("通用日语", "动画职位术语", "中文")))
         self.assertTrue(is_valid_glossary_entry(GlossaryEntry("通用日语", "トゲラジ", "刺刺广播")))
 
-        prompt = build_glossary_prompt(resolve_glossary_path())
+        prompt = build_glossary_prompt(resolve_glossary_path(config_entries={"content_context": "togeradi-v1", "glossary": ""}))
         pruned = filter_glossary_prompt_for_text(prompt, "トゲラジで絵コンテの話をした")
         self.assertIn("絵コンテ => 分镜脚本", pruned)
         self.assertNotIn("リギングスーパーバイザー", pruned)
@@ -579,13 +877,16 @@ class DualAsrPhoneticDiffTests(unittest.TestCase):
             ASRDataSeg("声ログ", 279769, 280619, "声Log"),
             ASRDataSeg("をですね", 280800, 281500, "那个啊"),
         ]
-        self.assertFalse(is_fixed_unison_cue(mid_conv, 1))
+        from modules.official.common.program_rules import program_rules
+        radio = program_rules("togeradi-v1")
+        self.assertFalse(is_fixed_unison_cue(mid_conv, 1, radio))
         jingle_conv = [
             ASRDataSeg("トゲナシトゲアリのトゲラジ", 276000, 278000, "TogeRadi"),
             ASRDataSeg("声ログ", 278500, 279500, "声Log"),
             ASRDataSeg("お便り紹介します", 282000, 283500, "介绍来信"),
         ]
-        self.assertTrue(is_fixed_unison_cue(jingle_conv, 1))
+        self.assertFalse(is_fixed_unison_cue(jingle_conv, 1))
+        self.assertTrue(is_fixed_unison_cue(jingle_conv, 1, radio))
 
         solo_otsutoge = [
             ASRDataSeg("また来週", 1614000, 1615500, "下周见"),
@@ -595,6 +896,7 @@ class DualAsrPhoneticDiffTests(unittest.TestCase):
             solo_otsutoge,
             [CueSpeaker("理名", 0.3), CueSpeaker("夕莉", 0.12)],
             members=["理名", "夕莉"],
+            program=radio,
         )
         self.assertIn("Dialogue: 0,0:26:55.94,0:26:57.07,2.夕莉,,0,0,0,,辛苦了刺\\Nおつトゲ", ass_solo)
 
@@ -868,10 +1170,10 @@ class DualAsrPhoneticDiffTests(unittest.TestCase):
             ass_bi = export_ops._speaker_ass_path(wp).read_text(encoding="utf-8")
             ass_zh = (wp.workdir / "export/subtitles.zh.ass").read_text(encoding="utf-8")
             ass_ja = (wp.workdir / "export/subtitles.ja.ass").read_text(encoding="utf-8")
-            self.assertIn("Dialogue: 1,0:00:03.20,0:00:04.00,2.夕莉,重叠,0,0,0,,真的啊\\Nマジでさ", ass_bi)
-            self.assertIn("Dialogue: 1,0:00:04.30,0:00:05.20,2.夕莉,重叠,0,0,0,,好厉害 确实！\\Nすごいね togeradi@interfm.jp", ass_bi)
-            self.assertIn("Dialogue: 1,0:00:03.20,0:00:04.00,2.夕莉,重叠,0,0,0,,真的啊", ass_zh)
-            self.assertIn("Dialogue: 1,0:00:03.20,0:00:04.00,2.夕莉,重叠,0,0,0,,マジでさ", ass_ja)
+            self.assertIn("Dialogue: 1,0:00:03.20,0:00:04.00,2.夕莉,重叠,0,0,190,,真的啊\\Nマジでさ", ass_bi)
+            self.assertIn("Dialogue: 1,0:00:04.30,0:00:05.20,2.夕莉,重叠,0,0,190,,好厉害 确实！\\Nすごいね togeradi@interfm.jp", ass_bi)
+            self.assertIn("Dialogue: 1,0:00:03.20,0:00:04.00,2.夕莉,重叠,0,0,105,,真的啊", ass_zh)
+            self.assertIn("Dialogue: 1,0:00:03.20,0:00:04.00,2.夕莉,重叠,0,0,105,,マジでさ", ass_ja)
             self.assertNotIn("真的夏天也", ass_bi)
             self.assertLess(ass_bi.index("0:00:02.60"), ass_bi.index("0:00:03.20"))
             # SRT path stays strictly single-track without overlay cues

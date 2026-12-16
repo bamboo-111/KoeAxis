@@ -74,8 +74,32 @@
           "sha256": "655fe70bf43a2daa619afad7653e268d892f6723c7a71d6a653e4e1fd6e53c43"
         },
         {
+          "path": "modules/official/common/asr_data.py",
+          "sha256": "5101242b9e950b0a3e800b51755e9ac3969d54e629cbe10990b171f7fa44582f"
+        },
+        {
+          "path": "modules/official/common/config_helpers.py",
+          "sha256": "eea004d90fbabf45dba8f115ba8be26912370761904900f014130a47a342dff8"
+        },
+        {
+          "path": "modules/official/common/models.py",
+          "sha256": "b230e068e314545b08c00a2c74c034f0c93c3a8cca8f1619243cce40e8aa90b7"
+        },
+        {
+          "path": "modules/official/common/program_rules.py",
+          "sha256": "4c5ba35bb6c373e9b8e06e2f3f2118455f0693946283d1db5a66030d112f3545"
+        },
+        {
           "path": "modules/official/common/stage_runtime.py",
           "sha256": "8f66a5eb5e5e67120fe4f93b692636aa021762074dbbaccb63bbec31aa36c9c5"
+        },
+        {
+          "path": "modules/official/common/storage.py",
+          "sha256": "293fdf328b71844f024075444d5f9809b636876ed7b9768e1cd11fdaafaeee2e"
+        },
+        {
+          "path": "modules/official/common/text_utils.py",
+          "sha256": "8a4bbe3862c1df6f73c5173894bb8a74b80f799a5a092a294da134177528ae08"
         },
         {
           "path": "modules/official/observe/__init__.py",
@@ -94,6 +118,18 @@
           "sha256": "dab638c28a1ff53c5bc5bcb353edb5b83bbb420f332c65e7a70a536639456c76"
         },
         {
+          "path": "modules/official/resources_llm/default_glossary.csv",
+          "sha256": "baa20fbcedb880bdc9af72a796a9885457d32d7c9053f3a98f09de88f7f7fce3"
+        },
+        {
+          "path": "modules/official/resources_llm/glossary.py",
+          "sha256": "3999ce397db60b46c4b6dd882b9996a17491aba0d800ed2d89d1002c56a1b2cb"
+        },
+        {
+          "path": "modules/official/resources_llm/program_content_v1.json",
+          "sha256": "e2954f2a45b2bf778f35efd017169608841c502b410209b3e6f5f7932f79f64c"
+        },
+        {
           "path": "modules/official/service_jobs/__init__.py",
           "sha256": "34275c18963199d7178894b8fddf8f93d2e9547fc86aef117b876ccee73077ca"
         },
@@ -102,20 +138,24 @@
           "sha256": "37f38daec9218ed327d59c4266d21a98cbfcafcd61ebcc548b3e47fea7ee16bb"
         },
         {
+          "path": "modules/official/service_jobs/downloads.py",
+          "sha256": "cd0b43ccc1f6dd32407fa7b9ef4bcf633a32c32502e0bc6e88f78090f580ed6a"
+        },
+        {
           "path": "modules/official/service_jobs/hot_update.py",
           "sha256": "5370bebdaddb197143565011a8f55a0b135f2faf6220ea93e7143d63cf976481"
         },
         {
           "path": "modules/official/service_jobs/index.html",
-          "sha256": "5e0dbe7b9be821c4c383826e4efb870ef2dcdcdcf2ae0e19427d41f984f832ef"
+          "sha256": "79ac6254b711c43728cd42064b973f26be10bb2373b3909306b95909f2d34bcd"
         },
         {
           "path": "modules/official/service_jobs/jobconfig.py",
-          "sha256": "7884cdd170955bb39e2880313724cb873e02f993ebf1c0d7b157835848035016"
+          "sha256": "20dfce3b22a1c2543a27ae2a716a81e2730a47e0ff2fb7e91da5862f63f4bf45"
         },
         {
           "path": "modules/official/service_jobs/jobs_service.py",
-          "sha256": "653955b0635484696505b2af557aaa2ed96f47cd97fd5f2eb6129c9a1ee3c3de"
+          "sha256": "33497afd5c0b2852899cd63cadf57192009ad6f7621d4c2667547ba7e68c63f5"
         },
         {
           "path": "modules/official/service_jobs/koeaxis-progress.js",
@@ -130,19 +170,23 @@
           "sha256": "e297bb1fa62eb20d4f7d419eb06bcdd58dabac8d0df1bd092efdd5ecb69a07df"
         },
         {
-          "path": "modules/official/service_jobs/review_editor.py",
-          "sha256": "5f348f6197312363fe3f0599bcca758dfee8ee7ba53de3fc728d013965cb96a7"
+          "path": "modules/official/service_jobs/web_server.py",
+          "sha256": "074b3dcace6325ef9f23d73d9eaee5b14d9783be9a8635321f44a6691369e886"
         },
         {
-          "path": "modules/official/service_jobs/web_server.py",
-          "sha256": "03a29f68505acd89f29d91609aefae175e7b290bbb4647adabcc5a5c45af53e5"
+          "path": "modules/official/stage_export/reference_diagnostic.py",
+          "sha256": "c0839253151407786b06aac92598a799b576b4fbc15478fa7a1e76c5779c76b2"
+        },
+        {
+          "path": "modules/official/stage_export/review_bundle.py",
+          "sha256": "fc0fc67a37f6955df4f5d72b659bc4c48fa2f3afc9e70fa74d5f4c9c104dd469"
         }
       ],
       "settings": {
         "role": "entry_web_api",
         "interface_version": "0.2.0-ops"
       },
-      "content_digest": "4bb7a214c511624af2ce5152fb6ce5c05069295b4be621bc5c033b6a06c0fab1"
+      "content_digest": "2e079acb877db92f051c8941d3154c9fefbf2de288aed2cf3476da1757057a72"
     },
     {
       "module_id": "service.jobs",
@@ -176,8 +220,32 @@
           "sha256": "655fe70bf43a2daa619afad7653e268d892f6723c7a71d6a653e4e1fd6e53c43"
         },
         {
+          "path": "modules/official/common/asr_data.py",
+          "sha256": "5101242b9e950b0a3e800b51755e9ac3969d54e629cbe10990b171f7fa44582f"
+        },
+        {
+          "path": "modules/official/common/config_helpers.py",
+          "sha256": "eea004d90fbabf45dba8f115ba8be26912370761904900f014130a47a342dff8"
+        },
+        {
+          "path": "modules/official/common/models.py",
+          "sha256": "b230e068e314545b08c00a2c74c034f0c93c3a8cca8f1619243cce40e8aa90b7"
+        },
+        {
+          "path": "modules/official/common/program_rules.py",
+          "sha256": "4c5ba35bb6c373e9b8e06e2f3f2118455f0693946283d1db5a66030d112f3545"
+        },
+        {
           "path": "modules/official/common/stage_runtime.py",
           "sha256": "8f66a5eb5e5e67120fe4f93b692636aa021762074dbbaccb63bbec31aa36c9c5"
+        },
+        {
+          "path": "modules/official/common/storage.py",
+          "sha256": "293fdf328b71844f024075444d5f9809b636876ed7b9768e1cd11fdaafaeee2e"
+        },
+        {
+          "path": "modules/official/common/text_utils.py",
+          "sha256": "8a4bbe3862c1df6f73c5173894bb8a74b80f799a5a092a294da134177528ae08"
         },
         {
           "path": "modules/official/observe/__init__.py",
@@ -196,6 +264,18 @@
           "sha256": "dab638c28a1ff53c5bc5bcb353edb5b83bbb420f332c65e7a70a536639456c76"
         },
         {
+          "path": "modules/official/resources_llm/default_glossary.csv",
+          "sha256": "baa20fbcedb880bdc9af72a796a9885457d32d7c9053f3a98f09de88f7f7fce3"
+        },
+        {
+          "path": "modules/official/resources_llm/glossary.py",
+          "sha256": "3999ce397db60b46c4b6dd882b9996a17491aba0d800ed2d89d1002c56a1b2cb"
+        },
+        {
+          "path": "modules/official/resources_llm/program_content_v1.json",
+          "sha256": "e2954f2a45b2bf778f35efd017169608841c502b410209b3e6f5f7932f79f64c"
+        },
+        {
           "path": "modules/official/service_jobs/__init__.py",
           "sha256": "34275c18963199d7178894b8fddf8f93d2e9547fc86aef117b876ccee73077ca"
         },
@@ -204,20 +284,24 @@
           "sha256": "37f38daec9218ed327d59c4266d21a98cbfcafcd61ebcc548b3e47fea7ee16bb"
         },
         {
+          "path": "modules/official/service_jobs/downloads.py",
+          "sha256": "cd0b43ccc1f6dd32407fa7b9ef4bcf633a32c32502e0bc6e88f78090f580ed6a"
+        },
+        {
           "path": "modules/official/service_jobs/hot_update.py",
           "sha256": "5370bebdaddb197143565011a8f55a0b135f2faf6220ea93e7143d63cf976481"
         },
         {
           "path": "modules/official/service_jobs/index.html",
-          "sha256": "5e0dbe7b9be821c4c383826e4efb870ef2dcdcdcf2ae0e19427d41f984f832ef"
+          "sha256": "79ac6254b711c43728cd42064b973f26be10bb2373b3909306b95909f2d34bcd"
         },
         {
           "path": "modules/official/service_jobs/jobconfig.py",
-          "sha256": "7884cdd170955bb39e2880313724cb873e02f993ebf1c0d7b157835848035016"
+          "sha256": "20dfce3b22a1c2543a27ae2a716a81e2730a47e0ff2fb7e91da5862f63f4bf45"
         },
         {
           "path": "modules/official/service_jobs/jobs_service.py",
-          "sha256": "653955b0635484696505b2af557aaa2ed96f47cd97fd5f2eb6129c9a1ee3c3de"
+          "sha256": "33497afd5c0b2852899cd63cadf57192009ad6f7621d4c2667547ba7e68c63f5"
         },
         {
           "path": "modules/official/service_jobs/koeaxis-progress.js",
@@ -232,19 +316,23 @@
           "sha256": "e297bb1fa62eb20d4f7d419eb06bcdd58dabac8d0df1bd092efdd5ecb69a07df"
         },
         {
-          "path": "modules/official/service_jobs/review_editor.py",
-          "sha256": "5f348f6197312363fe3f0599bcca758dfee8ee7ba53de3fc728d013965cb96a7"
+          "path": "modules/official/service_jobs/web_server.py",
+          "sha256": "074b3dcace6325ef9f23d73d9eaee5b14d9783be9a8635321f44a6691369e886"
         },
         {
-          "path": "modules/official/service_jobs/web_server.py",
-          "sha256": "03a29f68505acd89f29d91609aefae175e7b290bbb4647adabcc5a5c45af53e5"
+          "path": "modules/official/stage_export/reference_diagnostic.py",
+          "sha256": "c0839253151407786b06aac92598a799b576b4fbc15478fa7a1e76c5779c76b2"
+        },
+        {
+          "path": "modules/official/stage_export/review_bundle.py",
+          "sha256": "fc0fc67a37f6955df4f5d72b659bc4c48fa2f3afc9e70fa74d5f4c9c104dd469"
         }
       ],
       "settings": {
         "role": "service_jobs",
         "interface_version": "0.2.0-ops"
       },
-      "content_digest": "55b269bc711d5356ccbd760ed15438b3367d85b9a477a5516dad3519ffe08969"
+      "content_digest": "2bd72c91fd3e213b80b1c59d9cc83edbcc4a2c43244032ee0c035be9072a5cdb"
     },
     {
       "module_id": "observe",
@@ -407,7 +495,7 @@
         },
         {
           "path": "modules/official/workflow_job/launch.py",
-          "sha256": "6424ea48117b6fef90ba391b9299044276c0f5b65852e14289c4c5a9b5ed59c0"
+          "sha256": "f5a770d835ab8ce22dec772ec22bbd8da1f9b02e59c4e5124055388e6747c377"
         },
         {
           "path": "modules/official/workflow_job/operations.py",
@@ -422,7 +510,7 @@
         "role": "control_retry",
         "interface_version": "0.2.0-ops"
       },
-      "content_digest": "e63bbc60fc06cfd33bf12a09f883cc064ad0427535bea9120724dba5e6662a2f"
+      "content_digest": "17b9991ace43b853297726609339317ee751ebef1846839522422fca514c3570"
     },
     {
       "module_id": "workflow.job",
@@ -473,7 +561,7 @@
         },
         {
           "path": "modules/official/workflow_job/launch.py",
-          "sha256": "6424ea48117b6fef90ba391b9299044276c0f5b65852e14289c4c5a9b5ed59c0"
+          "sha256": "f5a770d835ab8ce22dec772ec22bbd8da1f9b02e59c4e5124055388e6747c377"
         },
         {
           "path": "modules/official/workflow_job/operations.py",
@@ -488,7 +576,7 @@
         "role": "workflow_job",
         "interface_version": "0.2.0-ops"
       },
-      "content_digest": "6b2b0f0b79182cc1486438a2efc4b55d91e010e17e580d0a9fd3638ac0d47fa0"
+      "content_digest": "328a4fda716393ef26c72f2b4a5efc841958acb665e034405a675b80cca99c16"
     },
     {
       "module_id": "distribution",
@@ -531,7 +619,7 @@
         },
         {
           "path": "modules/official/distribution/build_ops_catalog.py",
-          "sha256": "dc64ffa92d11a50eb4dbeb9766ea9a937c1005751838fbad8cdaa9ee56e4953b"
+          "sha256": "6a47ac77931cae64ec301037d32047386c4f257f163c39ecaef9509d62abba9c"
         },
         {
           "path": "modules/official/distribution/linux_profile.py",
@@ -550,7 +638,7 @@
         "role": "distribution",
         "interface_version": "0.2.0-ops"
       },
-      "content_digest": "face9f1cfe28ad902155af3ebd34940f8f5ae7312c2ed3b9767cb10614e46f93"
+      "content_digest": "16f66c228a1f76d464a07846ad0dc26b47cf52c6df9e2225ab32f8ab1b307c14"
     }
   ]
 }

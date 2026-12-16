@@ -82,6 +82,7 @@ def select_overlap_hotspot_ids(
     speaker_track: Any,
     *,
     max_cues: int | None = None,
+    require_dual_evidence: bool = False,
 ) -> dict[str, float]:
     """Identify multi-speaker cues most likely to hide unrecorded overlapping speech."""
     if speaker_track is None or not isinstance(translated, dict):
@@ -132,6 +133,20 @@ def select_overlap_hotspot_ids(
             frac_tie_active = 0.0
             strong_speakers = 0
 
+        if require_dual_evidence:
+            if not has_sec or not 750 <= end_ms - start_ms <= 8000 or frac_tie_active < 0.15:
+                continue
+            # Exclude adjacent turns: two distinct voices must each lead
+            # clearly for at least 150 ms inside the cue, not just its padding.
+            left = max(0, int((start_ms + 150) / (track_step * 1000)))
+            right = min(n_frames, int((end_ms - 150) / (track_step * 1000)))
+            core = track_scores[left:right][:, member_indices]
+            ranked = np.sort(core, axis=1)
+            clear = (ranked[:, -1] >= 0.35) & (ranked[:, -1] - ranked[:, -2] >= 0.03)
+            leaders = np.bincount(np.argmax(core[clear], axis=1))
+            if np.count_nonzero(leaders * track_step >= 0.15) < 2:
+                continue
+
         sec_extra = 0
         if has_sec:
             sec_text = project_secondary_text(sec_words, start_ms, end_ms)
@@ -140,15 +155,15 @@ def select_overlap_hotspot_ids(
                 prev_k = kana_by_pos[pos - 1] if pos > 0 else ""
                 next_k = kana_by_pos[pos + 1] if pos + 1 < len(kana_by_pos) else ""
                 window_pri_k = prev_k + kana_by_pos[pos] + next_k
-                if window_pri_k:
-                    matched = sum(
-                        blk.size
-                        for blk in difflib.SequenceMatcher(None, sec_k, window_pri_k, autojunk=False).get_matching_blocks()
-                    )
+                matcher = difflib.SequenceMatcher(None, sec_k, window_pri_k, autojunk=False)
+                if require_dual_evidence:
+                    # Several scattered transcription errors are not a missing phrase.
+                    sec_extra = max((j - i for op, i, j, _, _ in matcher.get_opcodes() if op != "equal"), default=0)
                 else:
-                    matched = 0
-                sec_extra = max(0, len(sec_k) - matched)
+                    sec_extra = len(sec_k) - sum(blk.size for blk in matcher.get_matching_blocks())
 
+        if require_dual_evidence and sec_extra < 3:
+            continue
         if sec_extra >= 3 and (strong_speakers >= 2 or frac_tie_active >= 0.15):
             score = 3.0 + min(sec_extra, 10) * 0.2 + frac_tie_active
         elif sec_extra >= 5:
@@ -164,6 +179,37 @@ def select_overlap_hotspot_ids(
         top_pairs = sorted(scored.items(), key=lambda kv: (-kv[1], int(kv[0])))[:resolved_max]
         return dict(sorted(top_pairs, key=lambda kv: int(kv[0])))
     return scored
+
+
+def plan_overlap_rescans(branch, secondary_payload, track, primary_reports, accepted, limit):
+    """Select disjoint local clips only inside successfully scanned speech."""
+    if not limit or not secondary_payload or not secondary_payload.get("words"):
+        return []
+    covered = [(row["clip_start_ms"], row["clip_end_ms"]) for row in primary_reports
+               if row.get("status") == "completed"]
+    if not covered:
+        return []
+    scores = select_overlap_hotspot_ids(branch, secondary_payload, track, require_dual_evidence=True)
+    windows = []
+    for cid in sorted(scores, key=lambda key: (-scores[key], int(key))):
+        start, end = int(branch[cid]["start_time"]), int(branch[cid]["end_time"])
+        if any(x["start_time"] < end + 500 and x["end_time"] > start - 500 for x in accepted):
+            continue
+        spans = [(max(a, start - 1500), min(b, end + 1500)) for a, b in covered if a <= start and end <= b]
+        if not spans:
+            continue
+        left, right = max(spans, key=lambda span: span[1] - span[0])
+        if any(a == left and b == right for a, b in covered):
+            continue  # Never repeat the identical full request.
+        if any(w["start_ms"] < right and w["end_ms"] > left for w in windows):
+            continue
+        ids = sorted((key for key, item in branch.items() if str(key).isdigit() and isinstance(item, dict)
+                      and int(item.get("start_time", 0)) < right and int(item.get("end_time", 0)) > left), key=int)
+        windows.append({"window_id": f"r_{left}_{right}", "entry_ids": ids, "start_ms": left, "end_ms": right,
+                        "focus_id": cid, "focus_start_ms": start, "focus_end_ms": end, "score": scores[cid]})
+        if len(windows) >= min(4, limit):
+            break
+    return windows
 
 
 __all__ = [

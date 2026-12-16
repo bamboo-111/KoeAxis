@@ -28,7 +28,7 @@ def time_ms(text: str) -> int:
 
 
 def speaker(style: str) -> str:
-    return next((x for x in ("理名", "夕莉", "朱李") if x in style), style)
+    return re.sub(r"^\d+\.\s*", "", style.strip())
 
 
 def read_ass(path: str | Path) -> list[dict]:

@@ -338,7 +338,7 @@ class ResumeIntegrationTests(unittest.TestCase):
             self.assertIn("--resume-from", seen_argv[1])
 
 
-class WebUIReviewAndEnrollmentTests(unittest.TestCase):
+class WebUIDownloadAndEnrollmentTests(unittest.TestCase):
     def setUp(self):
         from tests.test_webui import Env
 
@@ -346,80 +346,6 @@ class WebUIReviewAndEnrollmentTests(unittest.TestCase):
 
     def tearDown(self):
         self.e.close()
-
-    def _populate_completed_job(self) -> str:
-        up = self.e.upload_media()
-        status, job = self.e.jcall("POST", "/api/jobs", {"media_upload": up, "confirm_cost": True})
-        self.assertEqual(status, 200, job)
-        done = self.e.wait(job["id"], ("completed", "failed"))
-        self.assertEqual(done["state"], "completed")
-        work = self.e.root / ("runs/experiments/WEBUI-" + job["id"]) / "work"
-        _write_pcm_wav(work / "audio.wav", seconds=2.0)
-        (work / "experiments/mimo-proofread").mkdir(parents=True, exist_ok=True)
-        (work / "media-source.json").write_text(
-            json.dumps({"schema": 1, "media_path": str((work / "audio.wav").resolve()), "video": {"width": 1920, "height": 1080}}),
-            encoding="utf-8",
-            newline="\n",
-        )
-        (work / "normalized_segments.json").write_text(
-            json.dumps(
-                {
-                    "1": {
-                        "start_time": 100,
-                        "end_time": 900,
-                        "speaker": "a",
-                        "original_subtitle": "こんにちは",
-                        "translated_subtitle": "你好",
-                    },
-                    "2": {
-                        "start_time": 1000,
-                        "end_time": 1800,
-                        "speaker": "b",
-                        "original_subtitle": "11月4日です",
-                        "translated_subtitle": "是11月4日",
-                    },
-                },
-                ensure_ascii=False,
-                indent=2,
-            ),
-            encoding="utf-8",
-            newline="\n",
-        )
-        (work / "translated_segments.json").write_text(
-            json.dumps(
-                {
-                    "1": {"start_time": 100, "end_time": 900, "speaker": "a", "original_subtitle": "こにちは", "translated_subtitle": "你好的"},
-                    "2": {"start_time": 1000, "end_time": 1800, "speaker": "b", "original_subtitle": "11月4日です", "translated_subtitle": "是11月4日"},
-                },
-                ensure_ascii=False,
-            ),
-            encoding="utf-8",
-            newline="\n",
-        )
-        (work / "experiments/mimo-proofread/mimo_stage2_nearby_audio_report.json").write_text(
-            json.dumps(
-                [
-                    {
-                        "id": "1",
-                        "status": "completed",
-                        "applied_evidence": {
-                            "1": {"before_original": "こにちは", "before_translation": "你好的", "reason": "clarified", "confidence": 0.96}
-                        },
-                    },
-                    {
-                        "id": "2",
-                        "status": "completed",
-                        "rejections": [
-                            {"reason": "original-numeric-value-changed-without-ass-reference", "suggestion": {"suggested_original": "3月4日です", "suggested_translation": "是3月4日"}}
-                        ],
-                    },
-                ],
-                ensure_ascii=False,
-            ),
-            encoding="utf-8",
-            newline="\n",
-        )
-        return job["id"]
 
     def test_video_meta_upload_and_prepare_sidecar(self):
         from modules.official.stage_prepare.operations import source_metadata
@@ -438,44 +364,31 @@ class WebUIReviewAndEnrollmentTests(unittest.TestCase):
             meta = source_metadata(media, "cpu")
         self.assertEqual((meta["video"]["width"], meta["video"]["height"]), (1920, 1080))
 
-    def test_review_clip_and_fast_reexport(self):
-        jid = self._populate_completed_job()
-        st, rev = self.e.jcall("GET", f"/api/jobs/{jid}/review")
-        self.assertEqual(st, 200, rev)
-        self.assertTrue(rev["audio_available"])
-        self.assertEqual(rev["summary"], {"total": 2, "ai_modified": 1, "flagged": 1, "user_edited": 0})
-        self.assertTrue(rev["cues"][0]["ai_modified"])
-        self.assertTrue(rev["cues"][1]["flagged"])
-        self.assertEqual(rev["speakers"], ["a", "b", "others"])
-
-        st_clip, wav_bytes = self.e.call("GET", f"/api/jobs/{jid}/clip?start_ms=100&end_ms=900")
-        self.assertEqual(st_clip, 200)
-        self.assertTrue(wav_bytes.startswith(b"RIFF"))
-        self.assertEqual(self.e.call("GET", f"/api/jobs/{jid}/clip?start_ms=0&end_ms=50000")[0], 400)
-
-        st_edit, edit_res = self.e.jcall(
-            "POST",
-            f"/api/jobs/{jid}/cues",
-            {
-                "edits": [
-                    {"id": "1", "original_subtitle": "こんばんは", "translated_subtitle": "晚上好", "speaker": "b"},
-                    {"id": "2", "speaker": "others"},
-                ]
-            },
-        )
-        self.assertEqual(st_edit, 200, edit_res)
-        self.assertEqual(edit_res["updated"], 2)
-        self.assertEqual(edit_res["quality"]["manual_edits"], 2)
-
-        work = self.e.root / ("runs/experiments/WEBUI-" + jid) / "work"
-        self.assertTrue((work / "normalized_segments.initial.json").is_file())
-        srt_text = (work / "export/subtitles.srt").read_text(encoding="utf-8")
-        ass_text = (work / "export/subtitles.ass").read_text(encoding="utf-8-sig")
-        self.assertIn("晚上好", srt_text)
-        self.assertIn("PlayResX: 1920", ass_text)
-        self.assertIn("2.b", ass_text)
-        self.assertIn("Style: others,", ass_text)
-        self.assertIn(",others,,", ass_text)
+    def test_completed_subtitles_are_read_only(self):
+        up = self.e.upload_media()
+        status, job = self.e.jcall("POST", "/api/jobs", {"media_upload": up, "confirm_cost": True})
+        self.assertEqual(status, 200, job)
+        jid = job["id"]
+        self.assertEqual(self.e.wait(jid, ("completed", "failed"))["state"], "completed")
+        work = self.e.root / f"runs/experiments/WEBUI-{jid}/work"
+        base = f"/api/jobs/{jid}"
+        ass = work / "export/subtitles.ass"
+        original = ("\ufeff[Events]\r\nDialogue: 0,0,1,a,,0,0,0,,你好\\Nこんにちは\r\n"
+                    "Dialogue: 1,0,1,b,,0,0,0,,厉害啊\\Nすごい\r\n").encode()
+        ass.write_bytes(original)
+        for route in ("review", "clip?start_ms=100&end_ms=900"):
+            self.assertEqual(self.e.call("GET", f"{base}/{route}")[0], 404)
+        self.assertEqual(self.e.jcall("POST", f"{base}/cues", {"edits": [{"id": "1", "speaker": "b"}]})[0], 404)
+        self.assertEqual(self.e.call("GET", f"{base}/result?file=ass"), (200, original))
+        status, zh = self.e.call("GET", f"{base}/result?file=ass&lang=zh")
+        self.assertEqual(status, 200)
+        self.assertIn("厉害啊".encode(), zh)
+        self.assertNotIn("すごい".encode(), zh)
+        official = zh.replace("厉害啊".encode(), "好厉害".encode())
+        (work / "export/subtitles.zh.ass").write_bytes(official)
+        self.assertEqual(self.e.call("GET", f"{base}/result?file=ass&lang=zh"), (200, official))
+        self.assertEqual(ass.read_bytes(), original)
+        self.assertFalse((work / "reports/manual_edits.json").exists())
 
     def test_enrollment_build_endpoint_and_webui_resume_args(self):
         # Create fake template weights file + two uploaded dry clips

@@ -407,6 +407,14 @@ class Domain2ResourceVersioningTests(unittest.TestCase):
                 host.envelope(task, {"module_id": "glossary", "operation_id": "resolve", "interface_version": ver}, {})
             )
             self.assertEqual(res_g["outcome"], "returned", res_g)
+            self.assertFalse(res_g["returned"]["glossary"]["exists"])
+            self.assertEqual(res_g["returned"]["glossary"]["count"], 0)
+            res_g = host.invoke(host.envelope(
+                task, {"module_id": "glossary", "operation_id": "resolve", "interface_version": ver}, {},
+                config_view={"entries": {"content_context": "togeradi-v1", "glossary": ""},
+                             "provenance": [], "evaluation_records": []},
+            ))
+            self.assertEqual(res_g["outcome"], "returned", res_g)
             self.assertTrue(res_g["returned"]["glossary"]["exists"])
             self.assertGreater(res_g["returned"]["glossary"]["count"], 0)
             self.assertIn("=>", res_g["returned"]["glossary"]["prompt_text"])
@@ -790,7 +798,7 @@ class Domain2ZeroLegacyHostExecutionTests(unittest.TestCase):
         from modules.official.stage_audio_review import operations as ar_ops
         from modules.official.stage_audio_review.mimo_application import evaluate_stage2_suggestion
         from modules.official.stage_audio_review.mimo_candidates import build_manifest_suspect_report
-        from modules.official.stage_normalize.operations import _normalize_bare_station_casing
+        from modules.official.common.text_utils import clean_subtitle_text
         from modules.official.stage_split.semantic_boundary_merge import _merge_allowed
         from modules.official.stage_translate.translator import SubtitleTranslator
 
@@ -969,30 +977,10 @@ class Domain2ZeroLegacyHostExecutionTests(unittest.TestCase):
         finally:
             tr.stop()
 
-        # 4. Bare interfm casing normalization without touching email addresses.
-        with tempfile.TemporaryDirectory(dir=os.environ.get("PI_SCRATCH_DIR")) as td:
-            wp = WorkPaths.from_workdir(Path(td))
-            payload = {
-                "1": {
-                    "start_time": 1000,
-                    "end_time": 2000,
-                    "original_subtitle": "interfm トゲナシトゲアリのトゲラジ",
-                    "translated_subtitle": "interfm 无刺有刺的刺刺广播",
-                },
-                "2": {
-                    "start_time": 2000,
-                    "end_time": 3000,
-                    "original_subtitle": "メールは togeradi@interfm.jp まで",
-                    "translated_subtitle": "邮件请发到 togeradi@interfm.jp",
-                },
-            }
-            _write_json(wp.normalized_manifest, payload)
-            self.assertEqual(_normalize_bare_station_casing(wp), 1)
-            out = json.loads(wp.normalized_manifest.read_text(encoding="utf-8"))
-            self.assertEqual(out["1"]["original_subtitle"], "InterFM トゲナシトゲアリのトゲラジ")
-            self.assertEqual(out["1"]["translated_subtitle"], "InterFM 无刺有刺的刺刺广播")
-            self.assertEqual(out["2"]["original_subtitle"], "メールは togeradi@interfm.jp まで")
-            self.assertEqual(out["2"]["translated_subtitle"], "邮件请发到 togeradi@interfm.jp")
+        # 4. Leave station casing and addresses alone without an explicit memory rule.
+        for raw in ("interfm トゲナシトゲアリのトゲラジ", "interfm 无刺有刺的刺刺广播",
+                    "メールは togeradi@interfm.jp まで", "邮件请发到 togeradi@interfm.jp"):
+            self.assertEqual(clean_subtitle_text(raw), raw)
 
         # 5. Phonetic kana-equivalence & glossary-grounded no-ASS audio review fixes, plus togeradi-v2 ITN.
         from modules.official.stage_audio_review.mimo_guards import (

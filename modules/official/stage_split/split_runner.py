@@ -29,6 +29,7 @@ from modules.official.stage_split.semantic_boundary_merge import (
     merge_adjacent_boundaries,
     refine_low_margin_speakers,
 )
+from modules.official.common.program_rules import GENERIC, ProgramRules
 from modules.official.stage_split.splitter import SubtitleSplitter
 from modules.official.stage_split.splitter_display import extend_protected_short_display_durations
 
@@ -57,6 +58,7 @@ def run_split_stage(
     max_merge_chars: int | None = None,
     max_merge_gap_ms: int = 1000,
     slot_pool: Any = None,
+    program: ProgramRules = GENERIC,
 ) -> None:
     del prompt_limit_ratio, speaker_weights, speaker_device
     if split_mode != "rule":
@@ -75,6 +77,7 @@ def run_split_stage(
         max_word_count_english=max_word_count_english,
         timeout=timeout,
         bunsetsu_boundaries=split_boundaries != "off",
+        program=program,
     )
     try:
         processed = splitter._process_by_rules(source.segments)
@@ -94,6 +97,7 @@ def run_split_stage(
                 lambda text, start, end: _new_asr_data_seg(
                     ASRDataSeg, text=text, translated_text="", start_time=start, end_time=end
                 ),
+                program=program,
             )
             attach_speakers(assigner, processed)
             LOGGER.info("Speaker split: %d cuts at confident speaker changes (%s)", cuts, ", ".join(assigner.members))
@@ -127,6 +131,7 @@ def run_split_stage(
                 ASRDataSeg, text=text, translated_text="", start_time=start, end_time=end
             ),
             assigner=assigner,
+            program=program,
             min_margin=speaker_min_margin,
         )
         if assigner is not None:
@@ -160,6 +165,7 @@ def run_split_stage(
         normalize_content=_normalize_content,
         new_asr_data_seg=_new_asr_data_seg,
     )
+    result.segments = join_split_email_domains(result.segments)
     for prev, cur in zip(result.segments, result.segments[1:]):
         if prev.end_time > cur.start_time:
             prev.end_time = max(prev.start_time + 1, cur.start_time)
@@ -167,6 +173,12 @@ def run_split_stage(
                 cur.start_time = prev.end_time
                 if cur.end_time <= cur.start_time:
                     cur.end_time = cur.start_time + 1
+    if assigner is not None:
+        # Response extraction can leave an ordinary flash cue after the first consolidation.
+        attach_speakers(assigner, result.segments)
+        result.segments, _ = consolidate_same_speaker_short_cues(
+            result.segments, min_margin=speaker_min_margin, short_dur_ms=500, max_gap_ms=60,
+        )
     bridge_guards.validate_split_content_preserved(
         source.segments,
         result.segments,
@@ -275,6 +287,7 @@ def tidy_repeat_chains(
     new_cue: Any,
     *,
     assigner: Any = None,
+    program: ProgramRules = GENERIC,
     min_margin: float = 0.1,
 ) -> list[Any]:
     segments, rejoined = rejoin_split_copies(segments, new_cue)
@@ -283,7 +296,7 @@ def tidy_repeat_chains(
     segments, joins = merge_repeat_chains(segments, new_cue, labels=labels, min_margin=min_margin)
     cuts = 0
     if assigner is not None:
-        segments, cuts = assigner.split_cues(segments, new_cue, voice_runs=False)
+        segments, cuts = assigner.split_cues(segments, new_cue, voice_runs=False, program=program)
     if rejoined or moved or joins or cuts:
         LOGGER.info(
             "Repeated phrases: %d cuts inside a copy undone, %d squeezed copies moved back, %d repeat cues joined, "
@@ -371,3 +384,18 @@ def split_cross_topic_long_pauses(
         if tail_txt:
             out.append(new_cue(tail_txt, cur_start, max(cur_start + 1, int(seg.end_time))))
     return out
+
+
+def join_split_email_domains(cues: list[ASRDataSeg]) -> list[ASRDataSeg]:
+    """Join an explicit trailing local@ to a domain-only cue before translation."""
+    joined: list[ASRDataSeg] = []
+    for cue in cues:
+        if joined:
+            left = joined[-1]
+            if (0 <= cue.start_time - left.end_time <= 1600 and cue.end_time - left.start_time <= 8000
+                    and re.search(r"(?:^|[、。\s])[a-zA-Z0-9_+\-]+(?:\.[a-zA-Z0-9_+\-]+)*@$", left.text.rstrip())
+                    and re.fullmatch(r"(?:[a-zA-Z0-9](?:[a-zA-Z0-9\-]*[a-zA-Z0-9])?\.)+[a-zA-Z]{2,}[。！？!?,、.]?", cue.text.strip())):
+                joined[-1] = ASRDataSeg(left.text.rstrip() + cue.text.lstrip(), left.start_time, cue.end_time)
+                continue
+        joined.append(cue)
+    return joined

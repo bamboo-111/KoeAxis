@@ -10,12 +10,14 @@ from pathlib import Path
 from host.contracts import ModuleError, ref, returned
 from modules.official.common.defaults import DEFAULT_ALIGN_MODEL, DEFAULT_ASR_MODEL, DEFAULT_MODEL_CACHE_DIR
 from modules.official.common.models import AlignedSegment, AlignedToken, TranscriptSegment, WorkPaths, dataclass_to_dict
+from modules.official.common.program_rules import GENERIC, ProgramRules, task_program
 from modules.official.common.stage_runtime import default_legacy_root, has_declared_call
 from modules.official.config_runtime.operations import config_entry
 from modules.official.resource_runtime.operations import ManagedModelProxy
 from modules.official.stage_align.aligner import (
     AlignTimingValidationConfig,
     QwenForcedAligner,
+    repair_collapsed_name_timing,
     trim_leading_bgm_and_gap_drift,
     validate_aligned_token_timing,
 )
@@ -399,6 +401,7 @@ def _run_real_alignment(
     legacy_root: Path | None = None,
     proxy_factory=None,
     stage_isolation: bool | None = None,
+    program: ProgramRules = GENERIC,
     bf16_storage: str | None = None,
 ) -> dict:
     effective_legacy = legacy_root or default_legacy_root()
@@ -492,7 +495,11 @@ def _run_real_alignment(
             short_window_asr=short_window_asr,
             on_content_mismatch=on_content_mismatch,
         )
-        trim_leading_bgm_and_gap_drift(aligned, source_audio_path=source_audio)
+        trim_leading_bgm_and_gap_drift(aligned, source_audio_path=source_audio, program=program)
+        secondary = work.parent / "asr_secondary_words.json"
+        if program.aliases and secondary.is_file():
+            words = json.loads(secondary.read_text(encoding="utf-8-sig")).get("words", [])
+            repair_collapsed_name_timing(aligned, words, program)
         _dump(work / "aligned_segments.json", aligned)
         _dump(work / "branches.json", branches)
     finally:
@@ -605,6 +612,7 @@ class Implementation:
                         legacy_root=legacy_root,
                         proxy_factory=proxy_factory,
                         stage_isolation=bool(stage_iso) if stage_iso is not None else None,
+                        program=task_program(api),
                         bf16_storage=str(bf16_storage) if bf16_storage is not None else None,
                     )
                     report.update(

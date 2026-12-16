@@ -229,7 +229,7 @@ def _resolve_audio_resources(api: Any, default_version: str) -> list[dict[str, s
             if isinstance(entry, dict)
         ]
     else:
-        path = resolve_glossary_path(override=glossary_override)
+        path = resolve_glossary_path(override=glossary_override, config_entries=(getattr(api, "config_view", None) or {}).get("entries"))
         base_glossary = (
             [
                 {
@@ -417,6 +417,7 @@ def _execute_audio(
     *,
     backend: dict[str, Any] | None = None,
     allow_partial: bool = False,
+    rescan_limit: int = 0,
 ) -> dict[str, Any]:
     started = time.perf_counter()
     copied: dict[str, str] = {}
@@ -462,12 +463,23 @@ def _execute_audio(
         directory = _output_dir(output)
         work = _inside(directory / "stages" / "audio-openai", directory)
         chain_state = directory / "chain-state.json"
+        seeded: dict[str, bytes] = {}
+        seed_dir = work / "experiments/mimo-proofread"
         if chain_state.is_file() and work.is_dir():
             copied.update({name: _sha_bytes((work / name).read_bytes()) for name in BOUND_FILES})
             expected = {name: _sha_bytes((source_dir / name).read_bytes()) for name in BOUND_FILES}
             if copied != expected:
                 raise ValueError("bound work input mismatch")
         else:
+            # The workflow seeds a verified partial attempt before the provider
+            # recreates its bound workdir. Keep only resumable JSON, not exports.
+            if phase == "full" and (seed_dir / ".resume_seed").is_file():
+                for name in ("mimo_proofread_segments.json", "mimo_stage1_text_suspect_report.json",
+                             "mimo_stage2_nearby_audio_report.json", "overlap_review_report.json",
+                             "overlap_rescan_report.json"):
+                    checkpoint = seed_dir / name
+                    if checkpoint.is_file():
+                        seeded[name] = checkpoint.read_bytes()
             copied.update(_copy_bound_inputs(work, source_dir))
         _write_json(work / "origin.json", {
             "lineage": "supplied",
@@ -480,6 +492,20 @@ def _execute_audio(
             "note": "caller-supplied bytes; not a this-round upstream claim",
         })
         segments, translated = mimo_proofread.load_pipeline_inputs(work)
+        if seeded:
+            # Never skip a completed review if its corrected cue was lost.
+            manifest = "mimo_proofread_segments.json"
+            try:
+                branch = json.loads(seeded.get(manifest, b"null"))
+            except ValueError:
+                branch = None
+            if (not isinstance(branch, dict) or branch.keys() != translated.keys()
+                    or not all(isinstance(row, dict) for row in branch.values())):
+                seeded.pop(manifest, None)
+                seeded.pop("mimo_stage2_nearby_audio_report.json", None)
+            seed_dir.mkdir(parents=True, exist_ok=True)
+            for name, content in seeded.items():
+                (seed_dir / name).write_bytes(content)
         dual_asr_stats = {"evaluated_cues": 0, "mismatch_cues": 0, "mismatch_ids": []}
         secondary_payload: dict[str, Any] | None = None
         secondary_words_path = source_dir / "asr_secondary_words.json"
@@ -543,14 +569,18 @@ def _execute_audio(
                             base_delay=float(args.retry_base_delay),
                             max_delay=float(args.retry_max_delay),
                             resume=True,
+                            rescan_limit=rescan_limit,
+                            can_rescan=lambda: not capture.circuit_open and not capture.failures,
                         )
                     except (CircuitOpen, Exception) as exc:  # noqa: BLE001 - overlap sidecar degrades safely
                         logging.getLogger(__name__).warning("Overlap recovery pass skipped/degraded: %s", exc)
             detail = "full two-stage-nearby resume exit=%s suspects=%s batches=%s" % (code, len(suspect_ids), len(batches))
 
+        # Optional rescans run serially after all primary calls, start only on
+        # a clean capture, and stop on the first error. Keep failure telemetry.
+        optional_failure = overlap_stats.get("rescan_failed") == 1 and capture.failures == 1
         business_ok = (
-            not capture.circuit_open
-            and not capture.failures
+            (optional_failure or (not capture.circuit_open and not capture.failures))
             and (capture.completed > 0 or capture.reused > 0 or (phase == "full" and code == 0))
         )
         if phase == "first-batch":
@@ -566,7 +596,7 @@ def _execute_audio(
         failure = "none" if business_ok else (capture.failure_class if capture.failure_class != "none" else "business_failure")
         if not (_output_dir(output) / "chain-state.json").is_file():
             status = "passed"
-            if capture.circuit_open or not business_ok:
+            if not business_ok:
                 status = "failed"
             elif capture.failures:
                 status = "partial"
@@ -596,6 +626,10 @@ def _execute_audio(
             "dual_asr_mismatch_ids": dual_asr_stats["mismatch_ids"],
             "overlap_batches": overlap_stats["batches"],
             "overlap_count": overlap_stats["items"],
+            "overlap_rescan_batches": overlap_stats.get("rescan_batches", 0),
+            "overlap_rescan_reused": overlap_stats.get("rescan_reused", 0),
+            "overlap_rescan_failed": overlap_stats.get("rescan_failed", 0),
+            "overlap_rescan_added": overlap_stats.get("rescan_added", 0),
             "cue_count": len(translated) if isinstance(translated, dict) else 0,
             "artifact": "stages/audio-openai/experiments/mimo-proofread/mimo_proofread_segments.json",
             "argv": None,
@@ -789,6 +823,9 @@ class Implementation:
             return {"report": _audio_bound_failure(output, phase, "invalid_upstream", str(exc))}, []
 
         allow_partial = bool(config_entry(api, "allow_partial_audio_review", False))
-        report = _execute_audio(phase, output, key, source, label, glossary, reuse_raw, backend=backend, allow_partial=allow_partial)
+        report = _execute_audio(
+            phase, output, key, source, label, glossary, reuse_raw, backend=backend,
+            allow_partial=allow_partial, rescan_limit=config_entry(api, "overlap_rescan_limit", 0),
+        )
         report["env_mimo_base_url"] = base_state
         return {"report": report}, []

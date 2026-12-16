@@ -80,6 +80,9 @@ def load_config(filename):
         raise ValueError("invalid on_content_mismatch")
     if "allow_partial_audio_review" in config and type(config["allow_partial_audio_review"]) is not bool:
         raise ValueError("allow_partial_audio_review must be boolean")
+    limit = config.get("overlap_rescan_limit", 3)
+    if type(limit) is not int or not 0 <= limit <= 4:
+        raise ValueError("overlap_rescan_limit must be an integer from 0 to 4")
     if config.get("retry", False) is not False:
         raise ValueError("launcher creates a new Host; retry requires the same live Host")
     cloud = config.get("cloud_asr")

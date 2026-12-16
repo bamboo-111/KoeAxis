@@ -132,6 +132,11 @@ def resolve_content_context(selected: str | None) -> tuple[str, str]:
         + digest
         + binding["context_digest_suffix"]
     )
+    hints = binding.get("proofreading_hints", [])
+    if not isinstance(hints, list) or not all(isinstance(hint, str) for hint in hints):
+        raise ValueError("program proofreading_hints must be a list of strings")
+    if hints:
+        context += "\n" + "\n".join(hints)
     return context, digest
 
 

@@ -21,7 +21,13 @@ class Integration(unittest.TestCase):
             config = make_config(folder)
             original = operations._input_signature(config)
             config['content_context'] = 'togeradi-v1'
-            self.assertNotEqual(original, operations._input_signature(config))
+            selected = operations._input_signature(config)
+            self.assertNotEqual(original, selected)
+            from modules.official.common.program_rules import registry
+            changed = registry()
+            changed['togeradi-v1']['proofreading_hints'].append('test hint')
+            with patch('modules.official.common.program_rules.registry', return_value=changed):
+                self.assertNotEqual(selected, operations._input_signature(config))
             with self.assertRaises(RuntimeError):
                 with operations._content_environment(config):
                     self.assertEqual(os.environ['OPT54_CONTENT_CONTEXT'], 'togeradi-v1')
@@ -105,6 +111,7 @@ class Integration(unittest.TestCase):
         case = fixture.HostFullPath('test_success')
         try:
             case.setUp()
+            case.config['content_context'] = 'togeradi-v1'
             case.config['memory'] = str(fixture.ROOT / 'experiments/references/togeradi-memory/togeradi-v2.json')
             result = case.invoke()
             self.assertEqual(result['outcome'], 'returned', result)

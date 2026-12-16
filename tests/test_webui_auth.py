@@ -60,8 +60,9 @@ class _Env:
         self.srv = server.make_server(self.app, "127.0.0.1", 0)
         self.port = self.srv.server_address[1]
         threading.Thread(target=self.srv.serve_forever, daemon=True).start()
-        test.addCleanup(self.srv.shutdown)
+        # unittest cleanups run in reverse: stop serve_forever before closing its socket.
         test.addCleanup(self.srv.server_close)
+        test.addCleanup(self.srv.shutdown)
 
     def req(self, method: str, path: str, body: dict | bytes | None = None, *, token: str | None = None, headers: dict | None = None):
         hdrs = dict(headers or {})
@@ -151,7 +152,7 @@ class WebUIAuthTests(unittest.TestCase):
         self.assertEqual(env.req("DELETE", f"/api/auth/invites/{inv2['code']}", token=admin_tok)[1], {"deleted": True})
         self.assertEqual(env.req("POST", "/api/auth/register", {"username": "carol", "password": "carolpassword9", "invite_code": inv2["code"]})[0], 400)
 
-        # 3. Shared team workspace: bob submits job, alice sees bob as creator and edits cue -> edited_by=alice
+        # 3. Shared team workspace: admins see the creator but cannot edit completed subtitles.
         up = env.upload_media(bob_tok)
         code, job = env.req("POST", "/api/jobs", {"media_upload": up, "confirm_cost": True}, token=bob_tok)
         self.assertEqual(code, 200, job)
@@ -171,10 +172,10 @@ class WebUIAuthTests(unittest.TestCase):
             {"edits": [{"id": "1", "translated_subtitle": "人工校对"}]},
             token=admin_tok,
         )
-        self.assertEqual(code, 200, edit_res)
+        self.assertEqual(code, 404, edit_res)
         jobs_list = env.req("GET", "/api/jobs", token=bob_tok)[1]["jobs"]
         self.assertEqual(jobs_list[0]["created_by"], "bob")
-        self.assertEqual(jobs_list[0]["edited_by"], "alice")
+        self.assertNotIn("edited_by", jobs_list[0])
 
         # 4. Change password revokes old session and issues new valid session; logout revokes current session
         code, pw_res = env.req(

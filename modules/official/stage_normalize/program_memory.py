@@ -9,6 +9,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from modules.official.common.program_rules import ProgramRules, memory_owner
+
 from modules.official.common.asr_data import ASRData
 from modules.official.common.models import WorkPaths
 from modules.official.common.storage import (
@@ -117,10 +119,18 @@ def parse_program_memory(data: dict[str, Any]) -> ProgramMemory:
     )
 
 
-def load_program_memory(path: str | Path) -> ProgramMemory:
+def load_program_memory(path: str | Path, *, program: ProgramRules | None = None) -> ProgramMemory:
+    """Load an explicit file for inspection, or scope it to a production task's preset."""
     data = json.loads(Path(path).read_text(encoding="utf-8"))
     if not isinstance(data, dict):
         raise ValueError(f"program memory file must contain a JSON object: {path}")
+    if program is not None:
+        owner = memory_owner(data)
+        if owner and owner != program.name:
+            return ProgramMemory()
+        if owner:
+            data["rules"] = [rule for rule in data.get("rules") or []
+                             if not str(rule.get("id", "")).startswith(program.prompt_only_rules)]
     return parse_program_memory(data)
 
 
@@ -276,11 +286,13 @@ def build_report(changes: list[dict[str, Any]], flagged: list[dict[str, Any]]) -
     }
 
 
-def apply_to_work_paths(work_paths: WorkPaths, memory_file: Path) -> dict[str, Any]:
-    memory = load_program_memory(memory_file)
+def apply_to_work_paths(work_paths: WorkPaths, memory_file: Path, *, program: ProgramRules | None = None) -> dict[str, Any]:
+    memory = load_program_memory(memory_file, program=program)
     path = work_paths.normalized_manifest
     manifest = read_json(path, default=None) if path.exists() else None
     report: dict[str, Any] = {"memory_file": str(memory_file), "manifest": None, **build_report([], [])}
+    if program is not None:
+        report.update(content_context=program.name, active_rule_count=len(memory.rules))
     if isinstance(manifest, dict) and manifest:
         report.update(apply_to_manifest(manifest, memory))
         report["manifest"] = str(path)

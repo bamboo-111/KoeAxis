@@ -452,7 +452,8 @@ class ZeroLegacyHostExecutionTests(unittest.TestCase):
             norm_data = json.loads((work / "normalized_segments.json").read_text(encoding="utf-8"))
             self.assertIn("刺猬电台", norm_data["1"]["translated_subtitle"])
             self.assertEqual(norm_data["2"]["original_subtitle"], "メールは user")
-            self.assertEqual(norm_data["3"]["original_subtitle"], "@example.comfoo@blocked.exampleです")
+            # Protect the split address, apply the explicit rule to the second, keep both boundaries.
+            self.assertEqual(norm_data["3"]["original_subtitle"], "@example.com foo@blocked.example です")
 
             # 4. stage.export (with speaker ASS, empty_text alignment skip, canvas, ass_reference)
             res_export = host.invoke(

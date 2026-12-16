@@ -558,7 +558,8 @@ AUDIO_REVIEW_RESPONSE_SCHEMA: dict[str, Any] = {
             "reason": {"type": "STRING"},
             "confidence": {"type": "NUMBER"},
         },
-        "required": ["id", "confidence"],
+        "required": ["id", "suggested_original", "suggested_translation", "asr_suspect",
+                     "needs_audio_review", "reason", "confidence"],
     },
 }
 

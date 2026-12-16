@@ -13,6 +13,7 @@ from typing import Any
 from host.contracts import ModuleError, ref, returned
 from modules.official.common.config_helpers import config_entry
 from modules.official.common.models import WorkPaths
+from modules.official.common.program_rules import GENERIC, ProgramRules, task_program
 from modules.official.provider_text_llm.telemetry import (
     BOUND_FILES,
     CircuitOpen,
@@ -282,7 +283,7 @@ def _resolve_translate_resources(api: Any, default_version: str) -> tuple[str, s
         glossary_info = returned(api.call(ref("glossary", "resolve", glossary_ver), args))["glossary"]
         glossary_prompt = str(glossary_info.get("prompt_text") or "")
     else:
-        path = resolve_glossary_path(override=glossary_override)
+        path = resolve_glossary_path(override=glossary_override, config_entries=(getattr(api, "config_view", None) or {}).get("entries"))
         glossary_prompt = build_glossary_prompt(path) if path.is_file() else ""
 
     ctx_cfg = config_entry(api, "content_context", _MISSING)
@@ -315,6 +316,7 @@ def _execute_translate(
     prompt_version: str = "v2",
     custom_prompt: str = "",
     glossary_prompt: str = "",
+    program: ProgramRules = GENERIC,
     context: str = "",
     workers: int = WORKERS,
 ) -> dict[str, Any]:
@@ -381,6 +383,7 @@ def _execute_translate(
             prompt_version=prompt_version,
             context_lines=context_lines,
             program_context=context,
+            program=program,
             slot_pool=slot_pool,
             secondary_asr_path=secondary_asr_path,
         )
@@ -554,6 +557,7 @@ class Implementation:
                 custom_prompt=custom_prompt,
                 glossary_prompt=glossary_prompt,
                 context=context,
+                program=task_program(api),
                 workers=workers,
             )
         }, []

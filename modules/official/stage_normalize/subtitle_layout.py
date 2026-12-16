@@ -55,6 +55,12 @@ def _paired_parts(segment: ASRDataSeg) -> tuple[list[str], list[str]] | None:
         return None
     if any(content_key(part) in {"これ", "それ", "あれ", "この", "その", "あの"} for part in source[:-1]):
         return None
+    # Restore closing quotes before per-cue cleanup, without changing split eligibility.
+    for parts in (source, target):
+        for i in range(1, len(parts)):
+            if parts[i].startswith(("”", "’")) and parts[i][1:].strip():
+                parts[i - 1] += parts[i][0]
+                parts[i] = parts[i][1:]
     return source, target
 
 

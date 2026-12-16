@@ -3,6 +3,48 @@
   "programs": {
     "togeradi-v1": {
       "terms": "togeradi_terms.json",
+      "glossary": "default_glossary.csv",
+      "legacy_asr_digests": [
+        "3423cc3f21ba557bad1e8bd47038964e1c7a5169a1543a6fb7bd7e5dc2e0cdd4",
+        "7d41c39238732c64d66f45218632eb8565d9c92a3c5c3bb972290121bc6e2d7b",
+        "f6aabc8a8b798aeffd3668c7da719bbc2d1d11f64832f12d3910083de66510d5",
+        "45fcfe10b27e8c6ef602423f899d18b1c46676ad9bb5292c04b906daf32c83e9"
+      ],
+      "legacy_memory_digests": [
+        "f92f08f933e5748b5b706c3f44422afc591ab2c22356dad56856992ca95d2360",
+        "e7009f34d8feebc2024d8d6ec0674152b124d0c27089ac59f2ba2ae69a371175"
+      ],
+      "rules": {
+        "aliases": {"理名": ["りな", "リナ"], "夕莉": ["ゆり", "ユリ", "ユイ"], "美怜": ["みれい", "ミレイ"], "凪都": ["なつ", "ナツ"], "朱李": ["しゅり", "シュリ", "朱里"]},
+        "signoffs": ["おつトゲ", "おつとげ"],
+        "openings": ["皆さんこんばんは", "みなさんこんばんは", "トゲナシトゲアリの", "よろしくお願いします", "よろしく"],
+        "bumpers": ["声ログ"],
+        "jingle_parts": ["トゲナシトゲアリのトゲラジ", "トゲナシトゲアリの", "川崎から世界へ", "トゲラジ", "川崎から", "世界へ", "interfm"],
+        "jingle_anchors": ["interfm", "トゲナシトゲアリ"],
+        "solo_continuations": ["トゲラジ川崎から世界へは", "川崎から世界へは", "ここからは", "は毎週", "毎週火曜日", "毎週"],
+        "compound_pairs": [["声", "ログ"], ["声", "ろぐ"], ["インター", "fm"], ["inter", "fm"], ["インタ", "fm"]],
+        "mail_locals": ["togeradi", "togeraji", "togerati"],
+        "mail_domains": ["interfm.jp"],
+        "spoken_domains": ["インター", "inter"],
+        "unison_hints": ["こんトゲ", "おつトゲ", "トゲラジ"],
+        "review_terms": [
+          ["朱里", "朱李", "朱李"], ["由里", "夕莉", "夕莉"],
+          ["輪廻の輝き", "凛音の耀", "凛音之耀"],
+          ["HIROSHIMACONTINUEFEST2026", "HIROSHIMA CONTI-NeW FeS 2026", "HIROSHIMA CONTI-NeW FeS 2026"],
+          ["mirsample", "millsage", "millsage"], ["ODDDICE", "Odd Dice", "Odd Dice"]
+        ],
+        "entity_exclusions": ["トゲラジ", "トゲナシトゲアリ"],
+        "prompt_only_rules": ["member-", "budokan-title-", "rinne-no-kagayaki-", "hiroshima-fes-", "canna-lily-", "millsage-", "odd-dice-"]
+      },
+      "proofreading_hints": [
+        "トゲラジ文本校对：下列仅为可能的误听，不是替换表。结合相邻台词、说话人和副 ASR 判断；同音、相似字形或单独命中不足为证。保留其他人的真名、普通词义和真实重复。",
+        "成员语境：理名、夕莉（由里）、朱李（シュリ、シュリー、朱里、修理さん、秀利さん、手首さん）、美怜、凪都。角色语境：仁菜（ビナ）。例如「ゲアリーさん」可能就是人名，不应据此改成乐队名。",
+        "节目与乐队：トゲラジ（棘ラジ、トゲラシ）、ハッシュタグ、トゲナシトゲアリ（トゲなしトゲあり、棘なし棘あり、トゲナシトギアリ）。仅在明确的曲目或演出语境中参考「薄采ディスプレイ」（薄色ディスプレイ）、「奏檄の叫」（日本武道館、衝撃の叫び）、「凛音の耀」（輪廻の輝き、りんねのかがやき）、HIROSHIMA CONTI-NeW FeS 2026。",
+        "报幕中若听到ミルサージュ、オッドダイス，mirsample さんで『ODDDICE』可能指 millsage 与《Odd Dice》；HIROSHIMACONTINUEFEST2026 可能指 HIROSHIMA CONTI-NeW FeS 2026；ワンマンライブ后「輪廻の輝き」可能是「凛音の耀」（《凛音之耀》）。另有 Canna Lily。仅在发音和上下文支持时参考，中文译名用已确认的规范写法；不要把日常对话套成专名。",
+        "同音姓名：主持人互称、同台成员并列、谈论本团成员时，留意朱里/朱李、由里/夕莉；听众、本名介绍和其他团体不要套用。怀疑错字时，即使中文已用规范名，也要标记日文疑点，在 reason 中写清原词、候选写法和上下文证据，供音频核实。",
+        "区分台呼 InterFM（いんたーえふえむ）与邮箱域名 interfm.jp。节目投稿地址参考 togeradi@interfm.jp（togeradi 读作 とげらじ）；togeraji、togerati、逐字拼读及连续台呼可能是识别偏差，也可能是实际发言。不得补全残缺地址、篡改符号或去掉真实重复。",
+        "有具体误听证据时按输出格式标记 asr_suspect 和 needs_audio_review 为 true，在 reason 简述候选及依据；不要直接重写日文原文。不确定时保守翻译并交音频复核。"
+      ],
       "context_prefix": "トゲラジ参考用語（不確実な場合は原文を保持し、メールや記号を変更しない）: ",
       "context_separator": "、",
       "context_digest_prefix": " [terms sha256=",

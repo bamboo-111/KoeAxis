@@ -1009,6 +1009,37 @@ def _is_high_confidence_local_audio_fix(
     return _is_multi_span_local_phonetic_fix(current_original, suggested_original, confidence)
 
 
+def _supported_prefix_and_term(
+    current: str, suggested: str, secondary: str, terms: AbstractSet[str],
+) -> bool:
+    """The secondary transcript may end before the last term. Verify each edit independently."""
+    added = len(suggested) - len(current)
+    if not 1 <= added <= 6 or len(current) < 8:
+        return False
+    body = suggested[added:]
+    prefix, suffix = _common_affix_lens(current, body)
+    if prefix < 6 or prefix + suffix != len(current) - 1:
+        return False
+    if not secondary.startswith(suggested[:added + 6]) or current.startswith(suggested[:added]):
+        return False
+    if not _is_pure_cjk_kanji(current[prefix] + body[prefix]):
+        return False
+    for term in terms:
+        if not 2 <= len(term) <= 6 or term in current:
+            continue
+        start = body.find(term, max(0, prefix - len(term) + 1))
+        if not 0 <= start <= prefix:
+            continue
+        heard = current[start:start + len(term)]
+        # A prolonged vowel in the other transcript is not evidence of the missing tail.
+        if secondary.replace("ー", "") != suggested[:added + start].replace("ー", ""):
+            continue
+        a, b = to_kana_reading(heard), to_kana_reading(term)
+        if len(a) == len(b) >= 2 and re.fullmatch(r"[ぁ-ゖ]+", a + b) and _levenshtein_distance(a, b) <= 1:
+            return True
+    return False
+
+
 def is_grounded_no_ass_original_fix(
     current_original: str,
     suggested_original: str,
@@ -1031,6 +1062,10 @@ def is_grounded_no_ass_original_fix(
     sug = japanese_signal(suggested_original)
     if not cur or not sug:
         return False, ""
+    if (glossary_terms and secondary_asr_alt and confidence is not None and confidence >= 0.95
+            and re.findall(r"[a-zA-Z0-9]+", current_original) == re.findall(r"[a-zA-Z0-9]+", suggested_original)
+            and _supported_prefix_and_term(cur, sug, japanese_signal(secondary_asr_alt), glossary_terms)):
+        return True, "secondary-prefix-and-local-glossary-fix"
     cur_kana = kana_reading_signal(current_original)
     sug_kana = kana_reading_signal(suggested_original)
     if cur_kana and cur_kana == sug_kana:

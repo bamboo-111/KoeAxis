@@ -197,14 +197,6 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send(200, app.view(job))
                 if method == "GET" and action == "progress":
                     return self.send(200, app.progress(job))
-                if method == "GET" and action == "review":
-                    return self.send(200, app.job_review(parts[2]))
-                if method == "GET" and action == "clip":
-                    wav = app.job_clip(parts[2], int(query.get("start_ms", ["-1"])[0]), int(query.get("end_ms", ["-1"])[0]))
-                    return self.send(200, wav, "audio/wav")
-                if method == "POST" and action == "cues":
-                    body = self._read_json(max_bytes=2 << 20)
-                    return self.send(200, app.update_job_cues(parts[2], body.get("edits"), edited_by=principal["username"]))
                 if method == "GET" and action == "result":
                     key = query.get("file", ["srt"])[0]
                     lang = (query.get("lang", ["bilingual"])[0] or "bilingual").strip().lower()

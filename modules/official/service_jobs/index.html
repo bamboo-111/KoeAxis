@@ -324,22 +324,6 @@
     font-size: 13px; padding: 9px 12px; background: var(--surface-2); border: 1px solid var(--bd); border-radius: var(--r-sm);
   }
 
-  /* Full-Workspace Review Studio */
-  .review-bar {
-    position: sticky; top: 0; z-index: 10; background: var(--bg);
-    padding: 8px 0 14px; border-bottom: 1px solid var(--bd); margin-bottom: 14px;
-  }
-  .cue-stack { display: flex; flex-direction: column; gap: 8px; }
-  .cue-item {
-    background: var(--surface); border: 1px solid var(--bd); border-radius: var(--r-sm);
-    padding: 12px 14px; box-shadow: var(--shadow-sm);
-  }
-  .cue-item.dirty { border-color: var(--acc); background: var(--acc-tint); }
-  .cue-meta { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 8px; font-size: 12px; }
-  .cue-inputs { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
-  @media (max-width: 720px) { .cue-inputs { grid-template-columns: 1fr; } }
-  .cue-inputs input { min-height: 34px; padding: 6px 10px; font-size: 13.5px; }
-  .diff-before { font-size: 12px; color: var(--muted); text-decoration: line-through; margin-top: 4px; }
 </style>
 </head>
 <body>
@@ -547,7 +531,7 @@
               <select id="pv"></select>
             </div>
             <div>
-              <label class="field" for="ctx">节目上下文预设</label>
+              <label class="field" for="ctx">节目预设（翻译与文本校对提示）</label>
               <select id="ctx"></select>
             </div>
           </div>
@@ -586,39 +570,7 @@
       </div>
     </section>
 
-    <!-- 视图 C：独立全工作区字幕审校工作台 -->
-    <section id="view-review" hidden>
-      <div class="review-bar">
-        <div class="row between" style="gap:12px">
-          <div class="row">
-            <button type="button" class="subtle sm" id="revBackBtn">← 返回看板</button>
-            <div>
-              <h2 id="revTitle">字幕审校</h2>
-              <div class="row" style="margin-top:4px" id="revStats"></div>
-            </div>
-          </div>
-          <div class="row">
-            <div class="seg-tabs" id="revFilterTabs">
-              <button type="button" data-rf="issues">改动与存疑</button>
-              <button type="button" data-rf="all">全部字幕</button>
-            </div>
-            <input type="text" id="revSearch" placeholder="搜索日/中文本" style="width:170px;min-height:30px;font-size:12.5px">
-            <select id="revExportLang" title="导出语言" style="width:auto;min-height:30px;padding:0 8px;font-size:12.5px">
-              <option value="bilingual">双语（中/日）</option>
-              <option value="zh">仅中文</option>
-              <option value="ja">仅日语</option>
-            </select>
-            <button type="button" class="subtle sm" id="revDlSrt">下载 SRT</button>
-            <button type="button" class="subtle sm" id="revDlAss">下载 ASS</button>
-            <button type="button" class="subtle sm" id="revDlBundle">下载校对包 (.zip)</button>
-            <button type="button" class="primary sm" id="revSaveBtn" disabled>保存并重导出 (0)</button>
-          </div>
-        </div>
-      </div>
-      <div id="revBody" class="cue-stack"></div>
-    </section>
-
-    <!-- 视图 D：声纹与词表资源库 -->
+    <!-- 视图 C：声纹与词表资源库 -->
     <section id="view-library" hidden>
       <div class="page-head">
         <div>
@@ -668,7 +620,7 @@
       </div>
     </section>
 
-    <!-- 视图 E：团队与账号 -->
+    <!-- 视图 D：团队与账号 -->
     <section id="view-team" hidden>
       <div class="page-head">
         <div>
@@ -876,12 +828,12 @@ async function json(path, opt) {
 /* View Router */
 function setView(view) {
   CURRENT_VIEW = view;
-  for (const v of ["tasks", "create", "review", "library", "team"]) {
+  for (const v of ["tasks", "create", "library", "team"]) {
     const el = $("view-" + v);
     if (el) el.hidden = v !== view;
   }
   document.querySelectorAll(".nav-btn").forEach((b) => {
-    const active = b.dataset.view === view || (view === "review" && b.dataset.view === "tasks");
+    const active = b.dataset.view === view;
     b.classList.toggle("active", active);
   });
   if (view === "team" && ME?.role === "admin") loadAdminPanel();
@@ -1448,178 +1400,6 @@ $("run").onclick = async () => {
   }
 };
 
-/* Dedicated Full-Workspace Review Studio */
-let SHARED_AUDIO = null, SHARED_AUDIO_URL = "";
-async function playClip(jobId, startMs, endMs, btn) {
-  try {
-    btn.disabled = true;
-    const r = await api(`/jobs/${jobId}/clip?start_ms=${startMs}&end_ms=${endMs}`);
-    if (!r.ok) throw new Error("无法切片试听");
-    const blob = await r.blob();
-    if (SHARED_AUDIO_URL) URL.revokeObjectURL(SHARED_AUDIO_URL);
-    SHARED_AUDIO_URL = URL.createObjectURL(blob);
-    if (!SHARED_AUDIO) SHARED_AUDIO = new Audio();
-    SHARED_AUDIO.src = SHARED_AUDIO_URL;
-    await SHARED_AUDIO.play();
-  } catch (e) { alert(e.message); }
-  finally { btn.disabled = false; }
-}
-function fmtTime(ms) {
-  const s = Math.floor(ms / 1000), m = Math.floor(s / 60), r = s % 60;
-  return `${String(m).padStart(2, "0")}:${String(r).padStart(2, "0")}.${String(Math.floor((ms % 1000) / 100))}`;
-}
-$("revBackBtn").onclick = () => setView("tasks");
-
-async function openReviewWorkspace(jobId, title) {
-  setView("review");
-  $("revTitle").textContent = title || "字幕审校";
-  $("revStats").innerHTML = '<span class="muted">加载中...</span>';
-  $("revBody").innerHTML = '<div class="empty-state">正在读取字幕与审校数据...</div>';
-  $("revSaveBtn").disabled = true;
-  $("revSaveBtn").textContent = "保存并重导出 (0)";
-
-  let data;
-  try { data = await json(`/jobs/${jobId}/review`); }
-  catch (e) { $("revBody").innerHTML = `<div class="banner err">加载失败：${esc(e.message)}</div>`; return; }
-
-  const dirtyEdits = new Map();
-  let filterMode = (data.summary.ai_modified + data.summary.flagged > 0) ? "issues" : "all";
-  let keyword = "";
-  $("revSearch").value = "";
-  $("revDlSrt").onclick = () => dl(jobId, "srt", "srt", $("revExportLang").value);
-  $("revDlAss").onclick = () => dl(jobId, "ass", "ass", $("revExportLang").value);
-  if ($("revDlBundle")) $("revDlBundle").onclick = () => dl(jobId, "review_bundle", "zip", "bilingual", { audio: "clips" });
-
-  const renderStats = () => {
-    $("revStats").innerHTML = `
-      <span class="pill">共 ${data.summary.total} 条</span>
-      <span class="pill ai">AI修正 ${data.summary.ai_modified}</span>
-      <span class="pill warn">待关注 ${data.summary.flagged}</span>
-      <span class="pill ok">已手改 ${data.summary.user_edited}</span>`;
-  };
-  const updateSaveBtn = () => {
-    $("revSaveBtn").disabled = dirtyEdits.size === 0;
-    $("revSaveBtn").textContent = `保存并重导出 (${dirtyEdits.size})`;
-  };
-  const syncFilterBtns = () => {
-    document.querySelectorAll("#revFilterTabs button").forEach((b) => b.classList.toggle("active", b.dataset.rf === filterMode));
-  };
-
-  function renderCues() {
-    const body = $("revBody");
-    body.innerHTML = "";
-    const kw = keyword.trim().toLowerCase();
-    const matched = data.cues.filter((c) => {
-      if (filterMode === "issues" && !c.ai_modified && !c.flagged && !c.user_edited && !dirtyEdits.has(c.id)) return false;
-      if (kw && !c.original_subtitle.toLowerCase().includes(kw) && !c.translated_subtitle.toLowerCase().includes(kw)) return false;
-      return true;
-    });
-    if (!matched.length) {
-      body.innerHTML = '<div class="empty-state">当前筛选下没有需处理的字幕，可点击右上方「全部字幕」查看完整列表。</div>';
-      return;
-    }
-    const baseSpk = [...new Set([...(data.speakers || []), "others", ...data.cues.map((c) => c.speaker).filter(Boolean)])];
-    const spkOptions = ["", ...baseSpk];
-    for (const c of matched) {
-      const cur = dirtyEdits.get(c.id) || {
-        original_subtitle: c.original_subtitle,
-        translated_subtitle: c.translated_subtitle,
-        speaker: c.speaker,
-      };
-      const row = document.createElement("div");
-      row.className = "cue-item" + (dirtyEdits.has(c.id) ? " dirty" : "");
-      const badges = [
-        c.ai_modified ? `<span class="pill ai">AI改: ${esc(c.ai_reason || "音频复核")}</span>` : "",
-        c.flagged ? `<span class="pill warn">注意: ${esc(c.flag_reason)}</span>` : "",
-        c.user_edited ? `<span class="pill ok">已手改</span>` : "",
-      ].filter(Boolean).join("");
-      const hasSug = (c.suggested_original || c.suggested_translation) && !c.ai_modified;
-      const optLabel = (s) => !s ? "未指定说话人" : s === "others" ? "others（其他说话人）" : s;
-      row.innerHTML = `
-        <div class="cue-meta">
-          <b class="mono">#${esc(c.id)}</b>
-          <span class="muted mono">${fmtTime(c.start_ms)}–${fmtTime(c.end_ms)}</span>
-          <select style="width:auto;min-height:28px;padding:2px 26px 2px 8px;font-size:12.5px">
-            ${spkOptions.map((s) => `<option value="${esc(s)}"${s === cur.speaker ? " selected" : ""}>${esc(optLabel(s))}</option>`).join("")}
-          </select>
-          ${data.audio_available ? '<button type="button" class="subtle sm" data-play>▶ 试听</button>' : ""}
-          ${hasSug ? '<button type="button" class="accent-soft sm" data-adopt>采纳建议</button>' : ""}
-          ${badges}
-        </div>
-        <div class="cue-inputs">
-          <div>
-            <input type="text" data-field="original_subtitle" value="${esc(cur.original_subtitle)}" placeholder="日文原文">
-            ${c.before_original && c.before_original !== cur.original_subtitle ? `<div class="diff-before">改前：${esc(c.before_original)}</div>` : ""}
-          </div>
-          <div>
-            <input type="text" data-field="translated_subtitle" value="${esc(cur.translated_subtitle)}" placeholder="中文译文">
-            ${c.before_translation && c.before_translation !== cur.translated_subtitle ? `<div class="diff-before">改前：${esc(c.before_translation)}</div>` : ""}
-          </div>
-        </div>`;
-
-      const markDirty = () => {
-        const next = {
-          original_subtitle: row.querySelector('[data-field="original_subtitle"]').value,
-          translated_subtitle: row.querySelector('[data-field="translated_subtitle"]').value,
-          speaker: row.querySelector("select").value,
-        };
-        if (next.original_subtitle === c.original_subtitle && next.translated_subtitle === c.translated_subtitle && next.speaker === c.speaker) {
-          dirtyEdits.delete(c.id); row.classList.remove("dirty");
-        } else {
-          dirtyEdits.set(c.id, next); row.classList.add("dirty");
-        }
-        updateSaveBtn();
-      };
-      row.querySelectorAll("input, select").forEach((inp) => inp.oninput = markDirty);
-      const playBtn = row.querySelector("[data-play]");
-      if (playBtn) playBtn.onclick = () => playClip(jobId, c.start_ms, c.end_ms, playBtn);
-      const adoptBtn = row.querySelector("[data-adopt]");
-      if (adoptBtn) {
-        adoptBtn.onclick = () => {
-          if (c.suggested_original) row.querySelector('[data-field="original_subtitle"]').value = c.suggested_original;
-          if (c.suggested_translation) row.querySelector('[data-field="translated_subtitle"]').value = c.suggested_translation;
-          markDirty();
-        };
-      }
-      body.appendChild(row);
-    }
-  }
-
-  document.querySelectorAll("#revFilterTabs button").forEach((b) => {
-    b.onclick = () => { filterMode = b.dataset.rf; syncFilterBtns(); renderCues(); };
-  });
-  $("revSearch").oninput = (e) => { keyword = e.target.value; renderCues(); };
-  $("revSaveBtn").onclick = async () => {
-    const edits = [...dirtyEdits.entries()].map(([id, v]) => ({ id, ...v }));
-    if (!edits.length) return;
-    $("revSaveBtn").disabled = true;
-    $("revSaveBtn").textContent = "重导出中...";
-    try {
-      const res = await json(`/jobs/${jobId}/cues`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ edits }),
-      });
-      for (const e of edits) {
-        const c = data.cues.find((x) => x.id === e.id);
-        if (c) Object.assign(c, e, { user_edited: true });
-      }
-      data.summary.user_edited = res.total_edited;
-      dirtyEdits.clear();
-      renderStats();
-      renderCues();
-      updateSaveBtn();
-      refreshJobs();
-    } catch (e) {
-      alert("保存失败：" + e.message);
-      updateSaveBtn();
-    }
-  };
-  renderStats();
-  syncFilterBtns();
-  renderCues();
-}
-
 /* Dashboard Rendering & Adaptive Real-Time Polling */
 function optText(o) {
   const g = OPTS?.glossaries.find((x) => x.name === o.glossary);
@@ -1708,15 +1488,15 @@ function renderJobsDom(rawList) {
       setTimeout(() => { if (FLASH_JOB_ID === j.id) FLASH_JOB_ID = ""; el.classList.remove("flash"); }, 3500);
     }
 
-    const qSig = JSON.stringify([j.quality, j.created_by, j.edited_by, j.error, j.queue_position, j.options]);
+    const qSig = JSON.stringify([j.quality, j.created_by, j.error, j.queue_position, j.options]);
     if (el.dataset.state !== j.state || el.dataset.qsig !== qSig) {
       el.dataset.state = j.state;
       el.dataset.qsig = qSig;
       const qStatus = j.quality?.status ? String(j.quality.status) : "";
       const qPill = j.quality
-        ? `<span class="pill ${qStatus === "PASS" ? "ok" : qStatus === "FAIL" ? "failed" : "warn"}">质量 ${esc(qStatus || "已检")}${j.quality.manual_edits ? ` · 手改 ${j.quality.manual_edits}` : ""}</span>`
+        ? `<span class="pill ${qStatus === "PASS" ? "ok" : qStatus === "FAIL" ? "failed" : "warn"}">质量 ${esc(qStatus || "已检")}</span>`
         : "";
-      const who = (j.created_by ? ` · @${esc(j.created_by)}` : "") + (j.edited_by ? ` · 审校 @${esc(j.edited_by)}` : "");
+      const who = j.created_by ? ` · @${esc(j.created_by)}` : "";
       el.innerHTML = `
         <div class="job-top">
           <div class="row" style="min-width:0">
@@ -1731,7 +1511,7 @@ function renderJobsDom(rawList) {
         <div class="note muted" style="margin-top:6px"></div>
         <div class="job-foot">
           <div class="row">
-            ${j.state === "completed" ? `<button type="button" class="accent-soft sm" data-a="review">审校与微调</button><select class="dl-lang" title="导出语言" style="width:auto;min-height:28px;padding:0 8px;font-size:12px"><option value="bilingual">双语（中/日）</option><option value="zh">仅中文</option><option value="ja">仅日语</option></select><button type="button" class="subtle sm" data-a="srt">下载 SRT</button><button type="button" class="subtle sm" data-a="ass">下载 ASS</button><button type="button" class="subtle sm" data-a="review_bundle">下载校对包 (.zip)</button>` : ""}
+            ${j.state === "completed" ? `<select class="dl-lang" title="导出语言" style="width:auto;min-height:28px;padding:0 8px;font-size:12px"><option value="bilingual">双语（中/日）</option><option value="zh">仅中文</option><option value="ja">仅日语</option></select><button type="button" class="subtle sm" data-a="srt">下载 SRT</button><button type="button" class="subtle sm" data-a="ass">下载 ASS</button><button type="button" class="subtle sm" data-a="review_bundle">下载校对包 (.zip)</button>` : ""}
             ${["failed", "cancelled"].includes(j.state) && j.audio_available ? `<button type="button" class="primary sm" data-a="retry">重试</button>` : ""}
           </div>
           <div class="row">
@@ -1747,7 +1527,6 @@ function renderJobsDom(rawList) {
           };
         }
         else if (b.dataset.a === "review_bundle") b.onclick = () => dl(j.id, "review_bundle", "zip", "bilingual", { audio: "clips" });
-        else if (b.dataset.a === "review") b.onclick = () => openReviewWorkspace(j.id, j.media_name);
         else b.onclick = () => act(j.id, b.dataset.a);
       });
       const p = document.createElement("koeaxis-progress");

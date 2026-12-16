@@ -6,6 +6,7 @@ from typing import Any
 
 from modules.official.common.asr_data import ASRData
 from modules.official.common.models import WorkPaths
+from modules.official.common.program_rules import GENERIC, ProgramRules
 from modules.official.common.storage import read_json, write_json_atomic, write_progress
 from modules.official.common.text_utils import collect_dual_asr_hints
 from modules.official.resources_llm.glossary import (
@@ -37,6 +38,7 @@ def run_translate_stage(
     slot_pool: Any = None,
     resume_batches: bool = True,
     secondary_asr_path: Path | str | None = None,
+    program: ProgramRules = GENERIC,
 ) -> int:
     if not work_paths.split_manifest.exists():
         raise RuntimeError("split_segments.json is missing. Run split first.")
@@ -97,6 +99,7 @@ def run_translate_stage(
             item = translated_payload.get(str(index))
             if isinstance(item, dict) and hasattr(segment, "speaker"):
                 item["speaker"] = segment.speaker
+    mark_program_disagreements(translated_payload, program)
     mark_alignment_repaired_suspects(translated_payload, read_json(work_paths.aligned_manifest, default=[]))
     write_json_atomic(work_paths.translated_manifest, translated_payload)
     work_paths.translated_srt.write_text(result.to_srt(), encoding="utf-8", newline="\n")
@@ -145,6 +148,24 @@ def attach_dual_asr_hints(payload: Any, secondary_payload: Any, segments: list[A
             segment.asr_alt_text = alt
             attached += 1
     return attached
+
+
+def mark_program_disagreements(payload: dict[str, Any], program: ProgramRules) -> None:
+    """Ask for audio evidence when the translator chose a different spelling; never edit text."""
+    if not program.review_terms:
+        return
+    for item in payload.values():
+        source = str(item.get("original_subtitle") or "")
+        translation = str(item.get("translated_subtitle") or "")
+        candidates = [f"「{heard}」或为「{reference}」" for heard, reference, target in program.review_terms
+                      if heard in source and reference not in source and target in translation]
+        if not candidates:
+            continue
+        note = "译文与原文专名不一致，请据音频和语境核对：" + "、".join(candidates)
+        item["suspect_reason"] = "; ".join(filter(None, (note, item.get("suspect_reason"))))
+        item["suspect_types"] = list(dict.fromkeys(["entity", *(item.get("suspect_types") or [])]))
+        item["needs_audio_review"] = True
+        item["asr_suspect"] = True
 
 
 def mark_alignment_repaired_suspects(payload: dict[str, Any], aligned_payload: Any) -> int:

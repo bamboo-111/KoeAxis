@@ -100,7 +100,7 @@ class CanvasTest(unittest.TestCase):
             source = {'schema': 1, 'media_path': str(work / 'source.mp4'),
                       'video': {'width': 1730, 'height': 1078}}
             (work / 'media-source.json').write_text(json.dumps(source), encoding='utf-8')
-            def fake_export(paths, *, media_path, speaker_enroll=None):
+            def fake_export(paths, *, media_path, speaker_enroll=None, **_kwargs):
                 self.assertEqual(media_path, Path(source['media_path']).resolve())
                 (work / 'export').mkdir(parents=True, exist_ok=True)
                 (work / 'export/subtitles.srt').write_text('srt', encoding='utf-8')

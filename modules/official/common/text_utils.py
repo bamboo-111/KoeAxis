@@ -1,4 +1,4 @@
-"""Deterministic text normalization, fixed radio terms, language metrics, and Dual-ASR phonetic diff."""
+"""Program-neutral text formatting, language metrics, and Dual-ASR phonetic diff."""
 from __future__ import annotations
 
 from functools import lru_cache
@@ -12,12 +12,10 @@ _ASCII_LETTER_SPELLING_RE = re.compile(
 _DATE_COMPACT_RE = re.compile(r"(?<!\d)(\d{1,4})\s*([年月日])")
 _SPLIT_NUMBER_BEFORE_UNIT_RE = re.compile(r"(?<!\d)(\d(?:\s+\d)+)\s*([年月日时分秒])")
 _SPLIT_NUMBER_AFTER_UNIT_RE = re.compile(r"([年月日时分秒])\s*(\d(?:\s+\d)+)(?=\s*[年月日时分秒]|$)")
-_EMAIL_SPACING_RE = re.compile(
-    r"(?i)([a-z0-9](?:[a-z0-9._+-]|\s){1,})\s*@\s*([a-z0-9](?:[a-z0-9.-]|\s){1,}\.\s*[a-z](?:[a-z]|\s){1,})"
-)
-_AT_EMAIL_SPACING_RE = re.compile(
-    r"(?i)\b([a-z0-9._+-]{3,})\s+at\s+([a-z0-9](?:[a-z0-9.-]|\s){1,}\.\s*[a-z](?:[a-z]|\s){1,})"
-)
+# Only compact spacing inside an address, not words before the local part or after the TLD.
+_EMAIL_DOMAIN = r"([a-z0-9-]+(?:\s*\.\s*[a-z0-9-]+)*\s*\.\s*(?:[a-z]{2,}|[a-z]\s+[a-z](?![a-z])))"
+_EMAIL_SPACING_RE = re.compile(r"(?i)([a-z0-9._+-]+)\s*@\s*" + _EMAIL_DOMAIN)
+_AT_EMAIL_SPACING_RE = re.compile(r"(?i)\b([a-z0-9._+-]{3,})\s+at\s+" + _EMAIL_DOMAIN)
 
 _NO_SPACE_LANGUAGES = (
     r"[\u4e00-\u9fff"
@@ -39,112 +37,6 @@ _SPACE_SEPARATED_LANGUAGES = (
     r"\u0e00-\u0e7f"
     r"]+$"
 )
-
-
-def _normalize_export_email_variants(text: str) -> str:
-    text = re.sub(
-        r"(?i)トゲラジ\s*(?:at|@)\s*interfmjp(?:togera[djt]i|togeraji)interfmjp",
-        "トゲラジ togeradi@interfm.jp",
-        text,
-    )
-    text = re.sub(r"(?i)togera[djt]i\s+interfm\s*j\s*p\b", "togeradi@interfm.jp", text)
-    text = re.sub(r"(?i)togera[djt]i\s+interfm\.jp\b", "togeradi@interfm.jp", text)
-    text = re.sub(r"(?i)togera[djt]i\s*interfmjp\b", "togeradi@interfm.jp", text)
-    text = re.sub(r"(?i)togera[djt]iinterfmjp\b", "togeradi@interfm.jp", text)
-    text = re.sub(
-        r"(?i)トゲラジ\s*(?:at|@)\s*interfm\s*j\s*p",
-        "トゲラジ togeradi@interfm.jp",
-        text,
-    )
-    text = re.sub(
-        r"(?i)トゲラジ\s*(?:at|@)\s*interfm\.jp",
-        "トゲラジ togeradi@interfm.jp",
-        text,
-    )
-    text = re.sub(
-        r"(?i)トゲラジ\s*(?:at|@)\s*interfmjp",
-        "トゲラジ togeradi@interfm.jp",
-        text,
-    )
-    text = re.sub(r"(?i)\bt-?o-?g-?e-?r-?a-?[djt]-?i\s*@\s*interfm\.jp\b", "togeradi@interfm.jp", text)
-    text = re.sub(r"(?i)\btogera[jt]i\s*(?:@|at)\s*interfm\.jp\b", "togeradi@interfm.jp", text)
-    text = re.sub(r"(?i)interfm\s*j\s*p", "interfm.jp", text)
-    text = re.sub(r"(?i)interfmjp", "interfm.jp", text)
-    return text
-
-
-def _normalize_radio_addresses(text: str) -> str:
-    text = re.sub(
-        r"(?i)(トゲラジ)\s*(?:at|@)?\s*(?:in-?t|inter|int)?fm\.?j?p?(?:d\s*)?(?:[a-z]\s*){0,16}(?:at|@)?\s*(?:in-?t|inter|int)?fm\.?j?p?",
-        r"\1 togeradi@interfm.jp",
-        text,
-    )
-    text = re.sub(
-        r"(?i)(?:toge|toga|doge|doga|togare|dogea)\s*ラ?[ジディチ]?\s*(?:at|@)\s*(?:in-?t|inter|int)?fm\.?j?p?",
-        "togeradi@interfm.jp",
-        text,
-    )
-    text = re.sub(
-        r"(?i)(?:t\s*o\s*g\s*e\s*r?\s*a?\s*[djt]?\s*i|d\s*o\s*g\s*e\s*a\s*d\s*i|t\s*o\s*g\s*a\s*r\s*e\s*d\s*i)\s*(?:at|@)\s*(?:in-?t|inter|int)?fm\.?j?p?",
-        "togeradi@interfm.jp",
-        text,
-    )
-    text = re.sub(
-        r"(?i)\btogera[jt]i\s*(?:@|at)\s*(?:in-?t|inter|int)?fm\.?j?p?\b",
-        "togeradi@interfm.jp",
-        text,
-    )
-    text = re.sub(
-        r"(?i)(?<=@)(?:in-?ta?fm|intfm|interfm)(?:\s*\.?\s*j\s*p?)?",
-        "interfm.jp",
-        text,
-    )
-    text = re.sub(
-        r"(?i)(?:in-?ta?fm|intfm|interfm)(?:\s*\.\s*j\s*p|\s+j\s*p|jp)\b",
-        "interfm.jp",
-        text,
-    )
-    return text
-
-
-def _normalize_radio_fixed_terms(text: str) -> str:
-    replacements = (
-        ("ハシタグ", "ハッシュタグ"),
-        ("ハッシュタグトゲラシ", "ハッシュタグトゲラジ"),
-        ("棘ラジ", "トゲラジ"),
-        ("トゲラシ", "トゲラジ"),
-        ("トゲイ", "トゲアリ"),
-        ("トゲラジトゲアリ", "トゲナシトゲアリ"),
-        ("ゲアリー", "トゲアリ"),
-        ("トゲナシトゲアリー", "トゲナシトゲアリ"),
-        ("トゲナシとゲアリ", "トゲナシトゲアリ"),
-        ("トゲナシトギアリ", "トゲナシトゲアリ"),
-        ("トゲなしトゲあり", "トゲナシトゲアリ"),
-        ("トゲなしとゲあり", "トゲナシトゲアリ"),
-        ("棘なし棘あり", "トゲナシトゲアリ"),
-        ("シュリー", "朱李"),
-        ("シュリ", "朱李"),
-        ("修理さん", "朱李さん"),
-        ("秀利さん", "朱李さん"),
-        ("手首さん", "朱李さん"),
-        ("朱里", "朱李"),
-        ("ビナ", "仁菜"),
-        ("薄色ディスプレイ", "薄采ディスプレイ"),
-    )
-    for source, target in replacements:
-        text = text.replace(source, target)
-    text = re.sub(r"(日本武道館[「『\s]*)衝撃の叫び", r"\1奏檄の叫", text)
-    text = re.sub(
-        r"(?i)HIROSHIMA\s*CONTI(?:-?NeW|NUE|NEW)\s*Fe?S(?:T)?\s*2026",
-        "HIROSHIMA CONTI-NeW FeS 2026",
-        text,
-    )
-    if re.search(r"(?:ワンマンライブ|K\s*アリーナ|トゲナシトゲアリ)", text):
-        text = re.sub(r"(?:輪廻|凛音)の輝き|りんねのかがやき", "凛音の耀", text)
-    text = re.sub(r"((?:理名|朱李|美怜|凪都|私と|トゲ)[^\n。！？]{0,4})由里", r"\1夕莉", text)
-    text = re.sub(r"(?<![一-龥ァ-ヴー])由里(?=さん|ちゃん|くん|の|と)", "夕莉", text)
-    text = re.sub(r"(?:[「『《]?InterFM[」』》]?\s*){2,}", "InterFM ", text)
-    return text
 
 
 def _compact_split_numbers(text: str) -> str:
@@ -179,13 +71,12 @@ def _compact_spelled_ascii(text: str) -> str:
 
 def _compact_email_spacing(text: str) -> str:
     def repl(match: re.Match[str]) -> str:
-        local = re.sub(r"\s+", "", match.group(1))
+        local = match.group(1)
         domain = re.sub(r"\s+", "", match.group(2))
         return f"{local}@{domain}"
 
     compacted = _AT_EMAIL_SPACING_RE.sub(repl, text)
-    compacted = _EMAIL_SPACING_RE.sub(repl, compacted)
-    return re.sub(r"\s*@\s*", "@", compacted)
+    return _EMAIL_SPACING_RE.sub(repl, compacted)
 
 
 def _cleanup_punctuation_spacing(text: str) -> str:
@@ -206,18 +97,13 @@ def clean_subtitle_text(text: str) -> str:
     cleaned = _compact_date_units(cleaned)
     cleaned = _compact_spelled_ascii(cleaned)
     cleaned = _compact_email_spacing(cleaned)
-    cleaned = _normalize_export_email_variants(cleaned)
-    cleaned = _normalize_radio_fixed_terms(cleaned)
     cleaned = _cleanup_punctuation_spacing(cleaned)
     return cleaned.strip()
 
 
 def clean_asr_correction_text(text: str) -> str:
-    """Apply deterministic ASR cleanup for recurring radio subtitle artifacts."""
-    cleaned = clean_subtitle_text(text)
-    cleaned = _normalize_radio_addresses(cleaned)
-    cleaned = _normalize_radio_fixed_terms(cleaned)
-    return clean_subtitle_text(cleaned)
+    """Keep ASR wording intact; program-specific guesses belong in text review."""
+    return clean_subtitle_text(text)
 
 
 def is_pure_punctuation(text: str) -> bool:
@@ -257,9 +143,8 @@ _DUAL_ASR_ASCII_READINGS: tuple[tuple[re.Pattern[str], str], ...] = tuple(
         {
             "anniversary": "あにばーさりー",
             "seeyouagain": "しーゆーあげいん",
-            "togeradi": "とげらじ",
             "kawasaki": "かわさき",
-            "interfm": "いんたーえふえむ",
+            "interfm": "いんたーえふえむ",  # Phonetic comparison only; never changes subtitle text.
             "blu-ray": "ぶるーれい",
             "bluray": "ぶるーれい",
             "1st": "ふぁーすと",

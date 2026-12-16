@@ -39,6 +39,222 @@ def _write_wav(path: Path, seconds: float = 6.5) -> None:
         wav.writeframes(pcm)
 
 
+from modules.official.common.program_rules import GENERIC, program_rules, task_program
+
+RADIO = program_rules("togeradi-v1")
+
+
+class ProgramPromptTests(unittest.TestCase):
+    def test_short_realign_limits_context_and_clamps_small_overlaps(self):
+        from modules.official.stage_proofread_realign.realign import _realign_one
+
+        manifest = {"1": {"start_time": 0, "end_time": 1000},
+                    "2": {"start_time": 1000, "end_time": 1760, "original_subtitle": "別の日か。"},
+                    "3": {"start_time": 1760, "end_time": 2300}}
+        token = SimpleNamespace(text="別の日か", start_time=0.989, end_time=1.801)
+        aligner = SimpleNamespace(run_segment=lambda *a, **kw: SimpleNamespace(status="completed", tokens=[token]))
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write_wav(root / "audio.wav", 3)
+            result = _realign_one(aligner, root / "audio.wav", root, "2", manifest["2"], language="Japanese",
+                                  padding_ms=800, fallback="original-timing", mfa_fallback="off", mfa_padding_ms=700,
+                                  mfa_min_content_score=0.7, work_paths=SimpleNamespace(), manifest=manifest)
+            with wave.open(str(root / "2.wav")) as clip:
+                self.assertEqual(clip.getnframes(), clip.getframerate())
+        self.assertEqual(result["status"], "completed")
+        self.assertEqual((result["after_start_time"], result["after_end_time"]), (1000, 1760))
+        self.assertEqual(result["timing_guard"]["reason"], "timing-clamped-to-neighbors")
+
+    def test_collapsed_name_reanchors_only_with_timed_honorific_and_profile(self):
+        from modules.official.stage_align.aligner import repair_collapsed_name_timing
+
+        tokens = [{"text": text, "start_time": start, "end_time": end} for text, start, end in (
+            ("怒り", 1.0, 1.5), ("怒り", 1.5, 1.501), ("朱里", 1.51, 1.51), ("さん", 3.2, 3.5))]
+        words = [{"text": text, "start_ms": start, "end_ms": end} for text, start, end in (
+            ("怒", 1900, 2100), ("り", 2100, 2400), ("ゆ", 3000, 3150), ("り", 3150, 3250), ("さんは", 3250, 3550))]
+        rows = [{"tokens": tokens}]
+        self.assertEqual(repair_collapsed_name_timing(rows, words, GENERIC), 0)
+        self.assertEqual(repair_collapsed_name_timing(rows, words[:-1], RADIO), 0)
+        self.assertEqual(repair_collapsed_name_timing(rows, words[:2] + words[3:], RADIO), 0)
+        self.assertEqual(repair_collapsed_name_timing(rows, words, RADIO), 2)
+        self.assertEqual((tokens[1]["start_time"], tokens[1]["end_time"]), (1.9, 2.4))
+        self.assertEqual(tokens[2], {"text": "朱里", "start_time": 3.0, "end_time": 3.2})
+        self.assertEqual(repair_collapsed_name_timing(rows, words, RADIO), 0)
+
+    def test_email_domain_repair_preserves_repeats_case_and_next_cue(self):
+        from modules.official.common.asr_data import ASRDataSeg
+        from modules.official.stage_split.split_runner import join_split_email_domains as join
+
+        left = ASRDataSeg("Post+1@Radio.fm、Post+1@", 1000, 2600)
+        domain = ASRDataSeg("Radio.fm。", 3400, 5000)
+        sns = ASRDataSeg("SNSの話", 5200, 6100)
+        result = join([left, domain, sns])
+        self.assertEqual([s.text for s in result], ["Post+1@Radio.fm、Post+1@Radio.fm。", sns.text])
+        self.assertEqual((result[0].start_time, result[0].end_time), (1000, 5000))
+        for text in ("Radio", "Radio.fm。SNS", "@Radio.fm", "bad..fm"):
+            self.assertEqual(len(join([left, ASRDataSeg(text, 3400, 5000)])), 2)
+        self.assertEqual(len(join([ASRDataSeg("A,D,I@", 1000, 2600), domain])), 2)
+        self.assertEqual(len(join([left, ASRDataSeg("Radio.fm", 4300, 5000)])), 2)
+
+    def test_secondary_prefix_does_not_license_unrelated_edits(self):
+        from modules.official.stage_audio_review.mimo_guards import is_grounded_no_ass_original_fix as check
+
+        original = "ミニオンで真っ黄色の二人で「開けて」って言って、朱里と。"
+        suggestion = "本気の" + original.replace("朱里", "朱李")
+        alt = "本気のミニオンで真っ黄色の二人で開けてーって言って。"
+
+        def verify(text=suggestion, secondary=alt, terms=frozenset({"朱李"}), confidence=0.95):
+            return check(original, text, terms, confidence=confidence, secondary_asr_alt=secondary)
+
+        # The portable suite has no Japanese dictionary; isolate local readings from whole-cue scoring.
+        readings = {"朱里": "じゅり", "朱李": "しゅり"}
+        with patch("modules.official.stage_audio_review.mimo_guards.to_kana_reading",
+                   side_effect=lambda text: readings.get(text, text)):
+            self.assertEqual(verify(), (True, "secondary-prefix-and-local-glossary-fix"))
+            self.assertFalse(verify(terms=set())[0])
+            self.assertFalse(verify(confidence=0.9)[0])
+            self.assertFalse(verify(secondary="")[0])
+            self.assertFalse(verify(text=suggestion.replace("本気", "本物"))[0])
+            self.assertFalse(verify(text=suggestion.replace("朱李", "夕莉"))[0])
+            readings.clear()
+            self.assertFalse(verify()[0])
+
+    def test_program_rules_are_task_local(self):
+        from modules.official.common.asr_data import ASRDataSeg
+        from modules.official.common.speaker_assign import _deterministic_handoff_cut_offsets as cuts
+        from modules.official.stage_split.splitter import SubtitleSplitter
+
+        with patch.dict(os.environ, {"OPT54_CONTENT_CONTEXT": RADIO.name}):
+            for selected in ("", RADIO.name, ""):
+                rules = task_program(SimpleNamespace(config_view={"entries": {"content_context": selected}}))
+                self.assertEqual(rules.name, selected)
+                self.assertEqual(cuts("りなと ユリです", ["理名", "夕莉"], rules), [4] if selected else [])
+                self.assertEqual(cuts("せーの おつトゲ", ["甲", "乙"], rules), [4] if selected else [])
+                self.assertEqual(cuts("甲と乙でした", ["甲", "乙"], rules), [2])
+                splitter = SubtitleSplitter(1, "", "", "", program=rules)
+                try:
+                    for left, right in (("声", "ログ"), ("TOGERADI", "アットインターFM")):
+                        parts = [ASRDataSeg(left, 0, 500), ASRDataSeg(right, 900, 1600)]
+                        self.assertEqual(len(splitter._merge_split_compound_jingles(parts)), 1 if selected else 2)
+                finally:
+                    splitter.stop()
+
+    def test_only_translator_supported_candidates_reach_audio_without_rewriting(self):
+        from modules.official.stage_translate.translate_runner import mark_program_disagreements
+        from modules.official.stage_audio_review.mimo_audio import filter_glossary
+        from modules.official.stage_audio_review.mimo_candidates import build_manifest_suspect_report
+
+        cues = {"1": {"original_subtitle": "朱里は？", "translated_subtitle": "朱李呢？"},
+                "2": {"original_subtitle": "朱里さん", "translated_subtitle": "朱里小姐"}}
+        mark_program_disagreements(cues, GENERIC)
+        self.assertNotIn("needs_audio_review", cues["1"])
+        mark_program_disagreements(cues, RADIO)
+        self.assertEqual(cues["1"]["original_subtitle"], "朱里は？")
+        self.assertEqual(cues["1"]["translated_subtitle"], "朱李呢？")
+        self.assertIn("朱李", cues["1"]["suspect_reason"])
+        self.assertNotIn("needs_audio_review", cues["2"])
+        report = build_manifest_suspect_report(cues, confidence_threshold=0.75, filter_rule_only_entities=True)
+        self.assertEqual(report[0]["suspect_ids"], ["1"])
+        terms = [{"group": "names", "source": name, "target": ""} for name in ("甲", "朱李")]
+        self.assertEqual(filter_glossary(terms, cues, 1)[0]["source"], "朱李")
+
+    def test_memory_scope_and_prompt_only_rules(self):
+        from modules.official.stage_normalize.program_memory import apply_to_cue, load_program_memory
+
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "memory.json"
+            for name in ("program-memory-togeradi.json", "togeradi-v2.json"):
+                shutil.copyfile(ROOT / "experiments/references/togeradi-memory" / name, path)
+                self.assertFalse(load_program_memory(path, program=GENERIC).rules)
+                active = load_program_memory(path, program=RADIO)
+                self.assertTrue(active.rules)
+                raw = "朱里と由里さん、輪廻の輝き"
+                self.assertEqual(apply_to_cue(raw, "", active).source, raw)
+            data = {"rules": [{"id": "typography", "field": "source", "pattern": "xx", "replace": "x"}]}
+            _write_json(path, data)
+            self.assertEqual(apply_to_cue("xx", "", load_program_memory(path, program=GENERIC)).source, "x")
+            _write_json(path, {**data, "program_context": "other"})
+            self.assertFalse(load_program_memory(path, program=RADIO).rules)
+
+    def test_download_bundle_uses_task_snapshot_and_dynamic_speakers(self):
+        import io
+        import zipfile
+        from modules.official.service_jobs.downloads import render_export_bytes
+        from modules.official.stage_export.review_bundle import snapshot_glossary, _speaker_label
+
+        self.assertEqual(_speaker_label({"style": "12.青山", "name": "说话人待确认"}), "青山(待确认)")
+        with tempfile.TemporaryDirectory() as td:
+            work = Path(td) / "work"
+            (work / "export").mkdir(parents=True)
+            (work / "export/subtitles.ass").write_text(
+                "Style: 12.青山,Arial\nStyle: Default,Arial\n"
+                "Dialogue: 0,0:00:01.00,0:00:02.00,12.青山,说话人待确认,0,0,0,,早\\Nおはよう\n",
+                encoding="utf-8", newline="\n")
+            custom = Path(td) / "custom.csv"
+            custom.write_bytes(b"group,source,target,note\ncustom,abc,def,\n")
+            for program, option, expected in ((GENERIC, "", b"group,source,target,note\n"),
+                                               (RADIO, "", RADIO.glossary.read_bytes()),
+                                               (RADIO, "none", b"group,source,target,note\n"),
+                                               (GENERIC, str(custom), custom.read_bytes())):
+                _write_json(work / "project.json", {"content_context": program.name})
+                snapshot_glossary(work, option, program)
+                raw, _ = render_export_bytes(Path(td), "review_bundle", audio_mode="none")
+                with zipfile.ZipFile(io.BytesIO(raw)) as bundle:
+                    self.assertEqual(bundle.read("glossary.csv"), expected)
+                    self.assertNotIn("トゲ", bundle.read("PROMPT.md").decode())
+                    meta = json.loads(bundle.read("evidence.json"))["meta"]
+                    self.assertEqual(meta["valid_speakers"], ["12.青山", "齐声"])
+
+    def test_bilingual_sentence_split_keeps_closing_quote_with_question(self):
+        from modules.official.common.asr_data import ASRData, ASRDataSeg
+        from modules.official.stage_normalize.normalize import normalize_asr_data
+
+        source = ASRData([ASRDataSeg("青山は？みたいな。", 1000, 3100, "“青山呢？”之类的。")])
+        cues = normalize_asr_data(source).segments
+        self.assertEqual([c.translated_text for c in cues], ["“青山呢？”", "之类的"])
+        self.assertEqual([c.text for c in cues], ["青山は？", "みたいな"])
+        # A quote at the very end must not introduce a new half-second fragment.
+        intact = ASRData([ASRDataSeg("とかね。で、何になりたいの？", 0, 2530, "之类的呢。然后“你想当什么？”")])
+        self.assertEqual(len(normalize_asr_data(intact).segments), 1)
+
+    def test_generic_cleanup_preserves_names_and_station_words(self):
+        from modules.official.common.text_utils import clean_asr_correction_text, clean_subtitle_text
+
+        for name in ("", "togeradi-v1"):
+            with patch.dict(os.environ, {"OPT54_CONTENT_CONTEXT": name}):
+                for text in ("由里さんは今日お休みです。", "ゲアリーさんです。", "朱里とシュリー",
+                             "ビナ", "修理さん", "トゲラシ", "togeraji@interfm.jp", "InterFM、InterFM、"):
+                    with self.subTest(preset=name, text=text):
+                        self.assertEqual(clean_subtitle_text(text), text)
+                        self.assertEqual(clean_asr_correction_text(text), text)
+        self.assertEqual(clean_subtitle_text(" 2 0 2 6 年 1 2 月 "), "2026年12月")
+        self.assertEqual(clean_subtitle_text("send a-b @ mail.example . j p now"), "send a-b@mail.example.jp now")
+        self.assertEqual(clean_subtitle_text("hello @ guest"), "hello @ guest")
+
+    def test_only_selected_program_reaches_text_review_and_batch_signature(self):
+        from modules.official.resources_llm.program_context import resolve_content_context
+        from modules.official.stage_translate.translator import SubtitleTranslator
+
+        self.assertEqual(resolve_content_context(""), ("", ""))
+        context, _ = resolve_content_context("togeradi-v1")
+        for version in ("v1", "v2"):
+            translator = SubtitleTranslator(1, 2, "offline", "", "", "简体中文", prompt_version=version,
+                                            custom_prompt="自定义词表")
+            plain = translator._system_prompt()
+            signature = translator._batch_context_sig()
+            translator.program_context = context
+            selected = translator._system_prompt()
+            for hint in ("由里", "夕莉", "ゲアリー", "朱李", "奏檄の叫", "凛音の耀", "togeradi@interfm.jp"):
+                self.assertNotIn(hint, plain)
+                self.assertIn(hint, selected)
+            self.assertIn("不是替换表", selected)
+            self.assertIn("needs_audio_review", selected)
+            self.assertIn("自定义词表", selected)
+            self.assertNotEqual(signature, translator._batch_context_sig())
+            translator.program_context = ""
+            self.assertEqual(translator._system_prompt(), plain)
+
+
 class RinaFlashAndGuardRegressionTests(unittest.TestCase):
     def test_boundary_dedup_preserves_reduplicated_word_after_sentence_end(self):
         from modules.official.common.align_validation import _remove_exact_boundary_duplicate
@@ -332,19 +548,18 @@ class RinaFlashAndGuardRegressionTests(unittest.TestCase):
             ASRDataSeg("今日はオフの日でした", 222000, 224000, "今天是休息日"),
             ASRDataSeg("皆さんこんばんはって書いてあります", 800000, 803000, "上面写着大家晚上好"),
         ]
-        self.assertTrue(is_fixed_unison_cue(segs_unison, 0))
-        self.assertTrue(is_fixed_unison_cue(segs_unison, 1))
-        self.assertFalse(is_fixed_unison_cue(segs_unison, 2))
-        self.assertTrue(is_fixed_unison_cue(segs_unison, 3))
-        self.assertTrue(is_fixed_unison_cue(segs_unison, 4))
-        self.assertFalse(is_fixed_unison_cue(segs_unison, 6))
-        self.assertFalse(is_fixed_unison_cue(segs_unison, 7))
-        self.assertFalse(is_fixed_unison_cue(segs_unison, 8))
+        self.assertFalse(is_fixed_unison_cue(segs_unison, 0))
+        self.assertFalse(is_fixed_unison_cue(segs_unison, 3))
+        for idx in (0, 1, 3, 4):
+            self.assertTrue(is_fixed_unison_cue(segs_unison, idx, RADIO), idx)
+        for idx in (2, 6, 7, 8):
+            self.assertFalse(is_fixed_unison_cue(segs_unison, idx, RADIO), idx)
 
         ass_out = build_speaker_ass(
             segs_unison,
             [CueSpeaker("理名", 0.5) for _ in segs_unison],
             members=["理名", "夕莉"],
+            program=RADIO,
         )
         self.assertIn("Dialogue: 0,0:00:06.90,0:00:08.20,Default,齐声,0,0,0,,InterFM", ass_out)
         self.assertIn("Dialogue: 0,0:20:00.20,0:20:01.80,Default,齐声,0,0,0,,辛苦了刺！\\Nおつトゲー！", ass_out)
@@ -657,7 +872,7 @@ class RinaFlashAndGuardRegressionTests(unittest.TestCase):
         if domain_starts is not None:
             self.assertNotIn(domain_text.index("jp"), domain_starts)
 
-        splitter = SubtitleSplitter(1, "", "", "", bunsetsu_boundaries=True)
+        splitter = SubtitleSplitter(1, "", "", "", bunsetsu_boundaries=True, program=RADIO)
         try:
             tokens = [
                 ASRDataSeg("トゲラジ", 1000, 1400),
@@ -700,7 +915,7 @@ class RinaFlashAndGuardRegressionTests(unittest.TestCase):
         finally:
             splitter.stop()
 
-        self.assertTrue(is_fixed_unison_cue([ASRDataSeg("せーの おつトゲー！", 1553770, 1556730)], 0))
+        self.assertTrue(is_fixed_unison_cue([ASRDataSeg("せーの おつトゲー！", 1553770, 1556730)], 0, RADIO))
 
     def test_ep57_program_memory_guards_and_splitter(self) -> None:
         from modules.official.common.asr_data import ASRDataSeg
@@ -779,7 +994,7 @@ class RinaFlashAndGuardRegressionTests(unittest.TestCase):
                 self.assertNotIn(cut_idx, starts)
                 self.assertNotIn(cut_idx, spk_cuts)
 
-        splitter = SubtitleSplitter(1, "", "", "", bunsetsu_boundaries=True)
+        splitter = SubtitleSplitter(1, "", "", "", bunsetsu_boundaries=True, program=RADIO)
         try:
             merged_email = splitter._merge_split_compound_jingles([
                 ASRDataSeg("TOGERADI", 1234650, 1235510),
@@ -965,31 +1180,11 @@ class RinaFlashAndGuardRegressionTests(unittest.TestCase):
             self.assertIn("夕莉", regions)
             self.assertGreaterEqual(regions["夕莉"][0][1], 119 * 0.2 + 0.75 + voiceprint.LOCAL_PAD - 0.05)
 
-        # 2. EP17 deterministic text, glossary, program memory, and unison fixes.
-        self.assertEqual(
-            clean_asr_correction_text("InterFMトゲなしトゲありのトゲラジ"),
-            "InterFMトゲナシトゲアリのトゲラジ",
-        )
-        self.assertEqual(
-            clean_asr_correction_text("トゲラシ togeradi @ interfm . j p"),
-            "トゲラジ togeradi@interfm.jp",
-        )
-        self.assertEqual(
-            clean_asr_correction_text("togeraji@interfm.jp"),
-            "togeradi@interfm.jp",
-        )
-        self.assertEqual(
-            clean_asr_correction_text("togerati@interfm.jp"),
-            "togeradi@interfm.jp",
-        )
-        self.assertEqual(
-            clean_asr_correction_text("日本武道館『衝撃の叫び』と普通の衝撃の叫び"),
-            "日本武道館『奏檄の叫』と普通の衝撃の叫び",
-        )
-        self.assertEqual(
-            clean_asr_correction_text("interfm jp"),
-            "interfm.jp",
-        )
+        # ASR cleanup can compact spacing but cannot guess a show's entities or addresses.
+        self.assertEqual(clean_asr_correction_text("トゲラシ togeradi @ interfm . j p"), "トゲラシ togeradi@interfm.jp")
+        for raw in ("InterFMトゲなしトゲありのトゲラジ", "togeraji@interfm.jp", "togerati@interfm.jp",
+                    "日本武道館『衝撃の叫び』と普通の衝撃の叫び", "interfm jp"):
+            self.assertEqual(clean_asr_correction_text(raw), raw)
 
         memory = load_program_memory(ROOT / "experiments" / "references" / "togeradi-memory" / "togeradi-v2.json")
         manifest = {
@@ -1000,9 +1195,8 @@ class RinaFlashAndGuardRegressionTests(unittest.TestCase):
         self.assertEqual(manifest["1"]["original_subtitle"], "とゆりでした。おつトゲ。")
         self.assertEqual(manifest["2"]["original_subtitle"], "せーの、おつトゲー！")
 
-        self.assertTrue(is_fixed_unison_cue([ASRDataSeg("おつトゲ。", 668000, 669200)], 0))
-        self.assertTrue(is_fixed_unison_cue([ASRDataSeg("おつとげ。", 668000, 669200)], 0))
-        self.assertTrue(is_fixed_unison_cue([ASRDataSeg("おつとげー。", 668000, 669200)], 0))
+        for text in ("おつトゲ。", "おつとげ。", "おつとげー。"):
+            self.assertTrue(is_fixed_unison_cue([ASRDataSeg(text, 668000, 669200)], 0, RADIO))
 
     def test_audio_review_options_2_and_3_funnel_batching_and_neighbor_fixes(self) -> None:
         from types import SimpleNamespace
@@ -1386,16 +1580,9 @@ class RinaFlashAndGuardRegressionTests(unittest.TestCase):
             self.assertEqual(len(ov), 2)
             self.assertEqual((ov[0][0].start_time, ov[0][0].end_time), (10000, 10500))
 
-        # Tier 1.2 + 1.3a: Fixed terms & program memory protect repeated emails and fix new proper nouns.
-        self.assertEqual(clean_asr_correction_text("朱里は何だろう"), "朱李は何だろう")
-        self.assertEqual(
-            clean_asr_correction_text("来月はHIROSHIMACONTINUEFEST2026ですね"),
-            "来月はHIROSHIMA CONTI-NeW FeS 2026ですね",
-        )
-        self.assertEqual(
-            clean_asr_correction_text("トゲナシトゲアリのワンマンライブ輪廻の輝きを"),
-            "トゲナシトゲアリのワンマンライブ凛音の耀を",
-        )
+        # Program memory remains explicit; raw names and event titles survive generic formatting.
+        for raw in ("朱里は何だろう", "来月はHIROSHIMACONTINUEFEST2026ですね", "トゲナシトゲアリのワンマンライブ輪廻の輝きを"):
+            self.assertEqual(clean_asr_correction_text(raw), raw)
         mem = load_program_memory(ROOT / "samples/program-memory-togeradi.json")
         manifest_pm = {
             "85": {"original_subtitle": "togeradi@interfm.jp", "translated_subtitle": "togeradi@interfm.jp"},
@@ -1449,6 +1636,7 @@ class RinaFlashAndGuardRegressionTests(unittest.TestCase):
         trim_count = trim_leading_bgm_and_gap_drift(
             rows,
             vad_detector=lambda _p, _a, _b: [(7.09, 8.20)],
+            program=RADIO,
         )
         self.assertGreaterEqual(trim_count, 3)
         self.assertAlmostEqual(rows[0]["tokens"][0]["start_time"], 7.01, places=2)
@@ -1631,9 +1819,8 @@ class RinaFlashAndGuardRegressionTests(unittest.TestCase):
             ASRDataSeg("レトロンさん 頑張る", 1920820, 1924610, "Retron 加油"),
             ASRDataSeg("大好きだー", 1925220, 1925720, "最喜欢了"),
         ]
-        self.assertTrue(is_fixed_unison_cue(segs_u3, 0))
-        self.assertTrue(is_fixed_unison_cue(segs_u3, 2))
-        self.assertTrue(is_fixed_unison_cue(segs_u3, 3))
+        for idx in (0, 2, 3):
+            self.assertTrue(is_fixed_unison_cue(segs_u3, idx, RADIO), idx)
         ass_u3 = build_speaker_ass(
             segs_u3,
             [
@@ -1646,6 +1833,7 @@ class RinaFlashAndGuardRegressionTests(unittest.TestCase):
                 CueSpeaker("理名", 0.09),   # high margin solo shout -> keep 1.理名!
             ],
             members=["理名", "夕莉"],
+            program=RADIO,
         )
         self.assertIn("Default,齐声,0,0,0,,InterFM 无刺有刺的刺刺广播", ass_u3)
         self.assertIn("1.理名,,0,0,0,,大家晚上好", ass_u3)
@@ -1674,6 +1862,7 @@ class RinaFlashAndGuardRegressionTests(unittest.TestCase):
             ],
             lambda txt, s, e: ASRDataSeg(txt, s, e, ""),
             voice_runs=False,
+            program=RADIO,
         )
         self.assertEqual(cuts_h, 2)
         self.assertEqual([(c.text, c.translated_text) for c in split_h], [
@@ -1731,7 +1920,7 @@ class RinaFlashAndGuardRegressionTests(unittest.TestCase):
 
     def test_ep60_post_audit_p0_p2_fixes(self) -> None:
         from modules.official.common.asr_data import ASRData, ASRDataSeg
-        from modules.official.common.text_utils import clean_subtitle_text, strip_display_punctuation
+        from modules.official.common.text_utils import clean_asr_correction_text, clean_subtitle_text, strip_display_punctuation
         from modules.official.stage_export.operations import resolve_same_speaker_overlay_conflicts
         from modules.official.stage_export.speaker_export import CueSpeaker, build_speaker_ass
         from modules.official.stage_normalize.normalize import (
@@ -1741,13 +1930,17 @@ class RinaFlashAndGuardRegressionTests(unittest.TestCase):
             normalize_asr_data,
         )
 
-        # P0: context-guarded 由里 -> 夕莉, hyphenated email, InterFM echo & dangling quote cleanup
-        self.assertEqual(clean_subtitle_text("私と由里のマイクで"), "私と夕莉のマイクで")
-        self.assertEqual(clean_subtitle_text("自由里さんは別の人"), "自由里さんは別の人")
-        self.assertEqual(clean_subtitle_text("t-o-g-e-r-a-d-i@interfm.jp"), "togeradi@interfm.jp")
-        self.assertEqual(strip_display_punctuation(clean_subtitle_text("『InterFM』『InterFM』『")), "InterFM")
-        self.assertEqual(strip_display_punctuation(clean_subtitle_text("InterFM InterFM《")), "InterFM")
+        # Ambiguous names, address spelling and potential station echoes need context.
+        for raw in ("私と由里のマイクで", "自由里さんは別の人", "t-o-g-e-r-a-d-i@interfm.jp",
+                    "『InterFM』『InterFM』『", "InterFM InterFM《", "InterFM、InterFM、"):
+            self.assertEqual(clean_subtitle_text(raw), raw)
+            self.assertEqual(clean_asr_correction_text(raw), raw)
         self.assertEqual(strip_display_punctuation("『赤色の響祭』"), "『赤色の響祭』")
+        norm_interfm = normalize_asr_data(
+            ASRData([ASRDataSeg("InterFM、InterFM、", 747343, 748321, "InterFM、InterFM、")]),
+            NormalizeParams(min_duration_ms=500),
+        )
+        self.assertEqual(norm_interfm.to_json()["1"]["original_subtitle"], "InterFM InterFM")
 
         # P2: split spelled email merge + spelled email hold before SNS + tiny L0 filler consolidation
         merged_email = _merge_split_spelled_email_cues(
@@ -1802,7 +1995,7 @@ class RinaFlashAndGuardRegressionTests(unittest.TestCase):
             CueSpeaker("朱李", 0.12),   # before 毎週火曜日 -> 5.朱李
             CueSpeaker("朱李", 0.28),
         ]
-        ass_j = build_speaker_ass(segs_j, labels_j, members=["理名", "朱李"])
+        ass_j = build_speaker_ass(segs_j, labels_j, members=["理名", "朱李"], program=RADIO)
         self.assertIn("Default,齐声,0,0,0,,InterFM", ass_j)
         self.assertIn("1.理名,,0,0,0,,台呼", ass_j)
         self.assertIn("2.朱李,,0,0,0,,从川崎", ass_j)
@@ -2106,6 +2299,122 @@ class RinaFlashAndGuardRegressionTests(unittest.TestCase):
 
         # Auth error cools down for 600s
         self.assertGreaterEqual(pool_cf.record_failure(0, LLMAuthError(detail="HTTP 403")), 600.0)
+
+    def test_ass_canvas_guard_and_layer1_margin_separation(self):
+        from modules.official.common.asr_data import ASRDataSeg
+        from modules.official.stage_export.speaker_export import CueSpeaker, build_speaker_ass
+
+        segs = [ASRDataSeg("こんにちは", 1000, 3000, "你好")]
+        lbls = [CueSpeaker("理名", 0.3)]
+        overlays = [(ASRDataSeg("そうだね", 1500, 2400, "是啊"), CueSpeaker("夕莉", 0.25))]
+        legacy_ass_cfg = {
+            "script_info": {"WrapStyle": "0", "PlayResX": "640", "PlayResY": "480", "ScaledBorderAndShadow": "yes"},
+            "styles": {
+                "理名": "Style: 1.理名,方正大黑_GBK,75,&H00FFFFFF,&H002300A8,&H002D0ECA,&H91190B53,-1,0,0,0,100,100,0,0,1,5,1.2,2,10,10,10,1",
+                "夕莉": "Style: 2.夕莉,方正大黑_GBK,75,&H00FFFFFF,&H00994A21,&H00FFA500,&H00672F12,-1,0,0,0,100,100,0,0,1,5,1.2,2,10,10,10,1",
+            },
+        }
+        bi_ass = build_speaker_ass(
+            segs, lbls, members=["理名", "夕莉"], ass_config=legacy_ass_cfg, overlay_cues=overlays
+        )
+        self.assertIn("PlayResX: 1920", bi_ass)
+        self.assertIn("PlayResY: 1080", bi_ass)
+        self.assertNotIn("PlayResX: 640", bi_ass)
+        self.assertIn("Dialogue: 1,0:00:01.50,0:00:02.40,2.夕莉,重叠,0,0,190,,是啊\\Nそうだね", bi_ass)
+
+        ja_ass = build_speaker_ass(
+            segs, lbls, members=["理名", "夕莉"], ass_config=legacy_ass_cfg, language_mode="ja", overlay_cues=overlays
+        )
+        self.assertIn("Dialogue: 1,0:00:01.50,0:00:02.40,2.夕莉,重叠,0,0,105,,そうだね", ja_ass)
+
+    def test_normalize_default_display_extension_preserved(self):
+        from modules.official.common.asr_data import ASRData, ASRDataSeg
+        from modules.official.stage_normalize.normalize import NormalizeParams, normalize_asr_data
+
+        params = NormalizeParams()
+        self.assertEqual((params.extend_ms, params.snap_gap_ms, params.min_blank_ms), (350, 200, 300))
+        data = ASRData(
+            [
+                ASRDataSeg("テストです", 1000, 2200, "这是测试"),
+                ASRDataSeg("次です", 3200, 4400, "下一句"),
+            ]
+        )
+        out = normalize_asr_data(data)
+        self.assertEqual(out.segments[0].start_time, 1000)
+        self.assertEqual(out.segments[0].end_time, 2550)
+
+    def test_review_bundle_v2_hotspots_anchors_and_cue_review(self):
+        import io
+        import json
+        import tempfile
+        import zipfile
+        import numpy as np
+        from modules.official.common.asr_data import ASRDataSeg
+        from modules.official.stage_export.review_bundle import build_review_bundle_zip
+        from modules.official.stage_export.speaker_export import CueSpeaker, build_speaker_ass
+
+        with tempfile.TemporaryDirectory() as td:
+            run_dir = Path(td)
+            work = run_dir / "work"
+            (work / "export").mkdir(parents=True)
+            (work / "reports").mkdir(parents=True)
+
+            segs = [
+                ASRDataSeg("はい 今日は大阪公演の話をします", 1000, 4200, "好的 今天来聊聊大阪公演"),
+                ASRDataSeg("ええと 次のコーナーに行きます", 12000, 15000, "那个 进入下一个环节"),
+            ]
+            lbls = [CueSpeaker("理名", 0.35), CueSpeaker("夕莉", 0.03)]
+            overlays = [(ASRDataSeg("楽しみだね", 13000, 14200, "好期待啊"), CueSpeaker("理名", 0.28))]
+            ass_txt = build_speaker_ass(segs, lbls, members=["理名", "夕莉"], overlay_cues=overlays)
+            (work / "export/subtitles.ass").write_bytes(ass_txt.encode("utf-8"))
+
+            scores = np.tile(np.array([[0.48, 0.52]], dtype=np.float16), (1600, 1))
+            scores[100:420] = np.array([0.85, 0.25], dtype=np.float16)
+            scores[1200:1350] = np.array([0.52, 0.48], dtype=np.float16)
+            scores[1350:1500] = np.array([0.45, 0.55], dtype=np.float16)
+            np.savez(
+                work / "speaker_scores.npz",
+                scores=scores,
+                members=np.array(["理名", "夕莉"]),
+                step=np.float32(0.01),
+                meta=json.dumps({"info": {"detected": ["理名", "夕莉"], "local": {}}}),
+            )
+            (work / "reports/cue_speaker_review.json").write_text(
+                json.dumps(
+                    {
+                        "schema": "cue-speaker-review/v1",
+                        "status": "completed",
+                        "checked": 4,
+                        "applied": 1,
+                        "candidates": [
+                            {
+                                "main_index": 2,
+                                "start_ms": 12000,
+                                "end_ms": 15000,
+                                "current": "理名",
+                                "alternative": "夕莉",
+                                "original_margin": 0.02,
+                                "margins": [0.08, 0.09, 0.10],
+                            }
+                        ],
+                    },
+                    ensure_ascii=False,
+                ),
+                encoding="utf-8",
+            )
+            raw = build_review_bundle_zip(run_dir, audio_mode="none")
+            with zipfile.ZipFile(io.BytesIO(raw), "r") as zf:
+                ev = json.loads(zf.read("evidence.json").decode("utf-8"))
+                prompt = zf.read("PROMPT.md").decode("utf-8")
+            self.assertEqual(ev["schema"], "koeaxis-review-evidence/v2")
+            self.assertIn("理名", ev["speaker_anchors"])
+            self.assertTrue(len(ev["overlap_hotspots"]) >= 1)
+            self.assertEqual(ev["cue_speaker_review"]["applied"], 1)
+            self.assertEqual(ev["cue_speaker_review"]["changes"][0]["to"], "夕莉")
+            self.assertIn("overlap_hotspots", prompt)
+            self.assertIn("speaker_anchors", prompt)
+            self.assertIn("完整编辑自主权", prompt)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

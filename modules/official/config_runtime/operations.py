@@ -183,6 +183,11 @@ def _resolve_config_view(arguments, api, interface_version):
     if type(allow_partial_audio_review) is not bool:
         raise ModuleError("InvalidConfig", "allow_partial_audio_review must be boolean")
     record_source("allow_partial_audio_review", "config" if "allow_partial_audio_review" in cfg else "default")
+    rescan_limit = cfg.get("overlap_rescan_limit", 3)
+    if type(rescan_limit) is not int or not 0 <= rescan_limit <= 4:
+        raise ModuleError("InvalidConfig", "overlap_rescan_limit must be an integer from 0 to 4")
+    record_source("overlap_rescan_limit", "config" if "overlap_rescan_limit" in cfg else "default")
+    record_source("speaker_review_weights", "config" if cfg.get("weights") else "default")
 
     record_source("secret_refs", "credentials", sorted(secret_refs))
     record_source("online_flags", "credentials", sorted(online_flags))
@@ -199,6 +204,8 @@ def _resolve_config_view(arguments, api, interface_version):
         "audio_review_provider": audio_review_provider,
         "audio_review_model": audio_review_model,
         "allow_partial_audio_review": allow_partial_audio_review,
+        "overlap_rescan_limit": rescan_limit,
+        "speaker_review_weights": str(cfg.get("weights") or ""),
         **effort_values,
         "llm_routes": llm_routes,
         "secret_refs": secret_refs,

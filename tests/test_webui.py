@@ -1,6 +1,7 @@
 """WebUI: config template diff, option validation, queue/recovery, token, end-to-end with a stub launcher."""
 import http.client
 import json
+import os
 import sys
 import tempfile
 import textwrap
@@ -99,6 +100,29 @@ class Env:
 
 
 class ConfigTests(unittest.TestCase):
+    def test_template_asr_context_is_scoped_without_discarding_custom_terms(self):
+        from modules.official.service_jobs.jobconfig import scope_template
+
+        for path in (ROOT / "experiments/references/configs").glob("episode54.*.local.json"):
+            template = json.loads(path.read_text(encoding="utf-8"))
+            cfg = template["config"]
+            options = cfg["transcribe_options"]
+            options[options.index("--asr-context-file") + 1] = str(
+                ROOT / "experiments/references/togeradi-memory/asr-context-togeradi.txt")
+            cloud = cfg["cloud_asr"]
+            scope_template(template, "togeradi-v1")
+            self.assertIn("context", cloud.get("secondary", cloud))
+            self.assertIn("--asr-context-file", options)
+            scope_template(template, "")
+            self.assertNotIn("content_context", cfg)
+            self.assertNotIn("keyterms", cloud)
+            self.assertNotIn("context", cloud.get("secondary", cloud))
+            self.assertNotIn("--asr-context-file", options)
+            self.assertNotIn("--asr-context-mode", options)
+            cloud["keyterms"] = ["custom"]
+            scope_template(template, "")
+            self.assertEqual(cloud["keyterms"], ["custom"])
+
     def test_default_config_differs_only_in_media(self):
         template = {"config": {"media": "/m", "enrollment": "/e", "cloud_asr": {"concurrency": 1}}, "plan_id": "P"}
         cfg = jc.build_config(template, "/up/media.mp3")
@@ -167,10 +191,13 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(self.e.call("GET", "/", token=None)[0], 200)
 
     def test_default_run_end_to_end(self):
-        up = self.e.upload_media()
-        status, job = self.e.jcall("POST", "/api/jobs", {"media_upload": up, "confirm_cost": True})
-        self.assertEqual(status, 200, job)
-        done = self.e.wait(job["id"], ("completed", "failed"))
+        from unittest.mock import patch
+
+        with patch.dict(os.environ, {"OPT54_CONTENT_CONTEXT": "togeradi-v1"}):
+            up = self.e.upload_media()
+            status, job = self.e.jcall("POST", "/api/jobs", {"media_upload": up, "confirm_cost": True})
+            self.assertEqual(status, 200, job)
+            done = self.e.wait(job["id"], ("completed", "failed"))
         self.assertEqual(done["state"], "completed")
         self.assertEqual(done["quality"], {"status": "WARN"})
         seen = json.loads((self.e.root / "runs/experiments" / ("WEBUI-" + job["id"]) / "seen.json").read_text())
@@ -191,7 +218,8 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(self.e.call("PUT", "/api/upload?kind=glossary&name=%E7%BF%BB%E8%AF%91%E5%AF%B9%E7%85%A7.csv", raw=gl.read_bytes())[0], 200)
         opts = self.e.jcall("GET", "/api/options")[1]
         self.assertEqual([o["name"] for o in opts["enrollments"]], ["default", "alt.json"])
-        self.assertTrue([g for g in opts["glossaries"] if g["default"]][0]["name"] == "翻译对照.csv")
+        self.assertEqual([g["name"] for g in opts["glossaries"] if g["default"]], ["default"])
+        self.assertIn("翻译对照.csv", [g["name"] for g in opts["glossaries"]])
         up = self.e.upload_media()
         _, job = self.e.jcall("POST", "/api/jobs", {"media_upload": up, "confirm_cost": True, "enrollment": "alt.json",
                                                     "glossary": "default", "prompt_version": "v2",
@@ -382,9 +410,9 @@ class ServerTests(unittest.TestCase):
 
         st_html, html_bytes = self.e.call("GET", "/", token=None)
         self.assertEqual(st_html, 200)
-        self.assertIn(b"revExportLang", html_bytes)
+        self.assertNotIn(b"view-review", html_bytes)
         self.assertIn(b"dl-lang", html_bytes)
-        self.assertIn(b"revDlBundle", html_bytes)
+        self.assertNotIn(b' data-a="review"', html_bytes)
         self.assertIn(b"review_bundle", html_bytes)
 
         import io
