@@ -26,6 +26,7 @@ _LATIN_TOKEN_RE = re.compile(r"\b[A-Za-z][A-Za-z0-9'\-]{2,20}\b")
 _QUOTED_TERM_RE = re.compile(r"[『「《]([^』」》\n]{2,24})[』」》]")
 _UNISON_HINT_RE = re.compile(r"(?:フレー|頑張れ|ありがと|こんばん|よろしく)")
 _MIXED_INTERJECTION_RE = re.compile(r"(?:あ\s*そう|あ、そう|おおー|いえーい|イェーイ)")
+_ASR_REPETITION_LOOP_RE = re.compile(r"([ァ-ヴーぁ-ん]{1,3})[\s、。]*(?:\1[\s、。]*){5,}")
 
 _REVIEW_PROMPT_MD = r"""# KoeAxis 字幕自主精校指南（`review_bundle.zip` 专用）
 
@@ -752,6 +753,9 @@ def build_review_bundle_zip(
         if re.search(r"[『「《][^』」》]*$|^[^『「《]*[』」》]", ja):
             pri += 2.5
             reasons.append("quote_balance_check")
+        if _ASR_REPETITION_LOOP_RE.search(ja):
+            pri += 4.2
+            reasons.append("asr_repetition_loop")
 
         if pri >= 1.8:
             scored_candidates.append((pri, cue, reasons, alt))

@@ -384,6 +384,46 @@ def _review_uncertain_speakers(paths, enrollment, weights, track, segments, labe
     return revised
 
 
+def _demote_singleton_local_speakers(
+    track: Any,
+    segments: Sequence[Any],
+    labels: list[CueSpeaker],
+) -> list[CueSpeaker]:
+    """Reassign isolated <2s single-cue attributions to a local-only (absent) member back to detected hosts."""
+    info = getattr(track, "info", None) or {}
+    detected = [str(m) for m in (info.get("detected") or []) if str(m) in (getattr(track, "members", None) or ())]
+    local_map = info.get("local") or {}
+    if not detected or not isinstance(local_map, dict):
+        return labels
+    local_only = {str(m) for m in local_map if str(m) not in detected}
+    if not local_only:
+        return labels
+    by_member: dict[str, list[int]] = {m: [] for m in local_only}
+    for idx, lbl in enumerate(labels):
+        spk = getattr(lbl, "speaker", "")
+        if spk in by_member:
+            by_member[spk].append(idx)
+    members = list(getattr(track, "members", None) or ())
+    det_indices = [members.index(m) for m in detected]
+    revised = list(labels)
+    for member, indices in by_member.items():
+        if len(indices) != 1:
+            continue
+        idx = indices[0]
+        seg = segments[idx]
+        if int(seg.end_time) - int(seg.start_time) >= 2000:
+            continue
+        span_scores = track.span_scores(seg.start_time / 1000.0, seg.end_time / 1000.0)
+        ranked = sorted(((float(span_scores[k]), members[k]) for k in det_indices), reverse=True)
+        if not ranked:
+            continue
+        top_score, top_member = ranked[0]
+        second_score = ranked[1][0] if len(ranked) >= 2 else 0.0
+        margin = max(0.0, top_score - second_score)
+        revised[idx] = CueSpeaker(speaker=top_member, margin=min(margin, UNSURE_MARGIN - 0.01))
+    return revised
+
+
 def _write_speaker_ass(
     work_paths: WorkPaths,
     asr_data: ASRData,
@@ -454,6 +494,7 @@ def _write_speaker_ass(
                             prev_d.end_time -= shift_d
                             cur_d.start_time -= shift_d
         labels = list(assigner.label_cues(segments))
+        labels = _demote_singleton_local_speakers(track, segments, labels)
         explicit_indices: set[int] = set()
         if handoff_cuts == 0:
             for idx, explicit in explicit_by_idx.items():

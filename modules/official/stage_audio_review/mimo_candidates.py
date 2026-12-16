@@ -130,6 +130,14 @@ def _is_rule_only_low_signal(
     return bool(reasons) and all(_is_rule_generated_reason(reason) for reason in reasons) and clean_types <= RULE_SUSPECT_TYPES
 
 
+_ASR_REPETITION_LOOP_RE = re.compile(r"([ァ-ヴーぁ-ん]{1,3})[\s、。]*(?:\1[\s、。]*){5,}")
+
+
+def has_asr_repetition_loop(text: str) -> bool:
+    """Return True when a short 1-3 kana syllable repeats mechanically >=6 times (e.g. humming/stutter hallucination)."""
+    return bool(_ASR_REPETITION_LOOP_RE.search(str(text or "")))
+
+
 def build_manifest_suspect_report(
     translated: dict[str, Any],
     *,
@@ -149,8 +157,13 @@ def build_manifest_suspect_report(
         suspect_types = item.get("suspect_types", [])
         reason_text = str(item.get("suspect_reason", "")).strip()
         original_text = str(item.get("original_subtitle", "")).strip()
+        repetition_loop = has_asr_repetition_loop(original_text)
         has_audio_review_types = suspect_types_need_audio_review(suspect_types)
-        is_suspect = asr_suspect or needs_audio_review or has_audio_review_types or confidence < confidence_threshold
+        is_suspect = asr_suspect or needs_audio_review or has_audio_review_types or repetition_loop or confidence < confidence_threshold
+        if repetition_loop and not reason_text:
+            reason_text = "asr_repetition_loop"
+        elif repetition_loop and "asr_repetition_loop" not in reason_text:
+            reason_text = f"{reason_text}; asr_repetition_loop"
         if filter_rule_only_entities:
             base_low_yield = _should_drop_low_yield(
                 original_text=original_text,
@@ -170,8 +183,8 @@ def build_manifest_suspect_report(
                 confidence=confidence,
             )
         )
-        if is_suspect and not base_low_yield:
-            if filtered_by_rule_only:
+        if is_suspect and (repetition_loop or not base_low_yield):
+            if filtered_by_rule_only and not repetition_loop:
                 filtered_low_signal_count += 1
             else:
                 suspect_ids.append(subtitle_id)

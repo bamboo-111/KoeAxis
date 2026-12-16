@@ -129,6 +129,7 @@ def normalize_asr_data(
     result = _merge_split_spelled_email_cues(result)
     result = _consolidate_tiny_l0_fillers(result, min_duration_ms=params.min_duration_ms)
     _reanchor_split_email_suffix_cues(result)
+    _strip_orphan_singleton_quotes(result)
     return ASRData(result)
 
 
@@ -183,6 +184,40 @@ def _merge_split_spelled_email_cues(segments: list[ASRDataSeg]) -> list[ASRDataS
     return out
 
 
+_QUOTE_PAIRS: tuple[tuple[str, str], ...] = (
+    ("「", "」"),
+    ("『", "』"),
+    ("《", "》"),
+    ("\u201c", "\u201d"),
+)
+
+
+def _strip_orphan_singleton_quotes(segments: list[ASRDataSeg]) -> None:
+    """Remove truly dangling single-sided quotes whose counterpart is absent from adjacent cues."""
+    n = len(segments)
+    for field in ("text", "translated_text"):
+        texts = [str(getattr(seg, field) or "") for seg in segments]
+        for idx, val in enumerate(texts):
+            if not val:
+                continue
+            updated = val
+            for opener, closer in _QUOTE_PAIRS:
+                o_cnt = updated.count(opener)
+                c_cnt = updated.count(closer)
+                if o_cnt == c_cnt:
+                    continue
+                if o_cnt == 0 and c_cnt == 1:
+                    prev_has_open = idx > 0 and texts[idx - 1].count(opener) > texts[idx - 1].count(closer)
+                    if not prev_has_open:
+                        updated = updated.replace(closer, "", 1)
+                elif c_cnt == 0 and o_cnt == 1:
+                    next_has_close = idx + 1 < n and texts[idx + 1].count(closer) > texts[idx + 1].count(opener)
+                    if not next_has_close:
+                        updated = updated.replace(opener, "", 1)
+            if updated != val:
+                setattr(segments[idx], field, updated.strip())
+
+
 def _consolidate_tiny_l0_fillers(segments: list[ASRDataSeg], *, min_duration_ms: int = 500) -> list[ASRDataSeg]:
     """Merge adjacent tiny identical fillers and eliminate sub-500ms flash cues without overlap."""
     if not segments or min_duration_ms <= 0:
@@ -198,13 +233,15 @@ def _consolidate_tiny_l0_fillers(segments: list[ASRDataSeg], *, min_duration_ms:
                 a, b = cur[idx], cur[idx + 1]
                 ka, kb = content_key(a.text), content_key(b.text)
                 gap = b.start_time - a.end_time
+                dur_a = a.end_time - a.start_time
+                dur_b = b.end_time - b.start_time
                 if (
                     ka
                     and ka == kb
                     and len(ka) <= 3
                     and gap <= 50
-                    and (a.end_time - a.start_time) < min_duration_ms
-                    and (b.end_time - b.start_time) < min_duration_ms + 100
+                    and min(dur_a, dur_b) < min_duration_ms
+                    and max(dur_a, dur_b) < min_duration_ms + 100
                 ):
                     za = str(a.translated_text or "").strip()
                     zb = str(b.translated_text or "").strip()
@@ -256,6 +293,56 @@ def _consolidate_tiny_l0_fillers(segments: list[ASRDataSeg], *, min_duration_ms:
                 if borrow > 0:
                     prev.end_time -= borrow
                     seg.start_time -= borrow
+                    dur = seg.end_time - seg.start_time
+        # Multi-hop ripple shift (up to 3 neighbors) into a nearby free gap or spare duration.
+        if dur < min_duration_ms:
+            missing = min_duration_ms - dur
+            for hop in range(1, 4):
+                j = idx + hop
+                if j >= len(cur):
+                    break
+                if cur[j].start_time > cur[j - 1].end_time:
+                    break
+                spare_gap = (cur[j + 1].start_time - cur[j].end_time) if j + 1 < len(cur) else missing
+                spare_dur = max(0, (cur[j].end_time - cur[j].start_time) - min_duration_ms)
+                if spare_gap >= missing:
+                    for k in range(j, idx, -1):
+                        cur[k].start_time += missing
+                        cur[k].end_time += missing
+                    seg.end_time += missing
+                    dur = seg.end_time - seg.start_time
+                    break
+                if spare_dur >= missing:
+                    cur[j].start_time += missing
+                    for k in range(j - 1, idx, -1):
+                        cur[k].start_time += missing
+                        cur[k].end_time += missing
+                    seg.end_time += missing
+                    dur = seg.end_time - seg.start_time
+                    break
+        if dur < min_duration_ms:
+            missing = min_duration_ms - dur
+            for hop in range(1, 4):
+                j = idx - hop
+                if j < 0:
+                    break
+                if cur[j + 1].start_time > cur[j].end_time:
+                    break
+                spare_gap = (cur[j].start_time - cur[j - 1].end_time) if j > 0 else cur[j].start_time
+                spare_dur = max(0, (cur[j].end_time - cur[j].start_time) - min_duration_ms)
+                if spare_gap >= missing:
+                    for k in range(j, idx):
+                        cur[k].start_time -= missing
+                        cur[k].end_time -= missing
+                    seg.start_time -= missing
+                    break
+                if spare_dur >= missing:
+                    cur[j].end_time -= missing
+                    for k in range(j + 1, idx):
+                        cur[k].start_time -= missing
+                        cur[k].end_time -= missing
+                    seg.start_time -= missing
+                    break
     return cur
 
 

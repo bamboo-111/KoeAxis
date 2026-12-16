@@ -854,6 +854,57 @@ def _normalize_script_info_canvas(info: dict[str, str], style_lines: Sequence[st
     return out
 
 
+_DOUBLED_EMAIL_DISPLAY_RE = re.compile(
+    r"^\s*([A-Za-z0-9._+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,})(?:[\s、,，/・]+)\1\s*$",
+    re.IGNORECASE,
+)
+
+
+def _dedupe_doubled_email_line(line: str) -> str:
+    m = _DOUBLED_EMAIL_DISPLAY_RE.fullmatch(line)
+    return m.group(1) if m else line
+
+
+def _estimate_line_em(text: str) -> float:
+    """Estimate horizontal em-width of one ASS line (CJK full-width=1.0, ASCII=0.56, space=0.30)."""
+    clean = re.sub(r"\{[^}]*\}", "", text)
+    total = 0.0
+    for ch in clean:
+        if ch.isspace():
+            total += 0.30
+        elif unicodedata.east_asian_width(ch) in ("W", "F"):
+            total += 1.00
+        else:
+            total += 0.56
+    return total
+
+
+def _fit_wide_ass_text(raw_text: str, *, style_line: str, info: dict[str, str]) -> str:
+    """Deduplicate doubled standalone email lines and apply minimal per-line {\\fsNN} shrink only when overflowing."""
+    if not raw_text:
+        return raw_text
+    base_fs = _style_fontsize(style_line)
+    try:
+        res_x = float(info.get("PlayResX", "1920"))
+    except (TypeError, ValueError):
+        res_x = 1920.0
+    safe_width = max(320.0, res_x * 0.95)
+    parts = [_dedupe_doubled_email_line(p) for p in raw_text.split(r"\N")]
+    if base_fs <= 0:
+        return r"\N".join(parts)
+    out_parts: list[str] = []
+    min_fs = max(18, round(base_fs * 0.55))
+    for part in parts:
+        em = _estimate_line_em(part)
+        est_px = em * base_fs
+        if est_px > safe_width and em > 0:
+            target_fs = max(min_fs, min(int(round(base_fs)) - 1, int(safe_width / em)))
+            out_parts.append(f"{{\\fs{target_fs}}}{part}")
+        else:
+            out_parts.append(part)
+    return r"\N".join(out_parts)
+
+
 def _overlay_margin_v(info: dict[str, str], language_mode: str) -> int:
     """Vertical margin for Layer 1 overlay cues so they stack cleanly above Layer 0 without colliding."""
     try:
@@ -922,9 +973,23 @@ def build_speaker_ass(
             str(getattr(segment, "translated_text", "") or ""),
             language_mode=language_mode,
         )
+        style_line_for_cue = (
+            unison_style_line
+            if (is_unison and unison_style_line)
+            else (
+                styles[speaker]
+                if (not is_unison and speaker in styles)
+                else (
+                    others_style_line
+                    if (not is_unison and speaker == OTHERS_SPEAKER)
+                    else ("Style: " + FALLBACK_STYLE.format(name=DEFAULT_STYLE_NAME))
+                )
+            )
+        )
+        fitted_text = _fit_wide_ass_text(_ass_text(text), style_line=style_line_for_cue, info=info)
         line = (
             f"Dialogue: 0,{_ass_time(int(segment.start_time))},{_ass_time(int(segment.end_time))},{style},{name},"
-            f"0,0,0,,{_ass_text(text)}"
+            f"0,0,0,,{fitted_text}"
         )
         events.append(line)
         sortable.append((int(segment.start_time), int(segment.end_time), 0, line))
@@ -945,9 +1010,19 @@ def build_speaker_ass(
                 str(getattr(ov_seg, "translated_text", "") or ""),
                 language_mode=language_mode,
             )
+            ov_style_line = (
+                styles[ov_spk]
+                if ov_spk in styles
+                else (
+                    others_style_line
+                    if ov_spk == OTHERS_SPEAKER
+                    else ("Style: " + FALLBACK_STYLE.format(name=DEFAULT_STYLE_NAME))
+                )
+            )
+            ov_fitted = _fit_wide_ass_text(_ass_text(ov_text), style_line=ov_style_line, info=info)
             ov_line = (
                 f"Dialogue: 1,{_ass_time(int(ov_seg.start_time))},{_ass_time(int(ov_seg.end_time))},{ov_style},{SPEAKER_OVERLAP_NAME},"
-                f"0,0,{ov_margin_v},,{_ass_text(ov_text)}"
+                f"0,0,{ov_margin_v},,{ov_fitted}"
             )
             sortable.append((int(ov_seg.start_time), int(ov_seg.end_time), 1, ov_line))
         sortable.sort(key=lambda row: (row[0], row[1], row[2]))

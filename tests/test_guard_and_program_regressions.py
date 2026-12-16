@@ -2415,6 +2415,98 @@ class RinaFlashAndGuardRegressionTests(unittest.TestCase):
             self.assertIn("speaker_anchors", prompt)
             self.assertIn("完整编辑自主权", prompt)
 
+    def test_ep61_generalized_engineering_guards(self):
+        from types import SimpleNamespace
+        import numpy as np
+        from modules.official.common.asr_data import ASRData, ASRDataSeg
+        from modules.official.stage_audio_review.mimo_candidates import build_manifest_suspect_report, has_asr_repetition_loop
+        from modules.official.stage_export.operations import _demote_singleton_local_speakers
+        from modules.official.stage_export.speaker_export import CueSpeaker, build_speaker_ass
+        from modules.official.stage_normalize.normalize import normalize_asr_data
+
+        # 1. Symmetric tiny filler merge + multi-hop ripple shift -> zero <500ms cues
+        data = ASRData(
+            [
+                ASRDataSeg("うん", 1000, 1500, "嗯"),
+                ASRDataSeg("うん", 1500, 1720, "嗯"),
+                ASRDataSeg("これで", 1720, 2220, "这样就"),
+                ASRDataSeg("行きましょう", 2220, 2700, "开始吧"),
+                ASRDataSeg("はい", 2700, 3200, "好"),
+                ASRDataSeg("次です", 3600, 4800, "下一句"),
+            ]
+        )
+        norm = normalize_asr_data(data)
+        self.assertTrue(all((s.end_time - s.start_time) >= 500 for s in norm.segments))
+        self.assertIn("うんうん", [s.text for s in norm.segments])
+
+        # 2. Orphan singleton quote stripping in normalize (preserving cross-cue pairs) + doubled email dedupe in ASS export
+        data2 = ASRData(
+            [
+                ASRDataSeg("togeradi@interfm.jp togeradi@interfm.jp", 1000, 3500, "togeradi@interfm.jp togeradi@interfm.jp"),
+                ASRDataSeg("お風呂行こう」とか言って", 4000, 6000, "去洗澡吧」这样说着"),
+                ASRDataSeg("「もしあなたが", 7000, 9000, "「如果你"),
+                ASRDataSeg("試してみて」", 9100, 11000, "试试看吧」"),
+            ]
+        )
+        norm2 = normalize_asr_data(data2)
+        self.assertNotIn("」", norm2.segments[1].text)
+        self.assertNotIn("」", norm2.segments[1].translated_text)
+        # Cross-cue pair stays intact
+        self.assertIn("「", norm2.segments[2].text)
+        self.assertIn("」", norm2.segments[3].text)
+        ass_email = build_speaker_ass(norm2.segments[:1], [CueSpeaker("理名", 0.3)], members=["理名"])
+        self.assertIn(",0,0,0,,togeradi@interfm.jp\\Ntogeradi@interfm.jp", ass_email)
+        self.assertNotIn("togeradi@interfm.jp togeradi@interfm.jp", ass_email)
+
+        # 3. Singleton <2s local-only speaker hallucination is demoted back to detected hosts
+        fake_track = SimpleNamespace(
+            members=["理名", "夕莉", "朱李"],
+            info={"detected": ["理名", "朱李"], "local": {"夕莉": [[793.6, 799.2]]}},
+            span_scores=lambda _s, _e: np.array([0.52, 0.58, 0.45], dtype=np.float32),
+        )
+        segs_loc = [
+            ASRDataSeg("理名です", 1000, 3000, "我是理名"),
+            ASRDataSeg("爆発", 796080, 796930, "爆发"),
+        ]
+        lbls_loc = [CueSpeaker("理名", 0.3), CueSpeaker("夕莉", 0.12)]
+        demoted = _demote_singleton_local_speakers(fake_track, segs_loc, lbls_loc)
+        self.assertEqual(demoted[1].speaker, "理名")
+        self.assertLess(demoted[1].margin, 0.05)
+
+        # 4. Auto local {\fsNN} shrink ONLY on extra-wide lines (normal lines keep zero override tags)
+        wide_segs = [
+            ASRDataSeg("こんにちは", 1000, 2500, "你好"),
+            ASRDataSeg(
+                "そして今週末は広島で開催されるHIROSHIMA CONTI-NeW FeS 2026 トゲナシトゲアリは12月6日",
+                3000,
+                7000,
+                "然后本周末在广岛举办的 HIROSHIMA CONTI-NeW FeS 2026 无刺有刺将于12月6日",
+            ),
+        ]
+        ass_wide = build_speaker_ass(wide_segs, [CueSpeaker("理名", 0.3), CueSpeaker("理名", 0.3)], members=["理名"])
+        self.assertIn(",0,0,0,,你好\\Nこんにちは", ass_wide)
+        self.assertRegex(ass_wide, r"\{\\fs\d+\}然后本周末在广岛举办的")
+
+        # 5. ASR mechanical syllable repetition loop flagged in Stage 1 suspect report
+        self.assertTrue(has_asr_repetition_loop("あ テンテンテンテンテンテンテンテン"))
+        self.assertFalse(has_asr_repetition_loop("そう そう そう"))
+        rep = build_manifest_suspect_report(
+            {
+                "1": {
+                    "original_subtitle": "あ テンテンテンテンテンテンテンテン",
+                    "translated_subtitle": "啊",
+                    "suspect_confidence": 0.99,
+                    "asr_suspect": False,
+                    "needs_audio_review": False,
+                    "suspect_types": [],
+                    "suspect_reason": "",
+                }
+            },
+            confidence_threshold=0.80,
+            filter_rule_only_entities=True,
+        )
+        self.assertEqual(rep[0]["suspect_ids"], ["1"])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

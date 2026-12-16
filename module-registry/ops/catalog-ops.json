@@ -179,14 +179,14 @@
         },
         {
           "path": "modules/official/stage_export/review_bundle.py",
-          "sha256": "fc0fc67a37f6955df4f5d72b659bc4c48fa2f3afc9e70fa74d5f4c9c104dd469"
+          "sha256": "b9f01437783c6ab9886ed377675fd3a1427dd9754bb0d3c4aae7e0b2990ed619"
         }
       ],
       "settings": {
         "role": "entry_web_api",
         "interface_version": "0.2.0-ops"
       },
-      "content_digest": "2e079acb877db92f051c8941d3154c9fefbf2de288aed2cf3476da1757057a72"
+      "content_digest": "af55250e68456b02bb74e0d2c709678bbf8b59c4db35a9a98574bc634cbc1fc6"
     },
     {
       "module_id": "service.jobs",
@@ -325,14 +325,14 @@
         },
         {
           "path": "modules/official/stage_export/review_bundle.py",
-          "sha256": "fc0fc67a37f6955df4f5d72b659bc4c48fa2f3afc9e70fa74d5f4c9c104dd469"
+          "sha256": "b9f01437783c6ab9886ed377675fd3a1427dd9754bb0d3c4aae7e0b2990ed619"
         }
       ],
       "settings": {
         "role": "service_jobs",
         "interface_version": "0.2.0-ops"
       },
-      "content_digest": "2bd72c91fd3e213b80b1c59d9cc83edbcc4a2c43244032ee0c035be9072a5cdb"
+      "content_digest": "1d9d9456ecd80fbc6212034b034639adfe4353287ec39b3c826a90d8353e9e65"
     },
     {
       "module_id": "observe",
