@@ -1,7 +1,9 @@
 """Voice activity detection adapters (pyannote_onnx_v3 and Silero) and silence derivation."""
 from __future__ import annotations
 
+import concurrent.futures
 import logging
+import os
 from pathlib import Path
 from typing import Protocol
 
@@ -108,7 +110,9 @@ class PyannoteONNXV3Adapter:
 
         LOGGER.info("Running pyannote_onnx_v3 VAD on %s", audio_path)
         model = PyannoteONNX(model_name=self.model_name, show_progress=self.show_progress)
-        tracks = list(model.itertracks(str(audio_path), onset=self.onset, offset=self.offset))
+        tracks = self._detect_tracks_fast(model, audio_path)
+        if tracks is None:
+            tracks = list(model.itertracks(str(audio_path), onset=self.onset, offset=self.offset))
         regions = [
             SpeechRegion(float(item["start"]), float(item["stop"]))
             for item in tracks
@@ -119,6 +123,127 @@ class PyannoteONNXV3Adapter:
         regions = normalize_speech_regions(regions, merge_gap_seconds=self.min_silence_duration_ms / 1000.0)
         LOGGER.info("pyannote_onnx_v3 VAD found %d speech regions", len(regions))
         return regions
+
+    def _detect_tracks_fast(self, model, audio_path: Path) -> list[dict] | None:
+        """Run batched multi-session FP32 ORT inference for segmentation-3.0 (numerically identical to itertracks)."""
+        if str(os.environ.get("KOEAXIS_VAD_FAST", "1")).strip().lower() in ("0", "false", "off", "no"):
+            return None
+        if self.model_name != "segmentation-3.0":
+            return None
+        try:
+            import onnxruntime as ort
+        except ImportError:
+            return None
+
+        onnx_path = getattr(getattr(model, "session", None), "_model_path", None)
+        if not onnx_path or not Path(onnx_path).is_file():
+            try:
+                from pyannote_onnx.pyannote_onnx import model_file_download  # type: ignore
+
+                onnx_path = model_file_download("pengzhendong/pyannote-audio", f"{self.model_name}.onnx")
+            except Exception:
+                return None
+
+        try:
+            wav, sr = sf.read(str(audio_path), dtype="float32", always_2d=False)
+            if sr != model.sample_rate:
+                return None
+            if isinstance(wav, np.ndarray) and wav.ndim > 1:
+                wav = wav.mean(axis=1)
+            wav = np.asarray(wav, dtype=np.float32)
+
+            duration = int(model.duration)
+            step = duration // 2
+            windows = list(model.sliding_window(wav, duration, step))
+            if not windows:
+                return []
+
+            n_threads = _resolve_vad_threads()
+            n_workers = min(4, max(1, n_threads), len(windows))
+            batch_size = 8
+            sessions = []
+            for _ in range(n_workers):
+                so = ort.SessionOptions()
+                so.intra_op_num_threads = 1 if n_workers > 1 else n_threads
+                so.inter_op_num_threads = 1
+                so.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+                sessions.append(ort.InferenceSession(str(onnx_path), sess_options=so, providers=["CPUExecutionProvider"]))
+
+            in_name = sessions[0].get_inputs()[0].name
+            win_arr = np.stack([w[1] for w in windows], axis=0)[:, None, :].astype(np.float32, copy=False)
+
+            def _run_shard(args):
+                sess, shard = args
+                outs = []
+                for pos in range(0, len(shard), batch_size):
+                    outs.append(sess.run(None, {in_name: shard[pos : pos + batch_size]})[0])
+                return np.concatenate(outs, axis=0) if outs else np.empty((0, 0, 7), dtype=np.float32)
+
+            if n_workers == 1:
+                raw_outs = _run_shard((sessions[0], win_arr))
+            else:
+                shards = np.array_split(win_arr, n_workers)
+                with concurrent.futures.ThreadPoolExecutor(max_workers=n_workers) as executor:
+                    raw_outs = np.concatenate(list(executor.map(_run_shard, zip(sessions, shards))), axis=0)
+
+            overlap = model.sample2frame(duration - step)
+            overlap_chunk = np.zeros((overlap, model.num_speakers), dtype=np.float64)
+            current_samples = 721
+            is_active = [False] * model.num_speakers
+            start = [0] * model.num_speakers
+            tracks: list[dict] = []
+            n_win = len(windows)
+            for idx, (window_size, _window) in enumerate(windows):
+                ort_outs = np.exp(raw_outs[idx])
+                ort_outs[:, 1] += ort_outs[:, 4] + ort_outs[:, 5]
+                ort_outs[:, 2] += ort_outs[:, 4] + ort_outs[:, 6]
+                ort_outs[:, 3] += ort_outs[:, 5] + ort_outs[:, 6]
+                ort_outs = ort_outs[:, 1:4]
+                ort_outs = model.reorder(overlap_chunk, ort_outs)
+                if idx != 0:
+                    ort_outs[:overlap, :] = (ort_outs[:overlap, :] + overlap_chunk) / 2.0
+                if idx != n_win - 1:
+                    overlap_chunk = ort_outs[-overlap:, :]
+                    ort_outs = ort_outs[:-overlap, :]
+                else:
+                    ort_outs = ort_outs[: model.sample2frame(window_size), :]
+                for speech_probs in ort_outs:
+                    current_samples += 270
+                    for spk_idx, prob in enumerate(speech_probs):
+                        if is_active[spk_idx]:
+                            if prob < self.offset:
+                                tracks.append(
+                                    {
+                                        "speaker": spk_idx,
+                                        "start": round(start[spk_idx] / model.sample_rate, 3),
+                                        "stop": round(current_samples / model.sample_rate, 3),
+                                    }
+                                )
+                                is_active[spk_idx] = False
+                        elif prob > self.onset:
+                            start[spk_idx] = current_samples
+                            is_active[spk_idx] = True
+            for spk_idx in range(model.num_speakers):
+                if is_active[spk_idx]:
+                    tracks.append(
+                        {
+                            "speaker": spk_idx,
+                            "start": round(start[spk_idx] / model.sample_rate, 3),
+                            "stop": round(current_samples / model.sample_rate, 3),
+                        }
+                    )
+            return tracks
+        except Exception as exc:
+            LOGGER.warning("Fast batched PyannoteONNX VAD fell back to itertracks: %s", exc)
+            return None
+
+
+def _resolve_vad_threads() -> int:
+    for key in ("KOEAXIS_CPU_THREADS", "OMP_NUM_THREADS"):
+        raw = str(os.environ.get(key) or "").strip()
+        if raw.isdigit() and int(raw) >= 1:
+            return min(int(raw), os.cpu_count() or 1)
+    return max(1, min(4, os.cpu_count() or 1))
 
 
 def create_vad_adapter(

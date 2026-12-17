@@ -138,6 +138,10 @@ def run_prepare_command(work: Path, media: Path, prepare_options: list[str] | tu
         pyannote_model=getattr(args, "pyannote_onnx_model", "segmentation-3.0"),
     )
     speech_regions = vad.detect(audio_path)
+    write_json_atomic(
+        work_paths.workdir / "vad_speech_regions.json",
+        [[round(float(item.start_time), 3), round(float(item.end_time), 3)] for item in speech_regions],
+    )
     speech_duration = sum(max(0.0, item.end_time - item.start_time) for item in speech_regions)
     LOGGER.info(
         "VAD completed: backend=%s regions=%d speech_s=%.2f coverage=%.3f",

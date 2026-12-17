@@ -21,8 +21,8 @@ from modules.official.service_jobs import jobconfig as jc
 
 DEFAULT_AISTUDIO_BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
 DEFAULT_AISTUDIO_MODEL = "gemini-4-hydrogen"
-DEFAULT_AISTUDIO_CONCURRENCY = 2
-DEFAULT_RELAY_CONCURRENCY = 4
+DEFAULT_AISTUDIO_CONCURRENCY = 6
+DEFAULT_RELAY_CONCURRENCY = 6
 VALID_MODES = ("failover", "aistudio_only", "relay_only")
 MAX_TOTAL_SLOTS = 10
 _SLOT_SUFFIXES = ("",) + tuple(f"_{i}" for i in range(1, 10))

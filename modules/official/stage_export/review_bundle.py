@@ -959,7 +959,7 @@ def _encode_compact_mp3(audio_wav: Path) -> bytes | None:
             [
                 ffmpeg, "-nostdin", "-v", "error",
                 "-i", str(audio_wav),
-                "-ac", "1", "-ar", "16000", "-b:a", "48k",
+                "-ac", "1", "-ar", "16000", "-b:a", "48k", "-compression_level", "7",
                 "-f", "mp3", "pipe:1",
             ],
             stdout=subprocess.PIPE,

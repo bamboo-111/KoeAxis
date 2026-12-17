@@ -141,7 +141,6 @@ class QwenForcedAligner:
 
         LOGGER.info("Aligning %s", transcript_segment.segment_id)
         raw_output = None
-        tokens: list[AlignedToken] = []
         try:
             with measure_operation(
                 "model_inference",
@@ -154,6 +153,29 @@ class QwenForcedAligner:
                 ),
             ):
                 raw_output = self._run_model_align(transcript_segment)
+            return self._finalize_raw_output(transcript_segment, raw_output)
+        except Exception as exc:
+            LOGGER.exception("Alignment failed for %s", transcript_segment.segment_id)
+            return AlignedSegment(
+                segment_id=transcript_segment.segment_id,
+                audio_path=transcript_segment.audio_path,
+                global_start_time=transcript_segment.global_start_time,
+                global_end_time=transcript_segment.global_end_time,
+                text=transcript_segment.text,
+                language=transcript_segment.language,
+                tokens=[],
+                raw_model_output=_sanitize_raw_output(raw_output) if self.keep_raw_model_output else None,
+                status="failed",
+                error=str(exc),
+            )
+        finally:
+            if cleanup:
+                with measure_operation("model_cleanup", component="align", full=False):
+                    _cleanup_torch()
+
+    def _finalize_raw_output(self, transcript_segment: TranscriptSegment, raw_output: Any) -> AlignedSegment:
+        tokens: list[AlignedToken] = []
+        try:
             tokens = _extract_tokens(raw_output, transcript_segment.global_start_time)
             timing_error = validate_aligned_token_timing(
                 tokens,
@@ -211,10 +233,110 @@ class QwenForcedAligner:
                 status="failed",
                 error=str(exc),
             )
-        finally:
-            if cleanup:
-                with measure_operation("model_cleanup", component="align", full=False):
-                    _cleanup_torch()
+
+    def run_segments_batch(
+        self,
+        transcript_segments: Sequence[TranscriptSegment],
+        *,
+        max_batch_size: int = 4,
+        max_duration_ratio: float = 1.6,
+        cleanup: bool = False,
+    ) -> list[AlignedSegment]:
+        """Align a batch of short segments with duration-bucketed left-padded DP decoding."""
+        if self._model is None:
+            raise RuntimeError("Aligner model is not loaded")
+        segs = list(transcript_segments)
+        if not segs:
+            return []
+        decoder = _resolve_align_decoder()
+        can_local_batch = _supports_dp_decoder(self._model)
+        can_proxy_batch = hasattr(self._model, "align_dp_batch") and callable(getattr(self._model, "align_dp_batch"))
+        use_shift = _resolve_shift_ensemble(self._model) if can_local_batch else False
+        if max_batch_size <= 1 or len(segs) <= 1 or decoder != "dp" or use_shift or not (can_local_batch or can_proxy_batch):
+            return [self.run_segment(seg, cleanup=cleanup) for seg in segs]
+
+        zero_penalty = _resolve_dp_zero_penalty()
+        subbin_mode = _resolve_subbin_mode(False)
+        indexed = sorted(
+            enumerate(segs),
+            key=lambda pair: max(0.01, pair[1].global_end_time - pair[1].global_start_time),
+        )
+        buckets: list[list[tuple[int, TranscriptSegment]]] = []
+        current: list[tuple[int, TranscriptSegment]] = []
+        bucket_min_dur = 0.0
+        for idx, seg in indexed:
+            dur = max(0.01, seg.global_end_time - seg.global_start_time)
+            if not current:
+                current = [(idx, seg)]
+                bucket_min_dur = dur
+                continue
+            if len(current) < max_batch_size and dur <= bucket_min_dur * max_duration_ratio:
+                current.append((idx, seg))
+            else:
+                buckets.append(current)
+                current = [(idx, seg)]
+                bucket_min_dur = dur
+        if current:
+            buckets.append(current)
+
+        results: list[AlignedSegment | None] = [None] * len(segs)
+        for bucket in buckets:
+            if len(bucket) == 1:
+                orig_idx, seg = bucket[0]
+                results[orig_idx] = self.run_segment(seg, cleanup=cleanup)
+                continue
+            payload = [
+                {
+                    "segment_id": seg.segment_id,
+                    "audio": seg.audio_path,
+                    "text": seg.text,
+                    "language": seg.language,
+                }
+                for _, seg in bucket
+            ]
+            raw_list: list[Any] | None = None
+            try:
+                with measure_operation(
+                    "model_inference",
+                    component="align",
+                    model=self.model_name,
+                    batch_size=len(bucket),
+                    audio_seconds=round(
+                        sum(max(0.0, seg.global_end_time - seg.global_start_time) for _, seg in bucket),
+                        3,
+                    ),
+                ):
+                    if can_local_batch:
+                        raw_list = align_dp_batch_on_model(
+                            self._model,
+                            payload,
+                            zero_dur_penalty=zero_penalty,
+                            subbin_mode=subbin_mode,
+                            padding_side="left",
+                        )
+                    else:
+                        raw_list = self._model.align_dp_batch(
+                            items=payload,
+                            zero_dur_penalty=zero_penalty,
+                            subbin_mode=subbin_mode,
+                            padding_side="left",
+                        )
+            except Exception as exc:
+                LOGGER.warning("Batched DP alignment failed (%s); falling back to single-segment alignment", exc)
+                raw_list = None
+            if not isinstance(raw_list, list) or len(raw_list) != len(bucket):
+                for orig_idx, seg in bucket:
+                    results[orig_idx] = self.run_segment(seg, cleanup=cleanup)
+                continue
+            for (orig_idx, seg), raw_output in zip(bucket, raw_list):
+                if raw_output is None:
+                    results[orig_idx] = self.run_segment(seg, cleanup=cleanup)
+                else:
+                    results[orig_idx] = self._finalize_raw_output(seg, raw_output)
+        if cleanup:
+            with measure_operation("model_cleanup", component="align", full=False):
+                _cleanup_torch()
+        return [res for res in results if res is not None]
 
     def _run_model_align(self, transcript_segment: TranscriptSegment) -> Any:
         decoder = _resolve_align_decoder()
@@ -227,6 +349,19 @@ class QwenForcedAligner:
                 transcript_segment,
                 zero_dur_penalty=zero_penalty,
                 use_shift_ensemble=use_shift,
+                subbin_mode=subbin_mode,
+            )
+            if dp_output is not None:
+                return dp_output
+        elif decoder == "dp" and hasattr(self._model, "align_dp") and callable(getattr(self._model, "align_dp")):
+            zero_penalty = _resolve_dp_zero_penalty()
+            subbin_mode = _resolve_subbin_mode(False)
+            dp_output = self._model.align_dp(
+                segment_id=transcript_segment.segment_id,
+                audio=transcript_segment.audio_path,
+                text=transcript_segment.text,
+                language=transcript_segment.language,
+                zero_dur_penalty=zero_penalty,
                 subbin_mode=subbin_mode,
             )
             if dp_output is not None:
@@ -660,6 +795,159 @@ def _align_with_dp_decoder(
             for idx, word in enumerate(word_list)
         ]
     }
+
+
+def align_dp_single_on_model(
+    model: Any,
+    *,
+    segment_id: str = "segment",
+    audio: str,
+    text: str,
+    language: str = "Japanese",
+    zero_dur_penalty: float | None = None,
+    subbin_mode: str = "zero",
+) -> dict[str, Any] | None:
+    """Run single-segment DP monotonic alignment directly on a loaded Qwen3ForcedAligner."""
+    if not _supports_dp_decoder(model):
+        return None
+    seg = TranscriptSegment(
+        segment_id=segment_id,
+        audio_path=audio,
+        global_start_time=0.0,
+        global_end_time=0.0,
+        text=text,
+        language=language,
+    )
+    use_shift = _resolve_shift_ensemble(model)
+    return _align_with_dp_decoder(
+        model,
+        seg,
+        zero_dur_penalty=zero_dur_penalty,
+        use_shift_ensemble=use_shift,
+        subbin_mode=subbin_mode,
+    )
+
+
+def align_dp_batch_on_model(
+    model: Any,
+    items: Sequence[dict[str, Any]],
+    *,
+    zero_dur_penalty: float | None = None,
+    subbin_mode: str = "zero",
+    padding_side: str = "left",
+) -> list[dict[str, Any] | None]:
+    """Run left-padded batched single-pass DP alignment on a loaded Qwen3ForcedAligner."""
+    import torch
+
+    if not items:
+        return []
+    if not _supports_dp_decoder(model):
+        return [None] * len(items)
+
+    normalize_audios = _resolve_normalize_audios(model)
+    seg_time_ms = float(model.timestamp_segment_time)
+    ts_token_id = int(model.timestamp_token_id)
+    results: list[dict[str, Any] | None] = [None] * len(items)
+
+    active_indices: list[int] = []
+    texts: list[str] = []
+    word_lists: list[list[str]] = []
+    audios: list[np.ndarray] = []
+    durs_ms: list[float] = []
+
+    for idx, item in enumerate(items):
+        raw_audios = normalize_audios(item["audio"])
+        if not raw_audios:
+            results[idx] = {"tokens": []}
+            continue
+        audio0 = np.asarray(raw_audios[0], dtype=np.float32)
+        if len(audio0) == 0:
+            results[idx] = {"tokens": []}
+            continue
+        word_list, aligner_input_text = model.aligner_processor.encode_timestamp(
+            _prepare_aligner_text(str(item.get("text") or "")),
+            str(item.get("language") or "Japanese"),
+        )
+        if not word_list:
+            results[idx] = {"tokens": []}
+            continue
+        active_indices.append(idx)
+        texts.append(aligner_input_text)
+        word_lists.append(word_list)
+        audios.append(audio0)
+        durs_ms.append(len(audio0) / 16.0)
+
+    if not active_indices:
+        return results
+
+    tokenizer = getattr(model.processor, "tokenizer", None)
+    prev_padding_side = getattr(tokenizer, "padding_side", None) if tokenizer is not None else None
+    inner_model = model.model
+    inputs = None
+    logits = None
+    try:
+        if tokenizer is not None and padding_side:
+            tokenizer.padding_side = padding_side
+        inputs = model.processor(
+            text=texts,
+            audio=audios,
+            return_tensors="pt",
+            padding=True,
+        )
+        inputs = inputs.to(inner_model.device).to(inner_model.dtype)
+        with torch.inference_mode():
+            logits = inner_model.thinker(**inputs).logits
+        resolved_subbin = subbin_mode
+        if os.environ.get("KOEAXIS_ALIGN_SUBBIN", DEFAULT_ALIGN_SUBBIN).strip().lower() == "auto":
+            resolved_subbin = "zero"
+        for batch_pos, orig_idx in enumerate(active_indices):
+            word_list = word_lists[batch_pos]
+            dur_ms = durs_ms[batch_pos]
+            max_bin = min(logits.shape[-1] - 1, max(1, int(math.ceil(dur_ms / seg_time_ms)) + 1))
+            ts_mask = inputs["input_ids"][batch_pos] == ts_token_id
+            ts_logits = logits[batch_pos, ts_mask, : max_bin + 1].detach().to(dtype=torch.float32, device="cpu").numpy()
+            if ts_logits.shape[0] != 2 * len(word_list):
+                LOGGER.warning(
+                    "Batched DP decoder slot mismatch for %s (got %d slots for %d words); item will fallback",
+                    items[orig_idx].get("segment_id", orig_idx),
+                    ts_logits.shape[0],
+                    len(word_list),
+                )
+                results[orig_idx] = None
+                continue
+            if zero_dur_penalty is not None:
+                word_penalties = [float(zero_dur_penalty)] * len(word_list)
+            else:
+                word_penalties = [
+                    0.0 if len(word) <= 1 else DEFAULT_DP_MULTI_CHAR_ZERO_PENALTY for word in word_list
+                ]
+            bins = dp_monotonic_decode_bins(ts_logits, word_zero_penalties=word_penalties)
+            times_ms = refine_subbin_times_ms(
+                bins,
+                ts_logits,
+                seg_time_ms=seg_time_ms,
+                max_ms=dur_ms,
+                mode=resolved_subbin,
+                radius=DEFAULT_ALIGN_SUBBIN_RADIUS,
+            )
+            results[orig_idx] = {
+                "tokens": [
+                    {
+                        "text": word,
+                        "start_time": round(times_ms[2 * w] / 1000.0, 3),
+                        "end_time": round(times_ms[2 * w + 1] / 1000.0, 3),
+                    }
+                    for w, word in enumerate(word_list)
+                ]
+            }
+    finally:
+        if tokenizer is not None and prev_padding_side is not None:
+            tokenizer.padding_side = prev_padding_side
+        if logits is not None:
+            del logits
+        if inputs is not None:
+            del inputs
+    return results
 
 
 def _extract_tokens(raw_output: Any, global_offset: float) -> list[AlignedToken]:

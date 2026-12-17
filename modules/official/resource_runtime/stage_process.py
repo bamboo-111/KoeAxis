@@ -37,6 +37,7 @@ _ALLOWED_ENV_KEYS = frozenset({
     "XDG_CONFIG_HOME", "XDG_DATA_HOME", "OMP_NUM_THREADS", "MKL_NUM_THREADS",
     "OPENBLAS_NUM_THREADS", "NUMEXPR_NUM_THREADS", "VECLIB_MAXIMUM_THREADS",
     "CUDA_VISIBLE_DEVICES", "KOEAXIS_CPU_THREADS", "KOEAXIS_ALIGN_BF16_STORAGE", "KOEAXIS_LEGACY_ROOT",
+    "KOEAXIS_ALIGN_DECODER", "KOEAXIS_ALIGN_DP_ZERO_PENALTY", "KOEAXIS_ALIGN_SHIFT_ENSEMBLE", "KOEAXIS_ALIGN_SUBBIN",
     "OPT54_CONTENT_CONTEXT", "KOEAXIS_GLOSSARY", "KOEAXIS_PROMPT_VERSION", "KOEAXIS_CUSTOM_PROMPT",
 })
 
@@ -348,6 +349,12 @@ class ModelProxy:
 
     def align(self, **kwargs):
         return self._worker.call("align", kwargs=kwargs)
+
+    def align_dp(self, **kwargs):
+        return self._worker.call("align_dp", kwargs=kwargs)
+
+    def align_dp_batch(self, **kwargs):
+        return self._worker.call("align_dp_batch", kwargs=kwargs)
 
     def transcribe(self, **kwargs):
         return self._worker.call("transcribe", kwargs=kwargs)

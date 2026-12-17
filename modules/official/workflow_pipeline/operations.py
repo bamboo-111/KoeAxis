@@ -348,8 +348,15 @@ def _should_prefetch_speaker(config, config_view, api):
     if isinstance(cloud, dict) and cloud.get("backend") == "local":
         return False
     if isinstance(view_entries, dict) and isinstance(view_entries.get("secret_refs"), dict):
-        return bool((view_entries["secret_refs"].get("QIANWEN_API_KEY") or {}).get("present"))
-    return bool(os.environ.get("QIANWEN_API_KEY", "").strip())
+        refs = view_entries["secret_refs"]
+        return bool(
+            (refs.get("QIANWEN_API_KEY") or {}).get("present")
+            or (refs.get("ELEVENLABS_API_KEY") or {}).get("present")
+        )
+    return bool(
+        os.environ.get("QIANWEN_API_KEY", "").strip()
+        or os.environ.get("ELEVENLABS_API_KEY", "").strip()
+    )
 
 
 _STAGE_ORDER = (

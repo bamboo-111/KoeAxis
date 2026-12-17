@@ -22,7 +22,7 @@ from modules.official.provider_text_llm.telemetry import (
 )
 
 ROOT = Path(__file__).resolve().parents[3]
-WORKERS = 4
+WORKERS = 6
 BATCH_SIZE = 5
 MAX_TOKENS = 16384
 TEMPERATURE = 0.0

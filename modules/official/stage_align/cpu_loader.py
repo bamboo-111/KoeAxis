@@ -1,23 +1,39 @@
 """CPU model loading, BF16 storage streaming, and resource validation for official `stage.align`."""
 from __future__ import annotations
 
+import ctypes
 import gc
 import hashlib
+import json
+import logging
 import os
 import sys
+import tempfile
 from pathlib import Path
 
 from host.contracts import ModuleError
 from modules.official.common import model_runtime, vendor_qwen
+
+LOGGER = logging.getLogger(__name__)
 
 _STREAM_CHECKPOINT_SHA = "47831d0e82f96b20e9034dba01a075ee06436654719f6a68289e49f1b65ce0e7"
 _STREAM_CONFIG_SHA = "d616c65d46c4b90bdc651b0a0963ea932732241140f337f9bb6b0335a9c8ef09"
 _STREAM_PARAMETER_COUNT = 708
 _GATHER_EMBEDDING_SHAPE = (152064, 1024)
 _STREAM_BUFFERS = {
-    "thinker.audio_tower.positional_embedding.positional_embedding": "073cb4d5ea3171abc96e9111ee28afb75f461a7b04f2d3ceef28ded059c8ecc7",
-    "thinker.model.rotary_emb.inv_freq": "138c99b109d7affbfba059e435670918fe4531bce4709b6e86f3f22f7ef80f6e",
+    "thinker.audio_tower.positional_embedding.positional_embedding": (
+        "073cb4d5ea3171abc96e9111ee28afb75f461a7b04f2d3ceef28ded059c8ecc7",
+        "6bd3feb3adfbc3f238b71fcc1d212c2a89836b2b3fc09743e7467b5daec0da86",
+    ),
+    "thinker.model.rotary_emb.inv_freq": (
+        "138c99b109d7affbfba059e435670918fe4531bce4709b6e86f3f22f7ef80f6e",
+    ),
 }
+_STREAM_BUFFER_SHAPES = {
+    "thinker.audio_tower.positional_embedding.positional_embedding": (1500, 1024),
+    "thinker.model.rotary_emb.inv_freq": (64,),
+}
+_STREAM_BUFFER_MAX_ABS_TOL = 1e-5
 
 
 def resource_device(resources=None) -> str:
@@ -84,6 +100,43 @@ def _file_sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
+def _file_sha256_cached(path: Path) -> str:
+    """Return SHA256 using stat-verified (dev, ino, size, mtime_ns) sidecar cache to avoid re-hashing 1.75GB weights."""
+    resolved = Path(path).resolve()
+    st = resolved.stat()
+    stat_sig = [int(st.st_dev), int(st.st_ino), int(st.st_size), int(st.st_mtime_ns)]
+    cache_name = f".koeaxis_sha256_{hashlib.sha256(str(resolved).encode('utf-8')).hexdigest()[:16]}.json"
+    candidates = [
+        resolved.with_name(resolved.name + ".koeaxis.sha256.json"),
+        Path(tempfile.gettempdir()) / cache_name,
+    ]
+    for cand in candidates:
+        if not cand.is_file():
+            continue
+        try:
+            cached = json.loads(cand.read_text(encoding="utf-8"))
+            if (
+                isinstance(cached, dict)
+                and cached.get("stat") == stat_sig
+                and isinstance(cached.get("sha256"), str)
+                and len(cached["sha256"]) == 64
+            ):
+                return str(cached["sha256"])
+        except (OSError, ValueError):
+            continue
+    digest = _file_sha256(resolved)
+    payload = json.dumps({"stat": stat_sig, "sha256": digest}, ensure_ascii=True) + "\n"
+    for cand in candidates:
+        try:
+            tmp = cand.with_name(cand.name + f".{os.getpid()}.tmp")
+            tmp.write_text(payload, encoding="utf-8", newline="\n")
+            os.replace(tmp, cand)
+            break
+        except OSError:
+            continue
+    return digest
+
+
 def _stream_storage_eligible(model, bf16_storage: str | None = None) -> bool:
     """Only enable for the exact checkpoint and config measured for equivalence."""
     setting = os.environ.get("KOEAXIS_ALIGN_BF16_STORAGE", "1") if bf16_storage is None else bf16_storage
@@ -94,11 +147,50 @@ def _stream_storage_eligible(model, bf16_storage: str | None = None) -> bool:
     path = Path(model.model_name)
     try:
         return (
-            _file_sha256(path / "config.json") == _STREAM_CONFIG_SHA
-            and _file_sha256(path / "model.safetensors") == _STREAM_CHECKPOINT_SHA
+            _file_sha256_cached(path / "config.json") == _STREAM_CONFIG_SHA
+            and _file_sha256_cached(path / "model.safetensors") == _STREAM_CHECKPOINT_SHA
         )
     except OSError:
         return False
+
+
+def _validate_stream_buffer(name: str, value, torch) -> bool:
+    """Validate float32 non-checkpoint buffers across OS/ISA libm 1-ULP variations."""
+    expected_hashes = _STREAM_BUFFERS.get(name)
+    expected_shape = _STREAM_BUFFER_SHAPES.get(name)
+    if expected_hashes is None or expected_shape is None:
+        return False
+    if value.dtype != torch.float32 or tuple(value.shape) != expected_shape:
+        return False
+    arr = value.detach().cpu().contiguous().numpy()
+    if hashlib.sha256(arr.tobytes()).hexdigest() in expected_hashes:
+        return True
+    import numpy as np
+
+    if not np.all(np.isfinite(arr)):
+        return False
+    if name == "thinker.audio_tower.positional_embedding.positional_embedding":
+        length, channels = expected_shape
+        half = channels // 2
+        log_inc = np.log(10000.0) / (half - 1)
+        inv_ts = np.exp(-log_inc * np.arange(half, dtype=np.float64))
+        scaled = np.arange(length, dtype=np.float64)[:, None] * inv_ts[None, :]
+        ref = np.concatenate([np.sin(scaled), np.cos(scaled)], axis=1).astype(np.float32)
+        return float(np.max(np.abs(arr - ref))) <= _STREAM_BUFFER_MAX_ABS_TOL
+    if name == "thinker.model.rotary_emb.inv_freq":
+        head_dim = expected_shape[0] * 2
+        ref = (1.0 / (1000000.0 ** (np.arange(0, head_dim, 2, dtype=np.float64) / head_dim))).astype(np.float32)
+        return float(np.max(np.abs(arr - ref))) <= _STREAM_BUFFER_MAX_ABS_TOL
+    return False
+
+
+def _trim_linux_heap() -> None:
+    if not sys.platform.startswith("linux"):
+        return
+    try:
+        ctypes.CDLL("libc.so.6").malloc_trim(0)
+    except Exception:
+        pass
 
 
 def _stream_float32_parameters(model, torch) -> None:
@@ -107,14 +199,15 @@ def _stream_float32_parameters(model, torch) -> None:
     from torch.nn.utils import parametrize
     from transformers import PreTrainedModel
 
-    buffers = {}
+    seen_buffers: set[str] = set()
     for name, value in model.named_buffers():
         if value.is_floating_point():
             if value.dtype != torch.float32:
                 raise ModuleError("InvalidModel", "unexpected floating buffer dtype")
-            raw = value.detach().cpu().contiguous().numpy().tobytes()
-            buffers[name] = hashlib.sha256(raw).hexdigest()
-    if buffers != _STREAM_BUFFERS:
+            if not _validate_stream_buffer(name, value, torch):
+                raise ModuleError("InvalidModel", "float32 alignment buffers differ from validated baseline")
+            seen_buffers.add(name)
+    if seen_buffers != set(_STREAM_BUFFERS):
         raise ModuleError("InvalidModel", "float32 alignment buffers differ from validated baseline")
 
     class Float32Parameter(nn.Module):
@@ -402,6 +495,8 @@ def load_cpu_model(model, *, asr: bool = False, bf16_storage: str | None = None)
         "cache_dir": model.model_cache_dir,
         "local_files_only": model.local_files_only,
     }
+    if stream:
+        kwargs["low_cpu_mem_usage"] = True
     if getattr(model, "_stage_attn_implementation", None):
         kwargs["attn_implementation"] = model._stage_attn_implementation
     if asr:
@@ -426,13 +521,18 @@ def load_cpu_model(model, *, asr: bool = False, bf16_storage: str | None = None)
                         _gather_bf16_embedding(loaded.model, torch)
                 elif setting == "2":
                     _gather_bf16_embedding(loaded.model, torch)
+                gc.collect()
+                _trim_linux_heap()
             except ModuleError as exc:
                 if exc.error.get("category") != "InvalidModel":
                     raise
+                LOGGER.warning("BF16 streaming storage validation failed (%s); falling back to float32", exc)
                 loaded = None
                 fallback = True
             if fallback:
                 gc.collect()
+                _trim_linux_heap()
+                kwargs.pop("low_cpu_mem_usage", None)
                 kwargs["dtype"] = torch.float32
                 loaded = factory.from_pretrained(model.model_name, **kwargs)
         model._model = loaded

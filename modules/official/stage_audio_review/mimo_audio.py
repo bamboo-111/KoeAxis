@@ -1,13 +1,59 @@
 """Glossary filtering and nearby WAV clip extraction for official audio review."""
 from __future__ import annotations
 
+import io
+import os
 import re
+import shutil
+import subprocess
 import wave
 from pathlib import Path
 from typing import Any
 
 from modules.official.common.storage import ensure_directory
 from modules.official.resources_llm.glossary import read_glossary
+
+
+def _write_audio_clip_from_pcm(
+    clips_dir: Path,
+    stem: str,
+    params: Any,
+    frames: bytes,
+) -> Path:
+    """Write clip as compact 16kHz mono 48kbps MP3 when ffmpeg is available, else PCM WAV."""
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as target:
+        target.setparams(params)
+        target.writeframes(frames)
+    wav_bytes = buf.getvalue()
+
+    pref = str(os.environ.get("KOEAXIS_AUDIO_REVIEW_FORMAT", "mp3")).strip().lower()
+    ffmpeg = shutil.which("ffmpeg") if pref == "mp3" else None
+    if ffmpeg:
+        try:
+            proc = subprocess.run(
+                [
+                    ffmpeg, "-nostdin", "-v", "error",
+                    "-f", "wav", "-i", "pipe:0",
+                    "-ac", "1", "-ar", "16000", "-b:a", "48k",
+                    "-f", "mp3", "pipe:1",
+                ],
+                input=wav_bytes,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                timeout=30,
+                check=True,
+            )
+            if proc.stdout:
+                mp3_path = clips_dir / f"{stem}.mp3"
+                mp3_path.write_bytes(proc.stdout)
+                return mp3_path
+        except Exception:
+            pass
+
+    wav_path = clips_dir / f"{stem}.wav"
+    wav_path.write_bytes(wav_bytes)
+    return wav_path
 
 
 def load_glossary(path: Path | None) -> list[dict[str, str]]:
@@ -232,7 +278,6 @@ def write_nearby_audio_clip(
     local_start_s = max(0.0, (min_start_ms - segment_global_start_ms) / 1000.0 - padding_s)
     local_end_s = max(local_start_s + 0.2, (max_end_ms - segment_global_start_ms) / 1000.0 + padding_s)
 
-    clip_path = clips_dir / f"subtitle_{subtitle_id}_nearby.wav"
     with wave.open(str(audio_path), "rb") as source:
         frame_rate = source.getframerate()
         total_frames = source.getnframes()
@@ -242,9 +287,7 @@ def write_nearby_audio_clip(
         frames = source.readframes(end_frame - start_frame)
         params = source.getparams()
 
-    with wave.open(str(clip_path), "wb") as target:
-        target.setparams(params)
-        target.writeframes(frames)
+    clip_path = _write_audio_clip_from_pcm(clips_dir, f"subtitle_{subtitle_id}_nearby", params, frames)
 
     duration_s = (end_frame - start_frame) / max(frame_rate, 1)
     return clip_path, {
@@ -363,8 +406,6 @@ def write_time_range_audio_clip(
     ensure_directory(clips_dir)
     local_start_s = max(0.0, (start_ms - segment_start_ms) / 1000.0)
     local_end_s = max(local_start_s + 0.2, (end_ms - segment_start_ms) / 1000.0)
-    clip_path = clips_dir / f"{clip_name}.wav"
-
     with wave.open(str(audio_path), "rb") as source:
         frame_rate = source.getframerate()
         total_frames = source.getnframes()
@@ -374,9 +415,7 @@ def write_time_range_audio_clip(
         frames = source.readframes(end_frame - start_frame)
         params = source.getparams()
 
-    with wave.open(str(clip_path), "wb") as target:
-        target.setparams(params)
-        target.writeframes(frames)
+    clip_path = _write_audio_clip_from_pcm(clips_dir, clip_name, params, frames)
 
     global_start_s = segment_start_ms / 1000.0 + start_frame / max(frame_rate, 1)
     global_end_s = segment_start_ms / 1000.0 + end_frame / max(frame_rate, 1)

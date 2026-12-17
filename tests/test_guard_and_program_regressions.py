@@ -2565,6 +2565,263 @@ class RinaFlashAndGuardRegressionTests(unittest.TestCase):
             self.assertIn("官方歌词", agents_md)
             self.assertIn("Layer 1", agents_md)
 
+    def test_batch1_server_perf_optimizations(self):
+        import wave
+        import numpy as np
+        from modules.official.service_jobs import llm_routes_store
+        from modules.official.stage_audio_review import mimo_audio
+        from modules.official.stage_proofread_realign.realign import _clear_punctuation_only_realign_flags
+        from modules.official.stage_speaker import voiceprint
+
+        # 1. Default AI Studio / relay concurrency raised to 6
+        self.assertEqual(llm_routes_store.DEFAULT_AISTUDIO_CONCURRENCY, 6)
+        self.assertEqual(llm_routes_store.DEFAULT_RELAY_CONCURRENCY, 6)
+
+        # 2. Same-reading homophone edits skip forced realignment while true phonetic edits stay pending
+        manifest = {
+            "1": {
+                "original_subtitle": "理名さん、夕莉さん",
+                "needs_realign": True,
+                "proofread_history": [{"changes": {"original_subtitle": {"before": "理名さん、由里さん", "after": "理名さん、夕莉さん"}}}],
+            },
+            "2": {
+                "original_subtitle": "柴那典さん",
+                "needs_realign": True,
+                "proofread_history": [{"changes": {"original_subtitle": {"before": "柴田元子さん", "after": "柴那典さん"}}}],
+            },
+        }
+        _clear_punctuation_only_realign_flags(manifest)
+        self.assertFalse(manifest["1"]["needs_realign"])
+        self.assertEqual(manifest["1"]["realign_method"], "same-reading")
+        self.assertTrue(manifest["2"]["needs_realign"])
+
+        # 3. Nearby & time-range audio clips write compact MP3 (when ffmpeg exists) and fall back to WAV when forced
+        with tempfile.TemporaryDirectory() as td:
+            wav_p = Path(td) / "audio.wav"
+            with wave.open(str(wav_p), "wb") as wf:
+                wf.setnchannels(1)
+                wf.setsampwidth(2)
+                wf.setframerate(16000)
+                wf.writeframes((np.sin(np.linspace(0, 200, 32000)) * 8000).astype("<i2").tobytes())
+            clips = Path(td) / "clips"
+            clip_p, meta = mimo_audio.write_time_range_audio_clip(
+                clip_name="t1", audio_path=wav_p, clips_dir=clips, start_ms=0, end_ms=1500
+            )
+            self.assertTrue(clip_p.is_file())
+            self.assertGreater(meta["duration_s"], 1.0)
+            if shutil.which("ffmpeg"):
+                self.assertEqual(clip_p.suffix, ".mp3")
+                self.assertLess(clip_p.stat().st_size, 20000)
+
+        # 4. Silence windows in window_embeddings emit exact zero vectors without calling model on silent frames
+        calls = []
+
+        class _FakeModel:
+            def __call__(self, batch):
+                import torch
+                calls.append(len(batch))
+                return torch.ones((len(batch), 4), dtype=torch.float32)
+
+        # 2.0s audio: first 1.0s digital silence, next 1.0s non-silent tone (win=0.75, hop=0.4 -> 4 windows)
+        sr = voiceprint.SAMPLE_RATE
+        sig = np.concatenate([np.zeros(sr, dtype=np.float32), np.full(sr, 0.1, dtype=np.float32)])
+        emb = voiceprint.window_embeddings(sig, _FakeModel(), win=0.75, hop=0.4, device="cpu", silence_rms=1e-3)
+        self.assertEqual(emb.shape[0], 4)
+        self.assertTrue(np.allclose(emb[0], 0.0))  # 0.00..0.75s is pure silence -> skipped
+        self.assertGreater(float(np.linalg.norm(emb[-1])), 0.99)
+        self.assertLess(sum(calls), 4)
+
+    def test_batch2_align_and_realign_zero_quant_optimizations(self):
+        import numpy as np
+        import torch
+        from modules.official.common.models import TranscriptSegment
+        from modules.official.stage_align.aligner import QwenForcedAligner
+        from modules.official.stage_align.cpu_loader import _validate_stream_buffer
+        from modules.official.stage_proofread_realign.realign import _prefetch_batched_short_realign
+
+        # 1. Cross-platform libm 1-ULP buffer validation passes exact & 1-ULP shifted sinusoidal buffers, rejects corrupted ones
+        length, channels = 1500, 1024
+        half = channels // 2
+        log_inc = np.log(10000.0) / (half - 1)
+        inv_ts = np.exp(-log_inc * np.arange(half, dtype=np.float64))
+        scaled = np.arange(length, dtype=np.float64)[:, None] * inv_ts[None, :]
+        ref_pos = torch.from_numpy(np.concatenate([np.sin(scaled), np.cos(scaled)], axis=1).astype(np.float32))
+        pos_name = "thinker.audio_tower.positional_embedding.positional_embedding"
+        self.assertTrue(_validate_stream_buffer(pos_name, ref_pos, torch))
+        self.assertTrue(_validate_stream_buffer(pos_name, ref_pos + 5e-7, torch))
+        self.assertFalse(_validate_stream_buffer(pos_name, ref_pos + 1e-3, torch))
+        self.assertFalse(_validate_stream_buffer(pos_name, ref_pos.to(torch.bfloat16), torch))
+        bad_nan = ref_pos.clone()
+        bad_nan[0, 0] = float("nan")
+        self.assertFalse(_validate_stream_buffer(pos_name, bad_nan, torch))
+
+        inv_name = "thinker.model.rotary_emb.inv_freq"
+        ref_inv = torch.from_numpy((1.0 / (1000000.0 ** (np.arange(0, 128, 2, dtype=np.float64) / 128.0))).astype(np.float32))
+        self.assertTrue(_validate_stream_buffer(inv_name, ref_inv, torch))
+        self.assertFalse(_validate_stream_buffer(inv_name, ref_inv * 2.0, torch))
+
+        # 2. Isolated proxy (align_dp / align_dp_batch) runs DP decoder instead of falling back to argmax align()
+        dp_calls = []
+        batch_calls = []
+        argmax_calls = []
+
+        class _FakeIsolatedProxy:
+            def align_dp(self, **kwargs):
+                dp_calls.append(kwargs)
+                return {"tokens": [{"text": kwargs["text"], "start_time": 0.1, "end_time": 0.9}]}
+
+            def align_dp_batch(self, *, items, zero_dur_penalty=None, subbin_mode="zero", padding_side="left"):
+                batch_calls.append((len(items), padding_side, [x["segment_id"] for x in items]))
+                out = []
+                for it in items:
+                    if it["segment_id"] == "fallback_item":
+                        out.append(None)
+                    else:
+                        out.append({"tokens": [{"text": it["text"], "start_time": 0.1, "end_time": 0.9}]})
+                return out
+
+            def align(self, **kwargs):
+                argmax_calls.append(kwargs)
+                return [{"text": kwargs["text"], "start_time": 0.1, "end_time": 0.9}]
+
+        aligner = QwenForcedAligner("dummy", device="cpu")
+        aligner._model = _FakeIsolatedProxy()
+        seg1 = TranscriptSegment("s1", "a.wav", 10.0, 12.0, "テスト", "Japanese")
+        res1 = aligner.run_segment(seg1, cleanup=False)
+        self.assertEqual(res1.status, "completed")
+        self.assertEqual(len(dp_calls), 1)
+        self.assertEqual(len(argmax_calls), 0)
+
+        # 3. run_segments_batch buckets by duration, preserves original order, and falls back single None item safely
+        segs = [
+            TranscriptSegment("long_short", "a.wav", 0.0, 4.0, "長め", "Japanese"),
+            TranscriptSegment("tiny_a", "b.wav", 0.0, 2.0, "短い", "Japanese"),
+            TranscriptSegment("fallback_item", "c.wav", 0.0, 2.2, "回退", "Japanese"),
+            TranscriptSegment("tiny_b", "d.wav", 0.0, 2.1, "同じ", "Japanese"),
+        ]
+        batch_res = aligner.run_segments_batch(segs, max_batch_size=4, cleanup=False)
+        self.assertEqual([r.segment_id for r in batch_res], ["long_short", "tiny_a", "fallback_item", "tiny_b"])
+        self.assertTrue(all(r.status == "completed" for r in batch_res))
+        self.assertEqual(len(batch_calls), 1)
+        self.assertEqual(batch_calls[0][1], "left")
+        self.assertEqual(len(batch_calls[0][2]), 3)  # 2.0, 2.1, 2.2 bucketed together; 4.0 > 2.0*1.6 runs single
+        self.assertEqual(len(dp_calls), 3)  # initial seg1 + single long_short + fallback_item
+
+        # 4. _prefetch_batched_short_realign only batches short clips <= 6.5s and skips > 6.5s clips
+        with tempfile.TemporaryDirectory() as td:
+            wav_p = Path(td) / "src.wav"
+            with wave.open(str(wav_p), "wb") as wf:
+                wf.setnchannels(1)
+                wf.setsampwidth(2)
+                wf.setframerate(16000)
+                wf.writeframes(np.zeros(16000 * 15, dtype="<i2").tobytes())
+            pending = [
+                ("1", {"start_time": 1000, "end_time": 2500, "original_subtitle": "短い一"}),
+                ("2", {"start_time": 3000, "end_time": 4600, "original_subtitle": "短い二"}),
+                ("3", {"start_time": 5000, "end_time": 12000, "original_subtitle": "長すぎる文"}),
+            ]
+            pre = _prefetch_batched_short_realign(
+                aligner, wav_p, Path(td) / "diag", pending, language="Japanese", padding_ms=800
+            )
+            self.assertEqual(set(pre.keys()), {"1", "2"})
+            self.assertNotIn("3", pre)
+
+    def test_batch3_vad_speaker_quality_and_prefetch_optimizations(self):
+        from modules.official.common.models import WorkPaths
+        from modules.official.quality.content_quality import Cue, _compare_stages
+        from modules.official.quality.final_quality import (
+            _pre_export_gate_signature,
+            _write_pre_export_gate_signature,
+            require_quality_gate_before_formal_output,
+        )
+        from modules.official.workflow_pipeline.operations import _should_prefetch_speaker
+
+        # 1. _should_prefetch_speaker enables speaker prefetch for ElevenLabs-only cloud ASR too
+        fake_api = SimpleNamespace(declaration={"calls": ["stage.speaker/start_bound", "stage.speaker/collect_bound"]})
+        cfg = {"device": "cpu", "parallel_speaker": True, "cloud_asr": {"backend": "cloud"}}
+        view_el = {
+            "entries": {
+                "stage_isolation": True,
+                "secret_refs": {"ELEVENLABS_API_KEY": {"present": True}, "QIANWEN_API_KEY": {"present": False}},
+            }
+        }
+        view_none = {
+            "entries": {
+                "stage_isolation": True,
+                "secret_refs": {"ELEVENLABS_API_KEY": {"present": False}, "QIANWEN_API_KEY": {"present": False}},
+            }
+        }
+        self.assertTrue(_should_prefetch_speaker(cfg, view_el, fake_api))
+        self.assertFalse(_should_prefetch_speaker(cfg, view_none, fake_api))
+
+        # 2. _compare_stages indexed lookup preserves short-response shift, missing unique text, and exact retention
+        src = [
+            Cue("はい", 1000, 1400, "s1"),
+            Cue("今日は晴れですね。", 2000, 4000, "s2"),
+            Cue("珍奇な固有名詞", 5000, 6200, "s3"),
+        ]
+        tgt_shifted = [
+            Cue("はい", 9000, 9400, "t1"),  # shifted far outside 500ms window
+            Cue("今日は晴れですね。", 2000, 4000, "t2"),
+        ]
+        comp = _compare_stages("split", src, "proofread", tgt_shifted)
+        issue_types = {it["type"] for it in comp["issues"]}
+        self.assertIn("short_response_timing_shifted", issue_types)
+        self.assertIn("missing_unique_text", issue_types)
+
+        comp_exact = _compare_stages("split", src, "proofread", src)
+        self.assertEqual(comp_exact["content_retention"], 1.0)
+        self.assertEqual(comp_exact["issues"], [])
+
+        # 3. Pre-export quality gate signature reuses cached PASS when inputs unchanged, re-runs when mutated
+        with tempfile.TemporaryDirectory() as td:
+            wp = WorkPaths.from_workdir(Path(td))
+            wp.final_quality_report.parent.mkdir(parents=True, exist_ok=True)
+            wp.transcript_manifest.write_text("[]\n", encoding="utf-8", newline="\n")
+            wp.final_quality_report.write_text('{"status": "PASS"}\n', encoding="utf-8", newline="\n")
+            _write_pre_export_gate_signature(wp, status="PASS")
+            with patch("modules.official.quality.final_quality.run_quality_gate") as mock_gate:
+                code = require_quality_gate_before_formal_output(wp)
+                self.assertEqual(code, 0)
+                mock_gate.assert_not_called()
+            # Mutate input file -> signature mismatch must trigger full run_quality_gate
+            wp.transcript_manifest.write_text('[{"text": "changed"}]\n', encoding="utf-8", newline="\n")
+            with patch("modules.official.quality.final_quality.run_quality_gate", return_value=(0, {"status": "PASS"})) as mock_gate:
+                code = require_quality_gate_before_formal_output(wp)
+                self.assertEqual(code, 0)
+                mock_gate.assert_called_once()
+
+    def test_batch4_vad_speaker_skip_and_sha256_cache(self):
+        import numpy as np
+        from modules.official.stage_align.cpu_loader import _file_sha256_cached
+        from modules.official.stage_speaker import voiceprint
+
+        # 1. VAD speech_regions mask skips non-speech gaps outside +-0.5s pad while keeping all speech windows intact
+        # 10s audio, speech only in [0.0, 2.0] and [7.0, 10.0] (50% coverage >= 20%)
+        mask = voiceprint._vad_active_window_mask(
+            47, win=0.75, hop=0.2, speech_regions=[(0.0, 2.0), (7.0, 10.0)], pad_s=0.5
+        )
+        self.assertIsNotNone(mask)
+        assert mask is not None
+        self.assertTrue(bool(mask[0]))      # [0.0, 0.75] inside speech
+        self.assertFalse(bool(mask[20]))    # [4.0, 4.75] well outside [0, 2.5] and [6.5, 10]
+        self.assertTrue(bool(mask[-1]))     # tail inside speech
+        # Degenerate tiny coverage (< 20%) falls back to None (run all windows safely)
+        self.assertIsNone(voiceprint._vad_active_window_mask(100, win=0.75, hop=0.2, speech_regions=[(1.0, 1.5)]))
+
+        # 2. _file_sha256_cached returns identical digest on cache hit and invalidates immediately when file changes
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "weights.bin"
+            p.write_bytes(b"hello-world-checkpoint-v1")
+            h1 = _file_sha256_cached(p)
+            with patch("modules.official.stage_align.cpu_loader._file_sha256", side_effect=AssertionError("should hit cache")):
+                h2 = _file_sha256_cached(p)
+            self.assertEqual(h1, h2)
+            # Mutate content & size -> must recompute instead of serving stale cache
+            p.write_bytes(b"hello-world-checkpoint-v2-modified")
+            h3 = _file_sha256_cached(p)
+            self.assertNotEqual(h1, h3)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

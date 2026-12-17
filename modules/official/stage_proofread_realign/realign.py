@@ -2,13 +2,15 @@
 from __future__ import annotations
 
 import argparse
+import os
 import wave
 from pathlib import Path
 from time import perf_counter
 from typing import Any
 
-from modules.official.common.models import TranscriptSegment, WorkPaths
+from modules.official.common.models import AlignedSegment, TranscriptSegment, WorkPaths
 from modules.official.common.storage import read_json, write_json_atomic
+from modules.official.common.text_utils import to_kana_reading
 from modules.official.provider_mfa.mfa_environment import detect_mfa_environment
 from modules.official.provider_mfa.mfa_runner import (
     prefetch_local_mfa_alignments,
@@ -143,6 +145,20 @@ def run_proofread_realign_stage(
             )
             try:
                 aligner.load()
+                language = str(getattr(args, "proofread_realign_language", None) or getattr(args, "language", None) or "Japanese")
+                padding_ms = int(getattr(args, "proofread_realign_padding_ms", DEFAULT_REALIGN_PADDING_MS))
+                fallback = str(getattr(args, "proofread_realign_fallback", "original-timing") or "original-timing")
+                mfa_fallback = str(getattr(args, "proofread_realign_mfa_fallback", "off") or "off")
+                mfa_padding_ms = int(getattr(args, "proofread_realign_mfa_padding_ms", 700))
+                mfa_min_content_score = float(getattr(args, "proofread_realign_mfa_min_content_score", 0.70))
+                precomputed = _prefetch_batched_short_realign(
+                    aligner,
+                    work_paths.audio_path,
+                    output_dir,
+                    alignment_pending,
+                    language=language,
+                    padding_ms=padding_ms,
+                )
                 for subtitle_id, item in alignment_pending:
                     rows.append(
                         _realign_one(
@@ -151,14 +167,15 @@ def run_proofread_realign_stage(
                             output_dir,
                             subtitle_id,
                             item,
-                            language=str(getattr(args, "proofread_realign_language", None) or getattr(args, "language", None) or "Japanese"),
-                            padding_ms=int(getattr(args, "proofread_realign_padding_ms", DEFAULT_REALIGN_PADDING_MS)),
-                            fallback=str(getattr(args, "proofread_realign_fallback", "original-timing") or "original-timing"),
-                            mfa_fallback=str(getattr(args, "proofread_realign_mfa_fallback", "off") or "off"),
-                            mfa_padding_ms=int(getattr(args, "proofread_realign_mfa_padding_ms", 700)),
-                            mfa_min_content_score=float(getattr(args, "proofread_realign_mfa_min_content_score", 0.70)),
+                            language=language,
+                            padding_ms=padding_ms,
+                            fallback=fallback,
+                            mfa_fallback=mfa_fallback,
+                            mfa_padding_ms=mfa_padding_ms,
+                            mfa_min_content_score=mfa_min_content_score,
                             work_paths=work_paths,
                             manifest=manifest,
+                            precomputed=precomputed.get(subtitle_id),
                         )
                     )
             finally:
@@ -225,11 +242,19 @@ def _clear_punctuation_only_realign_flags(manifest: dict[str, Any]) -> None:
         if change is None:
             continue
         before, after = change
-        if _normalize_mfa_content(before) != _normalize_mfa_content(after):
-            continue
+        norm_before = _normalize_mfa_content(before)
+        norm_after = _normalize_mfa_content(after)
+        if norm_before == norm_after:
+            method = "punctuation-only"
+        else:
+            kana_before = to_kana_reading(norm_before)
+            kana_after = to_kana_reading(norm_after)
+            if not kana_before or kana_before != kana_after:
+                continue
+            method = "same-reading"
         item["needs_realign"] = False
         item["realign_status"] = "completed"
-        item["realign_method"] = "punctuation-only"
+        item["realign_method"] = method
         item["realign_source"] = "proofread-realign-skip"
 
 
@@ -253,6 +278,108 @@ def _latest_original_change(item: dict[str, Any]) -> tuple[str, str] | None:
     return None
 
 
+DEFAULT_REALIGN_BATCH_SIZE = 4
+MAX_BATCHED_REALIGN_CLIP_MS = 6500
+
+
+def _resolve_realign_batch_size() -> int:
+    raw = os.environ.get("KOEAXIS_REALIGN_BATCH_SIZE", "").strip()
+    if not raw:
+        return DEFAULT_REALIGN_BATCH_SIZE
+    try:
+        return max(1, int(raw))
+    except ValueError:
+        return DEFAULT_REALIGN_BATCH_SIZE
+
+
+def _prepare_realign_clip(
+    source_audio: Path,
+    output_dir: Path,
+    subtitle_id: str,
+    item: dict[str, Any],
+    *,
+    language: str,
+    padding_ms: int,
+) -> tuple[Path, int, int, TranscriptSegment] | None:
+    start_ms = max(0, int(item.get("start_time", 0) or 0))
+    end_ms = max(start_ms + 1, int(item.get("end_time", start_ms + 1) or start_ms + 1))
+    text = str(item.get("original_subtitle", "")).strip()
+    if not text:
+        return None
+    eff_padding = min(padding_ms, 120) if (end_ms - start_ms < 1000) else padding_ms
+    clip_start_ms = max(0, start_ms - max(0, eff_padding))
+    clip_end_ms = end_ms + max(0, eff_padding)
+    clip_path = output_dir / f"{_safe_id(subtitle_id)}.wav"
+    clip_start_ms, clip_end_ms = _crop_wav(source_audio, clip_path, clip_start_ms, clip_end_ms)
+    transcript = TranscriptSegment(
+        segment_id=f"proofread_{subtitle_id}",
+        audio_path=str(clip_path),
+        global_start_time=clip_start_ms / 1000.0,
+        global_end_time=clip_end_ms / 1000.0,
+        text=text,
+        language=language,
+    )
+    return clip_path, clip_start_ms, clip_end_ms, transcript
+
+
+def _prefetch_batched_short_realign(
+    aligner: Any,
+    source_audio: Path,
+    output_dir: Path,
+    pending: list[tuple[str, dict[str, Any]]],
+    *,
+    language: str,
+    padding_ms: int,
+) -> dict[str, tuple[Path, int, int, AlignedSegment]]:
+    batch_size = _resolve_realign_batch_size()
+    run_batch = getattr(aligner, "run_segments_batch", None)
+    if batch_size <= 1 or len(pending) < 2 or not callable(run_batch):
+        return {}
+    # Skip prefetching for fake/mock aligners whose _model does not support DP batching.
+    inner_model = getattr(aligner, "_model", None)
+    if inner_model is None or not (
+        hasattr(inner_model, "align_dp_batch")
+        or (hasattr(inner_model, "model") and hasattr(inner_model, "processor") and hasattr(inner_model, "aligner_processor"))
+    ):
+        return {}
+
+    prepared: list[tuple[str, Path, int, int, TranscriptSegment]] = []
+    for subtitle_id, item in pending:
+        start_ms = max(0, int(item.get("start_time", 0) or 0))
+        end_ms = max(start_ms + 1, int(item.get("end_time", start_ms + 1) or start_ms + 1))
+        eff_padding = min(padding_ms, 120) if (end_ms - start_ms < 1000) else padding_ms
+        est_clip_ms = (end_ms + max(0, eff_padding)) - max(0, start_ms - max(0, eff_padding))
+        if est_clip_ms > MAX_BATCHED_REALIGN_CLIP_MS:
+            continue
+        clip_info = _prepare_realign_clip(
+            source_audio,
+            output_dir,
+            subtitle_id,
+            item,
+            language=language,
+            padding_ms=padding_ms,
+        )
+        if clip_info is None:
+            continue
+        clip_path, clip_start_ms, clip_end_ms, transcript = clip_info
+        prepared.append((subtitle_id, clip_path, clip_start_ms, clip_end_ms, transcript))
+
+    if len(prepared) < 2:
+        return {}
+    aligned_list = run_batch(
+        [entry[4] for entry in prepared],
+        max_batch_size=batch_size,
+        max_duration_ratio=1.25,
+        cleanup=False,
+    )
+    if not isinstance(aligned_list, list) or len(aligned_list) != len(prepared):
+        return {}
+    return {
+        subtitle_id: (clip_path, clip_start_ms, clip_end_ms, aligned)
+        for (subtitle_id, clip_path, clip_start_ms, clip_end_ms, _), aligned in zip(prepared, aligned_list)
+    }
+
+
 def _realign_one(
     aligner: QwenForcedAligner,
     source_audio: Path,
@@ -268,6 +395,7 @@ def _realign_one(
     mfa_min_content_score: float,
     work_paths: WorkPaths,
     manifest: dict[str, Any],
+    precomputed: tuple[Path, int, int, AlignedSegment] | None = None,
 ) -> dict[str, Any]:
     start_ms = max(0, int(item.get("start_time", 0) or 0))
     end_ms = max(start_ms + 1, int(item.get("end_time", start_ms + 1) or start_ms + 1))
@@ -277,23 +405,26 @@ def _realign_one(
         item["realign_error"] = "empty-original-subtitle"
         return {"id": subtitle_id, "status": "failed", "error": "empty-original-subtitle"}
 
-    # With sub-second utterances the default context may contain more of the
-    # preceding (often repeated) phrase than of the target itself.
-    if end_ms - start_ms < 1000:
-        padding_ms = min(padding_ms, 120)
-    clip_start_ms = max(0, start_ms - max(0, padding_ms))
-    clip_end_ms = end_ms + max(0, padding_ms)
-    clip_path = output_dir / f"{_safe_id(subtitle_id)}.wav"
-    clip_start_ms, clip_end_ms = _crop_wav(source_audio, clip_path, clip_start_ms, clip_end_ms)
-    transcript = TranscriptSegment(
-        segment_id=f"proofread_{subtitle_id}",
-        audio_path=str(clip_path),
-        global_start_time=clip_start_ms / 1000.0,
-        global_end_time=clip_end_ms / 1000.0,
-        text=text,
-        language=language,
-    )
-    result = aligner.run_segment(transcript, cleanup=False)
+    if precomputed is not None:
+        clip_path, clip_start_ms, clip_end_ms, result = precomputed
+    else:
+        # With sub-second utterances the default context may contain more of the
+        # preceding (often repeated) phrase than of the target itself.
+        if end_ms - start_ms < 1000:
+            padding_ms = min(padding_ms, 120)
+        clip_start_ms = max(0, start_ms - max(0, padding_ms))
+        clip_end_ms = end_ms + max(0, padding_ms)
+        clip_path = output_dir / f"{_safe_id(subtitle_id)}.wav"
+        clip_start_ms, clip_end_ms = _crop_wav(source_audio, clip_path, clip_start_ms, clip_end_ms)
+        transcript = TranscriptSegment(
+            segment_id=f"proofread_{subtitle_id}",
+            audio_path=str(clip_path),
+            global_start_time=clip_start_ms / 1000.0,
+            global_end_time=clip_end_ms / 1000.0,
+            text=text,
+            language=language,
+        )
+        result = aligner.run_segment(transcript, cleanup=False)
     if result.status != "completed" or not result.tokens:
         error = result.error or "no-aligned-tokens"
         if mfa_fallback == "local":

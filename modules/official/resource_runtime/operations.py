@@ -67,6 +67,20 @@ class ManagedModelProxy:
         )
         return stage_process._decode(returned(res)["result"])
 
+    def align_dp(self, **kwargs):
+        res = self._api.call(
+            ref("resource.models", "invoke_worker", self._interface_version),
+            {"handle": self._handle, "op": "align_dp", "kwargs": kwargs},
+        )
+        return stage_process._decode(returned(res)["result"])
+
+    def align_dp_batch(self, **kwargs):
+        res = self._api.call(
+            ref("resource.models", "invoke_worker", self._interface_version),
+            {"handle": self._handle, "op": "align_dp_batch", "kwargs": kwargs},
+        )
+        return stage_process._decode(returned(res)["result"])
+
     def transcribe(self, **kwargs):
         res = self._api.call(
             ref("resource.models", "invoke_worker", self._interface_version),
@@ -242,7 +256,7 @@ def _invoke_worker(arguments, api):
     handle = arguments.get("handle")
     op = arguments.get("op")
     kwargs = arguments.get("kwargs", {})
-    if not isinstance(handle, str) or op not in ("align", "transcribe") or not isinstance(kwargs, dict):
+    if not isinstance(handle, str) or op not in ("align", "align_dp", "align_dp_batch", "transcribe") or not isinstance(kwargs, dict):
         raise ModuleError("InvalidConfig", "invalid invoke_worker payload")
     result = api.resource_borrow(handle, "call", {"op": op, "payload": {"kwargs": kwargs}})
     return {"result": result}, []

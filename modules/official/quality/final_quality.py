@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Any
 
 from modules.official.common.models import WorkPaths
-from modules.official.common.storage import write_json_atomic, write_progress
+from modules.official.common.storage import read_json, write_json_atomic, write_progress
 from modules.official.quality import final_quality_alignment as _alignment
 from modules.official.quality import final_quality_ass as _ass
 from modules.official.quality import final_quality_common as _common
@@ -88,7 +88,48 @@ def evaluate_final_quality(
         },
     }
     write_json_atomic(work_paths.final_quality_report, report)
+    if not include_export and not require_srt:
+        _write_pre_export_gate_signature(work_paths, status=status)
     return report
+
+
+def _pre_export_gate_signature(work_paths: WorkPaths) -> list[list[Any]]:
+    watched = (
+        work_paths.transcript_manifest,
+        work_paths.aligned_manifest,
+        work_paths.split_manifest,
+        work_paths.translated_manifest,
+        work_paths.mimo_proofread_manifest,
+        work_paths.normalized_manifest,
+        work_paths.subtitles_srt,
+        work_paths.workdir / "reports" / "proofread_realign.json",
+        work_paths.workdir / "experiments" / "mimo-proofread" / "mimo_stage2_nearby_audio_report.json",
+        work_paths.workdir / "experiments" / "mimo-proofread" / "mimo_proofread_report.json",
+        work_paths.workdir / "reports" / "ass_quality.json",
+        work_paths.workdir / "reports" / "stage_checkpoints.json",
+    )
+    sig: list[list[Any]] = []
+    for path in watched:
+        try:
+            st = path.stat()
+            sig.append([path.name, True, int(st.st_size), int(st.st_mtime_ns)])
+        except OSError:
+            sig.append([path.name, False, 0, 0])
+    return sig
+
+
+def _pre_export_gate_sig_path(work_paths: WorkPaths) -> Path:
+    return work_paths.final_quality_report.with_name(".final_quality_gate.sig.json")
+
+
+def _write_pre_export_gate_signature(work_paths: WorkPaths, *, status: str) -> None:
+    try:
+        write_json_atomic(
+            _pre_export_gate_sig_path(work_paths),
+            {"status": status, "inputs": _pre_export_gate_signature(work_paths)},
+        )
+    except OSError:
+        pass
 
 
 def run_quality_gate(
@@ -124,5 +165,13 @@ def run_quality_gate(
 
 
 def require_quality_gate_before_formal_output(work_paths: WorkPaths) -> int:
+    if work_paths.final_quality_report.is_file():
+        cached = read_json(_pre_export_gate_sig_path(work_paths), default={})
+        if (
+            isinstance(cached, dict)
+            and cached.get("status") in ("PASS", "WARN", "FAIL")
+            and cached.get("inputs") == _pre_export_gate_signature(work_paths)
+        ):
+            return 0 if cached["status"] != "FAIL" else 1
     code, _report = run_quality_gate(work_paths, include_export=False, require_srt=False)
     return code

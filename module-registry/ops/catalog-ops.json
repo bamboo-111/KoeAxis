@@ -163,7 +163,7 @@
         },
         {
           "path": "modules/official/service_jobs/llm_routes_store.py",
-          "sha256": "bbc933221e3eb9dfc0671226bc989dab3d8764c779ddf6b537b27707c0d3deda"
+          "sha256": "39e9d898ca0a2fec4b7f43e621c40e6560a67f3feb8babecf91d52a0a43f296c"
         },
         {
           "path": "modules/official/service_jobs/operations.py",
@@ -179,14 +179,14 @@
         },
         {
           "path": "modules/official/stage_export/review_bundle.py",
-          "sha256": "3ae532bbaabd800b9b47d814ce55b9ce39d383272ed60cab88909f3024ba8f23"
+          "sha256": "03e23891bbe0e31e5b111fe5609330871e81f252eea2620872bf598fa2f73f32"
         }
       ],
       "settings": {
         "role": "entry_web_api",
         "interface_version": "0.2.0-ops"
       },
-      "content_digest": "a9aa8a5525b073b7a02c28397aa2721653bdf4d30b62ad08825631990678a8d6"
+      "content_digest": "662bbef55726df18da7fa656fe415128926c76614238229bb34f54fb23cfd96d"
     },
     {
       "module_id": "service.jobs",
@@ -309,7 +309,7 @@
         },
         {
           "path": "modules/official/service_jobs/llm_routes_store.py",
-          "sha256": "bbc933221e3eb9dfc0671226bc989dab3d8764c779ddf6b537b27707c0d3deda"
+          "sha256": "39e9d898ca0a2fec4b7f43e621c40e6560a67f3feb8babecf91d52a0a43f296c"
         },
         {
           "path": "modules/official/service_jobs/operations.py",
@@ -325,14 +325,14 @@
         },
         {
           "path": "modules/official/stage_export/review_bundle.py",
-          "sha256": "3ae532bbaabd800b9b47d814ce55b9ce39d383272ed60cab88909f3024ba8f23"
+          "sha256": "03e23891bbe0e31e5b111fe5609330871e81f252eea2620872bf598fa2f73f32"
         }
       ],
       "settings": {
         "role": "service_jobs",
         "interface_version": "0.2.0-ops"
       },
-      "content_digest": "a26fe1128886a13f942f941b0ed89fa930fd7ba1da0174d7b08a2bbd72b3aa48"
+      "content_digest": "5411aea9f56017dba98f1c7f533c02f085f40f225dd2e6f418dc4416d01640dc"
     },
     {
       "module_id": "observe",

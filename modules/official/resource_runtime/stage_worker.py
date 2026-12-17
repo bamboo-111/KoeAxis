@@ -198,12 +198,21 @@ def main():
                 kind = "asr" if request["asr"] else "align"
                 result = None
             elif (
-                op in ("align", "transcribe")
-                and kind == ("align" if op == "align" else "asr")
+                op in ("align", "align_dp", "align_dp_batch", "transcribe")
+                and kind == ("asr" if op == "transcribe" else "align")
                 and set(request) == {"op", "kwargs"}
                 and isinstance(request["kwargs"], dict)
             ):
-                result = getattr(model._model, op)(**request["kwargs"])
+                if op == "align_dp":
+                    from modules.official.stage_align.aligner import align_dp_single_on_model
+
+                    result = align_dp_single_on_model(model._model, **request["kwargs"])
+                elif op == "align_dp_batch":
+                    from modules.official.stage_align.aligner import align_dp_batch_on_model
+
+                    result = align_dp_batch_on_model(model._model, **request["kwargs"])
+                else:
+                    result = getattr(model._model, op)(**request["kwargs"])
             else:
                 raise ValueError("unsupported stage operation")
             send({"ok": True, "result": _encode(result)})
@@ -215,7 +224,7 @@ def main():
                 send({"ok": False, "error": error})
             except BaseException:
                 pass
-            if not isinstance(exc, Exception) or op not in ("align", "transcribe") or kind not in ("align", "asr"):
+            if not isinstance(exc, Exception) or op not in ("align", "align_dp", "align_dp_batch", "transcribe") or kind not in ("align", "asr"):
                 break
     del lifetime
 

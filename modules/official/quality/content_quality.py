@@ -1,6 +1,7 @@
 """Content conservation quality evaluation across subtitle pipeline stages."""
 from __future__ import annotations
 
+import bisect
 import re
 import unicodedata
 from collections import Counter
@@ -86,9 +87,14 @@ def evaluate_content_conservation(
 
 
 def _compare_stages(source_name: str, source: list[Cue], target_name: str, target: list[Cue]) -> dict[str, Any]:
-    source_text = "".join(item.normalized for item in source)
-    target_text = "".join(item.normalized for item in target)
-    matched = sum(block.size for block in SequenceMatcher(None, source_text, target_text, autojunk=False).get_matching_blocks())
+    source_norms = [item.normalized for item in source]
+    target_norms = [item.normalized for item in target]
+    source_text = "".join(source_norms)
+    target_text = "".join(target_norms)
+    if source_text == target_text:
+        matched = len(source_text)
+    else:
+        matched = sum(block.size for block in SequenceMatcher(None, source_text, target_text, autojunk=False).get_matching_blocks())
     retention = matched / max(1, len(source_text))
     issues: list[dict[str, Any]] = []
     seen_issues: set[tuple[Any, ...]] = set()
@@ -100,14 +106,15 @@ def _compare_stages(source_name: str, source: list[Cue], target_name: str, targe
         )
 
     source_units = [unit for item in source for unit in _semantic_units(item)]
-    source_counter = Counter(item.normalized for item in source_units if item.normalized)
-    source_duplicates = Counter(text for text, _start, _end in _adjacent_boundary_duplicates(source))
+    source_unit_norms = [item.normalized for item in source_units]
+    source_counter = Counter(text for text in source_unit_norms if text)
+    source_duplicates = Counter(text for text, _start, _end in _adjacent_boundary_duplicates(source, source_norms))
     seen_target_duplicates: Counter[str] = Counter()
-    for text, start_ms, end_ms in _adjacent_boundary_duplicates(target):
+    for text, start_ms, end_ms in _adjacent_boundary_duplicates(target, target_norms):
         seen_target_duplicates[text] += 1
         if seen_target_duplicates[text] <= source_duplicates[text]:
             continue
-        if _repeat_spoken_in_source(source, text, start_ms, end_ms):
+        if _repeat_spoken_in_source(source, text, start_ms, end_ms, norms=source_norms):
             continue
         _append_issue(
             issues,
@@ -115,13 +122,43 @@ def _compare_stages(source_name: str, source: list[Cue], target_name: str, targe
             _issue("WARN", "introduced_duplicate", source_name, target_name, f"相邻字幕边界出现重复文本：{text}", text=text, start_ms=start_ms, end_ms=end_ms),
         )
 
-    for item in source_units:
-        text = item.normalized
+    # Index target cues by start_ms with running prefix-max end_ms so time-window lookup is O(log N + k).
+    target_order = sorted(range(len(target)), key=lambda idx: (target[idx].start_ms, target[idx].end_ms, idx))
+    sorted_starts = [target[idx].start_ms for idx in target_order]
+    prefix_max_end: list[int] = []
+    running_max = -10**12
+    for idx in target_order:
+        if target[idx].end_ms > running_max:
+            running_max = target[idx].end_ms
+        prefix_max_end.append(running_max)
+
+    def _related_target_indices(src_item: Cue) -> list[int]:
+        margin = 500
+        hi_limit = src_item.end_ms + margin
+        lo_limit = src_item.start_ms - margin
+        right = bisect.bisect_right(sorted_starts, hi_limit)
+        if right <= 0:
+            return []
+        left = bisect.bisect_left(prefix_max_end, lo_limit, 0, right)
+        matched_indices = [
+            target_order[pos]
+            for pos in range(left, right)
+            if target[target_order[pos]].end_ms >= lo_limit
+        ]
+        matched_indices.sort()
+        return matched_indices
+
+    for item, text in zip(source_units, source_unit_norms, strict=True):
         if not text:
             continue
-        candidates = [candidate for candidate in target if _time_related(item, candidate)]
-        local_text = "".join(candidate.normalized for candidate in candidates)
-        if _is_short_response(text) and text not in local_text:
+        is_short = _is_short_response(text)
+        is_unique_missing = (not is_short) and len(text) <= 12 and source_counter[text] == 1 and text not in target_text
+        if not is_short and not is_unique_missing:
+            continue
+        rel_indices = _related_target_indices(item)
+        candidates = [target[idx] for idx in rel_indices]
+        local_text = "".join(target_norms[idx] for idx in rel_indices)
+        if is_short and text not in local_text:
             if text in target_text:
                 _append_issue(
                     issues,
@@ -135,12 +172,7 @@ def _compare_stages(source_name: str, source: list[Cue], target_name: str, targe
                     seen_issues,
                     _issue(severity, kind, source_name, target_name, f"短应答在后续阶段消失：{item.text}", text=item.text, start_ms=item.start_ms, end_ms=item.end_ms),
                 )
-        elif (
-            len(text) <= 12
-            and source_counter[text] == 1
-            and text not in target_text
-            and _locally_disappeared(text, local_text)
-        ):
+        elif is_unique_missing and _locally_disappeared(text, local_text):
             severity, kind = _proofread_missing_text_issue(source_name, target_name, candidates, "missing_unique_text")
             _append_issue(
                 issues,
@@ -149,12 +181,13 @@ def _compare_stages(source_name: str, source: list[Cue], target_name: str, targe
             )
 
     if source_name == "transcript" and target_name == "align":
-        target_by_key = {item.key: item for item in target if item.key}
-        for item in source:
-            candidate = target_by_key.get(item.key)
-            if not candidate or not item.normalized:
+        target_by_key = {item.key: (item, norm) for item, norm in zip(target, target_norms, strict=True) if item.key}
+        for item, src_norm in zip(source, source_norms, strict=True):
+            pair = target_by_key.get(item.key)
+            if not pair or not src_norm:
                 continue
-            ratio = len(candidate.normalized) / len(item.normalized)
+            _candidate, cand_norm = pair
+            ratio = len(cand_norm) / len(src_norm)
             if ratio < MIN_SEGMENT_RETENTION:
                 _append_issue(
                     issues,
@@ -262,13 +295,16 @@ def _locally_disappeared(source_text: str, local_text: str) -> bool:
     return len(local_text) < len(source_text) * 0.5 and matched < len(source_text) * 0.25
 
 
-def _adjacent_boundary_duplicates(cues: list[Cue]) -> list[tuple[str, int, int]]:
+def _adjacent_boundary_duplicates(cues: list[Cue], norms: list[str] | None = None) -> list[tuple[str, int, int]]:
     duplicates: list[tuple[str, int, int]] = []
-    for previous, current in zip(cues, cues[1:], strict=False):
+    norm_list = norms if norms is not None else [c.normalized for c in cues]
+    for idx in range(len(cues) - 1):
+        previous = cues[idx]
+        current = cues[idx + 1]
         if current.start_ms - previous.end_ms > 500:
             continue
-        left = previous.normalized
-        right = current.normalized
+        left = norm_list[idx]
+        right = norm_list[idx + 1]
         if not left or not right:
             continue
         overlap = ""
@@ -286,10 +322,19 @@ def _adjacent_boundary_duplicates(cues: list[Cue]) -> list[tuple[str, int, int]]
     return duplicates
 
 
-def _repeat_spoken_in_source(source: list[Cue], text: str, start_ms: int, end_ms: int, margin_ms: int = 1000) -> bool:
+def _repeat_spoken_in_source(
+    source: list[Cue],
+    text: str,
+    start_ms: int,
+    end_ms: int,
+    margin_ms: int = 1000,
+    *,
+    norms: list[str] | None = None,
+) -> bool:
+    norm_list = norms if norms is not None else [c.normalized for c in source]
     local = "".join(
-        cue.normalized
-        for cue in source
+        norm_list[idx]
+        for idx, cue in enumerate(source)
         if cue.end_ms >= start_ms - margin_ms and cue.start_ms <= end_ms + margin_ms
     )
     return bool(text) and (text + text) in local
