@@ -33,6 +33,14 @@ _ASR_REPETITION_LOOP_RE = re.compile(
     r"(?:([ァ-ヴーぁ-ん]{1,3})[\s、。]*(?:\1[\s、。]*){5,}|([A-Za-z]{2,12})(?:[\s,.\-]*\2){4,})",
     re.IGNORECASE,
 )
+_SONG_INTRO_RE = re.compile(
+    r"(?:お聴きください|聴いてみましょう|聴いてもらいましょう|聴いていただきた|お送りします|お届けします|流してみましょう)"
+)
+_SONG_OUTRO_RE = re.compile(
+    r"(?:お聴きいただい|聴いていただいているのは|お送りしました|お送りしたのは|お届けしました|お届けしたのは)"
+)
+_OWN_BAND_SONG_RE = re.compile(r"(?:私たちの曲|自分たちの曲|自分の曲|トゲナシトゲアリ)")
+_ASCII_LETTER_RE = re.compile(r"[A-Za-z]")
 
 _REVIEW_PROMPT_MD = r"""# KoeAxis 字幕自主精校指南（`review_bundle.zip` 专用）
 
@@ -46,7 +54,8 @@ _REVIEW_PROMPT_MD = r"""# KoeAxis 字幕自主精校指南（`review_bundle.zip`
 
 - `subtitles.ass`：已过完规范化与定轨的唯一双语初稿（上方中文 `\N` 下方日文；`Layer 0` 主轨、`Layer 1` 重叠副轨，`MarginV` 已分离防撞）。
 - `evidence.json`：与 `subtitles.ass` 正交的工程线索（**只是线索，不是强制清单或修改上限**）：
-  - `overlap_hotspots`：按多人声纹交错、双 ASR 额外读音与已有副轨聚合的 10–20 秒重叠热点长窗；优先用于发现漏掉的插话/复述及纠正错误副轨。
+  - `overlap_hotspots`：按多人声纹交错、双 ASR 额外读音、短句连发与已有副轨聚合的 10–20 秒重叠热点长窗；优先用于发现漏掉的插话/复述及纠正错误副轨。
+  - `music_segments`：自动识别的歌曲/演唱播放区间（附曲前/曲后报幕线索与粗对齐聚集信号），优先用于联网核查官词并复核唱段起止与说话人归属。
   - `suspect_queue`：高疑点单句（含 `±0.5s` `word_timings` 与 `asr_repetition_loop` 机械连读预警）。
   - `speaker_anchors`：已检出成员的高置信度单人独白锚点时间，可直接建立音色参照。
   - `borderline_scores` 与 `cue_speaker_review`：低置信度声纹分及本地三窗逐句声纹复核记录。
@@ -682,6 +691,160 @@ def _extract_speaker_anchors(
     return anchors
 
 
+def _cue_english_ratio(text: str) -> float:
+    cleaned = re.sub(r"\{[^}]*\}", "", str(text or "")).strip()
+    if not cleaned:
+        return 0.0
+    letters = len(_ASCII_LETTER_RE.findall(cleaned))
+    visible = len(re.sub(r"\s+", "", cleaned))
+    return letters / max(1, visible)
+
+
+def detect_music_segments(
+    cues: list[dict[str, Any]],
+    alignment_anomalies: list[dict[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
+    """Detect sustained music/singing playback intervals from broadcast brackets & coarse alignment clusters."""
+    l0_cues = sorted((c for c in cues if int(c.get("layer", 0)) == 0), key=lambda c: (c["s_ms"], c["e_ms"]))
+    anomalies = sorted(
+        (a for a in (alignment_anomalies or []) if isinstance(a, dict) and int(a.get("e_ms", 0)) > int(a.get("s_ms", 0))),
+        key=lambda a: (int(a["s_ms"]), int(a["e_ms"])),
+    )
+    raw_spans: list[dict[str, Any]] = []
+
+    def _clean_ja(cue: dict[str, Any]) -> str:
+        return re.sub(r"\{[^}]*\}", "", str(cue.get("ja") or cue.get("text") or "")).strip()
+
+    # Signal A: Broadcast song intro -> outro bracket (pair each outro with its nearest preceding intro)
+    intro_indices = [i for i, c in enumerate(l0_cues) if _SONG_INTRO_RE.search(_clean_ja(c))]
+    outro_indices = [i for i, c in enumerate(l0_cues) if _SONG_OUTRO_RE.search(_clean_ja(c))]
+    for o_idx in outro_indices:
+        outro_cue = l0_cues[o_idx]
+        e_ms = int(outro_cue["s_ms"])
+        matched_intro = None
+        for i_idx in reversed(intro_indices):
+            if i_idx >= o_idx:
+                continue
+            intro_cue = l0_cues[i_idx]
+            span_ms = e_ms - int(intro_cue["e_ms"])
+            if span_ms < 10000:
+                continue
+            if span_ms > 270000:
+                break
+            matched_intro = (i_idx, intro_cue)
+            break
+        if matched_intro is None:
+            continue
+        i_idx, intro_cue = matched_intro
+        s_ms = int(intro_cue["e_ms"])
+        if e_ms <= s_ms + 8000:
+            continue
+        inner = l0_cues[i_idx + 1 : o_idx]
+        span_s = (e_ms - s_ms) / 1000.0
+        cue_density = len(inner) / max(1.0, span_s)
+        max_gap_ms = 0
+        prev_t = s_ms
+        for c in inner:
+            max_gap_ms = max(max_gap_ms, int(c["s_ms"]) - prev_t)
+            prev_t = max(prev_t, int(c["e_ms"]))
+        max_gap_ms = max(max_gap_ms, e_ms - prev_t)
+        inner_anomalies = [a for a in anomalies if int(a["e_ms"]) > s_ms and int(a["s_ms"]) < e_ms]
+        en_cues = sum(1 for c in inner if _cue_english_ratio(_clean_ja(c)) >= 0.45)
+        if inner_anomalies or cue_density < 0.35 or max_gap_ms >= 6000 or en_cues >= 2:
+            intro_txt = _clean_ja(intro_cue)[:60]
+            outro_txt = _clean_ja(outro_cue)[:60]
+            if o_idx + 1 < len(l0_cues) and int(l0_cues[o_idx + 1]["s_ms"]) - int(outro_cue["e_ms"]) <= 1500:
+                outro_txt = (outro_txt + " " + _clean_ja(l0_cues[o_idx + 1])[:40]).strip()[:80]
+            reasons = ["broadcast_song_bracket"]
+            if inner_anomalies:
+                reasons.append(f"coarse_anomalies({len(inner_anomalies)})")
+            if max_gap_ms >= 6000:
+                reasons.append(f"instrumental_gap({max_gap_ms / 1000.0:.1f}s)")
+            if en_cues >= 2:
+                reasons.append(f"lyric_english({en_cues})")
+            raw_spans.append(
+                {
+                    "s_ms": s_ms,
+                    "e_ms": e_ms,
+                    "reasons": reasons,
+                    "intro_hint": intro_txt,
+                    "outro_hint": outro_txt,
+                    "own_band_hint": bool(_OWN_BAND_SONG_RE.search(intro_txt + " " + outro_txt)),
+                }
+            )
+
+    # Signal B: Dense completed_coarse alignment anomaly clusters
+    if anomalies:
+        anom_clusters: list[list[dict[str, Any]]] = [[anomalies[0]]]
+        for a in anomalies[1:]:
+            if int(a["s_ms"]) - int(anom_clusters[-1][-1]["e_ms"]) <= 45000:
+                anom_clusters[-1].append(a)
+            else:
+                anom_clusters.append([a])
+        for cluster in anom_clusters:
+            c_s = int(cluster[0]["s_ms"])
+            c_e = int(cluster[-1]["e_ms"])
+            if len(cluster) >= 2 or (c_e - c_s >= 10000 and any(
+                _cue_english_ratio(_clean_ja(c)) >= 0.45 for c in l0_cues if int(c["e_ms"]) > c_s and int(c["s_ms"]) < c_e
+            )):
+                raw_spans.append(
+                    {
+                        "s_ms": c_s,
+                        "e_ms": c_e,
+                        "reasons": [f"coarse_alignment_cluster({len(cluster)})"],
+                        "intro_hint": "",
+                        "outro_hint": "",
+                        "own_band_hint": False,
+                    }
+                )
+
+    if not raw_spans:
+        return []
+
+    raw_spans.sort(key=lambda sp: (sp["s_ms"], sp["e_ms"]))
+    merged: list[dict[str, Any]] = []
+    for sp in raw_spans:
+        if merged and sp["s_ms"] <= merged[-1]["e_ms"] + 12000:
+            cur = merged[-1]
+            cur["s_ms"] = min(cur["s_ms"], sp["s_ms"])
+            cur["e_ms"] = max(cur["e_ms"], sp["e_ms"])
+            for r in sp["reasons"]:
+                if r not in cur["reasons"]:
+                    cur["reasons"].append(r)
+            if not cur["intro_hint"] and sp["intro_hint"]:
+                cur["intro_hint"] = sp["intro_hint"]
+            if not cur["outro_hint"] and sp["outro_hint"]:
+                cur["outro_hint"] = sp["outro_hint"]
+            cur["own_band_hint"] = bool(cur["own_band_hint"] or sp["own_band_hint"])
+        else:
+            merged.append(dict(sp))
+
+    out: list[dict[str, Any]] = []
+    for sp in merged:
+        s_ms, e_ms = int(sp["s_ms"]), int(sp["e_ms"])
+        if e_ms - s_ms < 10000:
+            continue
+        item: dict[str, Any] = {
+            "time": f"{_fmt_ms(s_ms)}-{_fmt_ms(e_ms)}",
+            "s_ms": s_ms,
+            "e_ms": e_ms,
+            "duration_s": round((e_ms - s_ms) / 1000.0, 2),
+            "reasons": sp["reasons"][:6],
+            "own_band_hint": bool(sp["own_band_hint"]),
+        }
+        if sp.get("intro_hint"):
+            item["intro_hint"] = sp["intro_hint"]
+        if sp.get("outro_hint"):
+            item["outro_hint"] = sp["outro_hint"]
+        out.append(item)
+    return out
+
+
+def _in_music_segments(s_ms: int, e_ms: int, music_segments: list[dict[str, Any]]) -> bool:
+    mid = (s_ms + e_ms) // 2
+    return any(int(ms["s_ms"]) <= mid <= int(ms["e_ms"]) for ms in music_segments)
+
+
 def _build_overlap_hotspots(
     cues: list[dict[str, Any]],
     l1_cues: list[dict[str, Any]],
@@ -691,8 +854,12 @@ def _build_overlap_hotspots(
     dual_diff_ids: set[int],
     duration_s: float,
     max_hotspots: int = 12,
+    *,
+    alignment_anomalies: list[dict[str, Any]] | None = None,
+    music_segments: list[dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
-    """Cluster multi-speaker switches, dual-ASR divergences, rescan spans and L1 cues into 10-20s listening windows."""
+    """Cluster multi-speaker switches, dual-ASR divergences, rescan spans, L1 cues, and open-set talk bursts."""
+    music_list = list(music_segments or [])
     seeds: list[tuple[int, int, float, int | None, str]] = []
     for s_ms, e_ms, reason in rescan_spans:
         seeds.append((s_ms, e_ms, 5.0, None, reason))
@@ -714,6 +881,47 @@ def _build_overlap_hotspots(
             seeds.append((s_ms, e_ms, 2.8, cid, f"low_margin_dual_diff(gap={gap:.3f})"))
         elif _MIXED_INTERJECTION_RE.search(cue["ja"] or "") and dur >= 1800:
             seeds.append((s_ms, e_ms, 3.0, cid, "possible_overlap_mix"))
+
+    # Open-set / single-speaker fallback signals when multi-speaker seeds are sparse
+    if len(seeds) < 6:
+        l0_cues = sorted((c for c in cues if c["layer"] == 0), key=lambda c: (c["s_ms"], c["e_ms"]))
+        diff_cues = [c for c in l0_cues if c["id"] in dual_diff_ids and not _in_music_segments(c["s_ms"], c["e_ms"], music_list)]
+        for idx, cur in enumerate(diff_cues):
+            if idx + 1 < len(diff_cues) and diff_cues[idx + 1]["s_ms"] - cur["e_ms"] <= 10000:
+                nxt = diff_cues[idx + 1]
+                seeds.append((cur["s_ms"], nxt["e_ms"], 2.5, cur["id"], "dual_asr_diff_cluster"))
+        # Rapid short-turn banter bursts (3+ consecutive <1.4s cues tightly packed outside music)
+        run: list[dict[str, Any]] = []
+        for cur in l0_cues:
+            dur = cur["e_ms"] - cur["s_ms"]
+            if dur < 1400 and not _in_music_segments(cur["s_ms"], cur["e_ms"], music_list):
+                if not run or (cur["s_ms"] - run[-1]["e_ms"] <= 250 and cur["e_ms"] - run[0]["s_ms"] <= 6000):
+                    run.append(cur)
+                else:
+                    if len(run) >= 3:
+                        seeds.append((run[0]["s_ms"], run[-1]["e_ms"], 2.1, run[0]["id"], f"rapid_turn_burst({len(run)})"))
+                    run = [cur]
+            else:
+                if len(run) >= 3:
+                    seeds.append((run[0]["s_ms"], run[-1]["e_ms"], 2.1, run[0]["id"], f"rapid_turn_burst({len(run)})"))
+                run = []
+        if len(run) >= 3:
+            seeds.append((run[0]["s_ms"], run[-1]["e_ms"], 2.1, run[0]["id"], f"rapid_turn_burst({len(run)})"))
+        # Pending-speaker clusters outside music segments
+        pending_cues = [
+            c for c in l0_cues
+            if "待确认" in str(c.get("name") or "") and not _in_music_segments(c["s_ms"], c["e_ms"], music_list)
+        ]
+        for idx, cur in enumerate(pending_cues):
+            if idx + 1 < len(pending_cues) and pending_cues[idx + 1]["s_ms"] - cur["e_ms"] <= 10000:
+                nxt = pending_cues[idx + 1]
+                seeds.append((cur["s_ms"], nxt["e_ms"], 1.9, cur["id"], "pending_spk_cluster"))
+        # Non-music alignment anomalies
+        for anom in alignment_anomalies or []:
+            a_s, a_e = int(anom.get("s_ms", 0)), int(anom.get("e_ms", 0))
+            if a_e > a_s and not _in_music_segments(a_s, a_e, music_list):
+                seeds.append((a_s, a_e, 2.2, None, "alignment_anomaly"))
+
     if not seeds:
         return []
     seeds.sort(key=lambda row: (row[0], row[1]))
@@ -887,12 +1095,16 @@ def _resolve_ass_path(run_dir: Path, ass_path: Path | None) -> Path:
 
 
 def snapshot_glossary(work: Path, override: str | None, program: ProgramRules) -> None:
-    """Freeze the selected CSV for both the initial ZIP and later clip-free downloads."""
+    """Freeze the selected CSV (or episode auto_glossary.csv) for both the initial ZIP and later downloads."""
     value = str(override or "").strip()
     source = Path(value) if value else program.glossary
     target = work / "export/review_glossary.csv"
+    auto_csv = work / "auto_glossary.csv"
     if value.lower() == "none" or not source or not source.is_file():
-        target.write_bytes(b"group,source,target,note\n")
+        if auto_csv.is_file() and auto_csv.stat().st_size > 24:
+            target.write_bytes(auto_csv.read_bytes())
+        else:
+            target.write_bytes(b"group,source,target,note\n")
     elif source.suffix.lower() == ".csv":
         target.write_bytes(source.read_bytes())
     else:
@@ -908,13 +1120,17 @@ def snapshot_glossary(work: Path, override: str | None, program: ProgramRules) -
 def _resolve_glossary_path(run_dir: Path, glossary_path: Path | None, program: ProgramRules) -> Path | None:
     if glossary_path is not None and glossary_path.is_file():
         return glossary_path
+    auto_csv = run_dir / "work/auto_glossary.csv"
     for cand in (
         run_dir / "work/export/review_glossary.csv",
+        auto_csv,
         run_dir / "work/glossary.csv",
         run_dir / "glossary.csv",
         run_dir / "library/glossary.csv",
     ):
         if cand.is_file():
+            if cand.name == "review_glossary.csv" and cand.stat().st_size <= 24 and auto_csv.is_file() and auto_csv.stat().st_size > 24:
+                return auto_csv
             return cand
     return program.glossary
 
@@ -1110,8 +1326,17 @@ def build_review_bundle_zip(
 
     dual_diff_ids = {int(item["id"]) for item in dual_asr_diffs}
     speaker_anchors = _extract_speaker_anchors(cues, spk_scores, purity_by_cue, l1_cues)
+    music_segments = detect_music_segments(cues, alignment_anomalies=alignment_anomalies)
     overlap_hotspots = _build_overlap_hotspots(
-        cues, l1_cues, spk_scores, purity_by_cue, rescan_spans, dual_diff_ids, duration_s
+        cues,
+        l1_cues,
+        spk_scores,
+        purity_by_cue,
+        rescan_spans,
+        dual_diff_ids,
+        duration_s,
+        alignment_anomalies=alignment_anomalies,
+        music_segments=music_segments,
     )
 
     members = [s for s in styles if style_speaker(s).casefold() not in {"", "default", "其他", "齐声"}]
@@ -1136,6 +1361,7 @@ def build_review_bundle_zip(
             "stage2_summary": stage2_summary,
         },
         "overlap_hotspots": overlap_hotspots,
+        "music_segments": music_segments,
         "speaker_anchors": speaker_anchors,
         "cue_speaker_review": cue_speaker_review,
         "suspect_queue": chosen_queue,

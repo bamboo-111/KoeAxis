@@ -123,7 +123,7 @@
         },
         {
           "path": "modules/official/resources_llm/glossary.py",
-          "sha256": "3999ce397db60b46c4b6dd882b9996a17491aba0d800ed2d89d1002c56a1b2cb"
+          "sha256": "0bbbece412bbb8cf3cf5005fa65525f90a24c66dcdce055abef82a4bfa63443e"
         },
         {
           "path": "modules/official/resources_llm/program_content_v1.json",
@@ -163,7 +163,7 @@
         },
         {
           "path": "modules/official/service_jobs/llm_routes_store.py",
-          "sha256": "39e9d898ca0a2fec4b7f43e621c40e6560a67f3feb8babecf91d52a0a43f296c"
+          "sha256": "60d5cb428874b2711005ea1ff27fd13eb62ba3293f59e2febac94453f1d8cff9"
         },
         {
           "path": "modules/official/service_jobs/operations.py",
@@ -179,14 +179,14 @@
         },
         {
           "path": "modules/official/stage_export/review_bundle.py",
-          "sha256": "03e23891bbe0e31e5b111fe5609330871e81f252eea2620872bf598fa2f73f32"
+          "sha256": "f02fa5316a962748eb17bcaf8a0de6ce8f7d0a565fc1f46fdb1912b80455c51a"
         }
       ],
       "settings": {
         "role": "entry_web_api",
         "interface_version": "0.2.0-ops"
       },
-      "content_digest": "662bbef55726df18da7fa656fe415128926c76614238229bb34f54fb23cfd96d"
+      "content_digest": "793874cd4396be01bb73a5a15d01677fb92bc8861cd624b3fed5e39e463b9aad"
     },
     {
       "module_id": "service.jobs",
@@ -269,7 +269,7 @@
         },
         {
           "path": "modules/official/resources_llm/glossary.py",
-          "sha256": "3999ce397db60b46c4b6dd882b9996a17491aba0d800ed2d89d1002c56a1b2cb"
+          "sha256": "0bbbece412bbb8cf3cf5005fa65525f90a24c66dcdce055abef82a4bfa63443e"
         },
         {
           "path": "modules/official/resources_llm/program_content_v1.json",
@@ -309,7 +309,7 @@
         },
         {
           "path": "modules/official/service_jobs/llm_routes_store.py",
-          "sha256": "39e9d898ca0a2fec4b7f43e621c40e6560a67f3feb8babecf91d52a0a43f296c"
+          "sha256": "60d5cb428874b2711005ea1ff27fd13eb62ba3293f59e2febac94453f1d8cff9"
         },
         {
           "path": "modules/official/service_jobs/operations.py",
@@ -325,14 +325,14 @@
         },
         {
           "path": "modules/official/stage_export/review_bundle.py",
-          "sha256": "03e23891bbe0e31e5b111fe5609330871e81f252eea2620872bf598fa2f73f32"
+          "sha256": "f02fa5316a962748eb17bcaf8a0de6ce8f7d0a565fc1f46fdb1912b80455c51a"
         }
       ],
       "settings": {
         "role": "service_jobs",
         "interface_version": "0.2.0-ops"
       },
-      "content_digest": "5411aea9f56017dba98f1c7f533c02f085f40f225dd2e6f418dc4416d01640dc"
+      "content_digest": "dfbe2716395bce834194b89d101b27d45e9138ced3dd3cbcc5bd023db5941709"
     },
     {
       "module_id": "observe",

@@ -878,6 +878,8 @@ def _run_attempt(
     if _try_resume("stage.translate"):
         tr_art = output / "stages/translate-a/translated_segments.json"
         tr_paths = [tr_art, work / "translated_segments.json"] if tr_art.is_file() else [work / "translated_segments.json"]
+        if (tr_art.parent / "auto_glossary.csv").is_file() and not (work / "auto_glossary.csv").is_file():
+            _copy(tr_art.parent / "auto_glossary.csv", work / "auto_glossary.csv", output)
         reports.append({"stage": "stage.translate", "report": {"status": "partial", "business_complete": True, "resumed": True, "artifact": str(work / "translated_segments.json")}})
         mark("stage.translate", tr_paths)
     else:
@@ -888,8 +890,11 @@ def _run_attempt(
         )
         if translate.get("business_complete") is not True:
             raise ModuleError("StageIncomplete", "translate")
-        _copy(_reported_path(translate, output), work / "translated_segments.json", output)
-        mark("stage.translate", [_reported_path(translate, output), work / "translated_segments.json"])
+        tr_out = _reported_path(translate, output)
+        _copy(tr_out, work / "translated_segments.json", output)
+        if (tr_out.parent / "auto_glossary.csv").is_file():
+            _copy(tr_out.parent / "auto_glossary.csv", work / "auto_glossary.csv", output)
+        mark("stage.translate", [tr_out, work / "translated_segments.json"])
 
     if _try_resume("stage.audio_review"):
         ar_work_dir = work / "experiments/mimo-proofread"

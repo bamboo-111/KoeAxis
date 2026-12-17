@@ -279,7 +279,7 @@ def _latest_original_change(item: dict[str, Any]) -> tuple[str, str] | None:
 
 
 DEFAULT_REALIGN_BATCH_SIZE = 4
-MAX_BATCHED_REALIGN_CLIP_MS = 6500
+MAX_BATCHED_REALIGN_CLIP_MS = 9000
 
 
 def _resolve_realign_batch_size() -> int:

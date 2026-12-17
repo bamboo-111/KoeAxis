@@ -276,12 +276,16 @@ class LlmRoutesStore:
         relay_slots: list[dict[str, Any]] = []
         if rl_cfg.get("use_server_env", True):
             if srv_relay["detected"]:
+                use_configured_conc = (
+                    float(cfg.get("updated_at") or 0.0) > 0.0
+                    or int(rl_cfg["concurrency"]) != DEFAULT_RELAY_CONCURRENCY
+                )
                 relay_slots.append(
                     {
                         "base": gemini_root(srv_relay["base_url"]),
                         "key": srv_relay["api_key"],
                         "model": srv_relay["model"],
-                        "concurrency": int(srv_relay["concurrency"]),
+                        "concurrency": int(rl_cfg["concurrency"]) if use_configured_conc else int(srv_relay["concurrency"]),
                     }
                 )
         elif rl_cfg.get("base_url") and rl_cfg.get("api_key"):

@@ -117,6 +117,49 @@ def build_segments(
     ]
 
 
+def _extend_audible_tail(
+    final_end: float,
+    audio_duration: float,
+    energy_profile: EnergyProfile | None,
+    *,
+    max_tail_gap_seconds: float = 15.0,
+    max_extension_seconds: float = 8.0,
+) -> float:
+    """Extend final_end slightly when VAD cuts early before audible outro speech/BGM ends."""
+    remaining = audio_duration - final_end
+    if energy_profile is None or not energy_profile.db or remaining <= 0.5 or remaining > max_tail_gap_seconds:
+        return final_end
+    _, ref_window = energy_profile.window(max(0.0, final_end - 4.0), final_end)
+    if not ref_window:
+        return final_end
+    ref_db = statistics.median(ref_window)
+    probe_end = min(audio_duration, final_end + max_extension_seconds)
+    first_idx, tail_db = energy_profile.window(final_end, probe_end)
+    if not tail_db:
+        return final_end
+    active_thresh = max(-45.0, ref_db - 12.0)
+    quiet_thresh = max(-50.0, ref_db - 15.0)
+    quiet_run_limit = max(1, int(round(0.6 / energy_profile.frame_seconds)))
+    if max(tail_db[: max(1, int(round(0.8 / energy_profile.frame_seconds)))]) < active_thresh:
+        return final_end
+    quiet_run = 0
+    last_active_offset = -1
+    for offset, val in enumerate(tail_db):
+        if val >= active_thresh:
+            last_active_offset = offset
+            quiet_run = 0
+        elif val < quiet_thresh:
+            quiet_run += 1
+            if quiet_run >= quiet_run_limit:
+                break
+        else:
+            quiet_run = 0
+    if last_active_offset < 0:
+        return final_end
+    extended = min(audio_duration, round((first_idx + last_active_offset + 1) * energy_profile.frame_seconds + 0.25, 3))
+    return extended if extended > final_end + 0.2 else final_end
+
+
 def _build_logical_segments(
     speech_regions: list[SpeechRegion],
     silence_regions: list[SilenceRegion],
@@ -129,7 +172,7 @@ def _build_logical_segments(
     overlap_seconds = max(0.0, config.overlap_ms / 1000.0)
 
     cursor = speech_regions[0].start_time
-    final_end = speech_regions[-1].end_time
+    final_end = _extend_audible_tail(speech_regions[-1].end_time, audio_duration, energy_profile)
 
     while cursor < final_end:
         latest_end = min(cursor + config.max_segment_seconds, final_end)

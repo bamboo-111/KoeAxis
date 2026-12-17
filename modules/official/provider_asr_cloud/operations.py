@@ -5,6 +5,7 @@ import io
 import json
 import math
 import os
+import re
 import time
 import wave
 from pathlib import Path
@@ -322,6 +323,86 @@ def _slice_wav_span(wav, rate, frames, start, end):
     return buffer.getvalue(), (last - first) / rate
 
 
+def _preserve_whole_tail_words(segments, audio_dir, source, duration_s, all_words):
+    """Ensure trailing whole-audio ASR words past the final VAD segment are never silently dropped."""
+    if not segments or not all_words or duration_s <= 0:
+        return segments
+    last_idx = max(range(len(segments)), key=lambda i: float(segments[i]['global_end_time']))
+    last_seg = segments[last_idx]
+    last_start = float(last_seg['global_start_time'])
+    last_end = float(last_seg['global_end_time'])
+    tail_words = [
+        w for w in all_words
+        if w[2] >= last_end and re.search(r'[A-Za-z0-9ぁ-んァ-ヴ一-龥]', str(w[3]) + str(w[4]))
+    ]
+    if not tail_words:
+        return segments
+    max_word_end = max(float(w[1]) for w in tail_words)
+    needed_end = min(round(duration_s, 3), round(max_word_end + 0.3, 3))
+    if needed_end <= last_end + 0.05:
+        return segments
+
+    updated_segments = [dict(seg) for seg in segments]
+    audio_dir_path = Path(audio_dir).resolve()
+    try:
+        with wave.open(str(source), 'rb') as wav:
+            rate, frames = wav.getframerate(), wav.getnframes()
+            if needed_end - last_start <= 28.0:
+                target = updated_segments[last_idx]
+                target['global_end_time'] = needed_end
+                if 'logical_end_time' in target:
+                    target['logical_end_time'] = max(float(target['logical_end_time']), needed_end)
+                if 'duration' in target:
+                    target['duration'] = round(needed_end - last_start, 3)
+                seg_wav = Path(target.get('audio_path') or (audio_dir_path / (target['segment_id'] + '.wav'))).resolve()
+                if seg_wav.is_relative_to(audio_dir_path):
+                    sliced, _ = _slice_wav_span(wav, rate, frames, last_start, needed_end)
+                    tmp_wav = seg_wav.with_name(seg_wav.name + '.tmp')
+                    tmp_wav.write_bytes(sliced)
+                    os.replace(tmp_wav, seg_wav)
+            else:
+                first_tail_start = max(last_end - 0.3, min(float(w[0]) for w in tail_words) - 0.3)
+                tail_start = max(0.0, round(first_tail_start, 3))
+                tail_end = min(needed_end, round(tail_start + 25.0, 3))
+                existing_ids = {str(s.get('segment_id') or '') for s in updated_segments}
+                next_num = len(updated_segments) + 1
+                while f'segment_{next_num:06d}' in existing_ids:
+                    next_num += 1
+                seg_id = f'segment_{next_num:06d}'
+                seg_wav = (audio_dir_path / f'{seg_id}.wav').resolve()
+                sliced, _ = _slice_wav_span(wav, rate, frames, tail_start, tail_end)
+                tmp_wav = seg_wav.with_name(seg_wav.name + '.tmp')
+                tmp_wav.write_bytes(sliced)
+                os.replace(tmp_wav, seg_wav)
+                new_seg = {
+                    'segment_id': seg_id,
+                    'audio_path': str(seg_wav),
+                    'source_audio_path': str(last_seg.get('source_audio_path') or source.resolve()),
+                    'global_start_time': tail_start,
+                    'global_end_time': tail_end,
+                    'duration': round(tail_end - tail_start, 3),
+                    'logical_start_time': tail_start,
+                    'logical_end_time': tail_end,
+                }
+                updated_segments.append(new_seg)
+    except (OSError, wave.Error, EOFError):
+        return segments
+
+    seg_manifest = audio_dir_path.parent / 'segments.json'
+    if seg_manifest.is_file():
+        try:
+            tmp_manifest = seg_manifest.with_name(seg_manifest.name + '.tmp')
+            tmp_manifest.write_text(
+                json.dumps(updated_segments, ensure_ascii=False, indent=2) + '\n',
+                encoding='utf-8',
+                newline='\n',
+            )
+            os.replace(tmp_manifest, seg_manifest)
+        except OSError:
+            pass
+    return updated_segments
+
+
 def _whole_rows_with_words(segments, audio_dir, cache_dir, cfg, transport, key, report, sleep, secrets=(), client_factory=None):
     """Transcribe whole source audio in a single pass and map words to segments."""
     for segment in segments:
@@ -368,8 +449,9 @@ def _whole_rows_with_words(segments, audio_dir, cache_dir, cfg, transport, key, 
         sleep=sleep,
         client_factory=client_factory,
     )
-    empty_blocks = [(0.0, max(duration_s, max(float(s['global_end_time']) for s in segments)))] if empty else []
-    rows = _mapped_rows(segments, audio_dir, all_words, empty_blocks, secrets or ([key] if key else []))
+    effective_segments = _preserve_whole_tail_words(segments, audio_dir, source, duration_s, all_words)
+    empty_blocks = [(0.0, max(duration_s, max(float(s['global_end_time']) for s in effective_segments)))] if empty else []
+    rows = _mapped_rows(effective_segments, audio_dir, all_words, empty_blocks, secrets or ([key] if key else []))
     return rows, all_words
 
 

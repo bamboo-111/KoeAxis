@@ -506,6 +506,19 @@ def _execute_audio(
             seed_dir.mkdir(parents=True, exist_ok=True)
             for name, content in seeded.items():
                 (seed_dir / name).write_bytes(content)
+        if not glossary and (source_dir / "auto_glossary.csv").is_file():
+            try:
+                glossary = [
+                    {
+                        "group": entry.group,
+                        "source": entry.source,
+                        "target": entry.target,
+                        "note": entry.note,
+                    }
+                    for entry in read_glossary(source_dir / "auto_glossary.csv")
+                ]
+            except Exception:
+                pass
         dual_asr_stats = {"evaluated_cues": 0, "mismatch_cues": 0, "mismatch_ids": []}
         secondary_payload: dict[str, Any] | None = None
         secondary_words_path = source_dir / "asr_secondary_words.json"

@@ -100,16 +100,17 @@ def _file_sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-def _file_sha256_cached(path: Path) -> str:
+def _file_sha256_cached(path: Path, cache_dir: Path | str | None = None) -> str:
     """Return SHA256 using stat-verified (dev, ino, size, mtime_ns) sidecar cache to avoid re-hashing 1.75GB weights."""
     resolved = Path(path).resolve()
     st = resolved.stat()
     stat_sig = [int(st.st_dev), int(st.st_ino), int(st.st_size), int(st.st_mtime_ns)]
     cache_name = f".koeaxis_sha256_{hashlib.sha256(str(resolved).encode('utf-8')).hexdigest()[:16]}.json"
-    candidates = [
-        resolved.with_name(resolved.name + ".koeaxis.sha256.json"),
-        Path(tempfile.gettempdir()) / cache_name,
-    ]
+    candidates = [resolved.with_name(resolved.name + ".koeaxis.sha256.json")]
+    extra_dir = cache_dir or os.environ.get("KOEAXIS_SHA256_CACHE_DIR") or ""
+    if extra_dir:
+        candidates.append(Path(extra_dir) / cache_name)
+    candidates.append(Path(tempfile.gettempdir()) / cache_name)
     for cand in candidates:
         if not cand.is_file():
             continue
@@ -128,6 +129,7 @@ def _file_sha256_cached(path: Path) -> str:
     payload = json.dumps({"stat": stat_sig, "sha256": digest}, ensure_ascii=True) + "\n"
     for cand in candidates:
         try:
+            cand.parent.mkdir(parents=True, exist_ok=True)
             tmp = cand.with_name(cand.name + f".{os.getpid()}.tmp")
             tmp.write_text(payload, encoding="utf-8", newline="\n")
             os.replace(tmp, cand)
@@ -145,10 +147,11 @@ def _stream_storage_eligible(model, bf16_storage: str | None = None) -> bool:
     if setting == "0":
         return False
     path = Path(model.model_name)
+    cache_dir = getattr(model, "model_cache_dir", None)
     try:
         return (
-            _file_sha256_cached(path / "config.json") == _STREAM_CONFIG_SHA
-            and _file_sha256_cached(path / "model.safetensors") == _STREAM_CHECKPOINT_SHA
+            _file_sha256_cached(path / "config.json", cache_dir=cache_dir) == _STREAM_CONFIG_SHA
+            and _file_sha256_cached(path / "model.safetensors", cache_dir=cache_dir) == _STREAM_CHECKPOINT_SHA
         )
     except OSError:
         return False

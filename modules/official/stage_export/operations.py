@@ -424,6 +424,68 @@ def _demote_singleton_local_speakers(
     return revised
 
 
+def _suppress_music_segment_voiceprint_mislabels(
+    work_paths: WorkPaths,
+    segments: Sequence[Any],
+    labels: list[CueSpeaker],
+    track: Any,
+    *,
+    program: ProgramRules = GENERIC,
+    explicit_indices: set[int] | None = None,
+) -> list[CueSpeaker]:
+    """Prevent external song vocals inside detected music segments from being forced onto enrolled hosts."""
+    if program != GENERIC or not segments or not labels:
+        return labels
+    members = list(getattr(track, "members", None) or ())
+    if OTHERS_SPEAKER not in members:
+        return labels
+    from modules.official.stage_export.review_bundle import detect_music_segments
+
+    aligned_raw = read_json(work_paths.aligned_manifest, default=[])
+    anomalies: list[dict[str, Any]] = []
+    if isinstance(aligned_raw, list):
+        for seg in aligned_raw:
+            if not isinstance(seg, dict):
+                continue
+            state = str(seg.get("alignment_state") or "")
+            if state != "completed":
+                anomalies.append(
+                    {
+                        "s_ms": int(round(float(seg.get("global_start_time", 0.0) or 0.0) * 1000)),
+                        "e_ms": int(round(float(seg.get("global_end_time", 0.0) or 0.0) * 1000)),
+                        "state": state,
+                    }
+                )
+    cues = [
+        {
+            "id": idx + 1,
+            "layer": 0,
+            "s_ms": int(seg.start_time),
+            "e_ms": int(seg.end_time),
+            "ja": str(seg.text or ""),
+        }
+        for idx, seg in enumerate(segments)
+    ]
+    music_segments = [m for m in detect_music_segments(cues, alignment_anomalies=anomalies) if not m.get("own_band_hint")]
+    if not music_segments:
+        return labels
+    protected = explicit_indices or set()
+    revised = list(labels)
+    for idx, seg in enumerate(segments):
+        if idx >= len(revised) or idx in protected:
+            continue
+        cur = revised[idx]
+        if getattr(cur, "speaker", "") in ("", OTHERS_SPEAKER):
+            continue
+        mid_ms = (int(seg.start_time) + int(seg.end_time)) // 2
+        inside_external_song = any(
+            int(ms["s_ms"]) + 1000 <= mid_ms <= int(ms["e_ms"]) - 1000 for ms in music_segments
+        )
+        if inside_external_song and float(getattr(cur, "margin", 0.0) or 0.0) < 0.65:
+            revised[idx] = CueSpeaker(speaker=OTHERS_SPEAKER, margin=0.0)
+    return revised
+
+
 def _write_speaker_ass(
     work_paths: WorkPaths,
     asr_data: ASRData,
@@ -540,6 +602,14 @@ def _write_speaker_ass(
                             chosen_llm = overlaps[0]
                     if chosen_llm:
                         labels[idx] = CueSpeaker(speaker=chosen_llm, margin=max(labels[idx].margin, 0.5))
+        labels = _suppress_music_segment_voiceprint_mislabels(
+            work_paths,
+            segments,
+            labels,
+            track,
+            program=program,
+            explicit_indices=explicit_indices,
+        )
         overlay_cues = _load_overlay_cues(work_paths, segments)
         overlay_cues = resolve_same_speaker_overlay_conflicts(
             segments, labels, overlay_cues, assigner.members, min_margin=min_margin

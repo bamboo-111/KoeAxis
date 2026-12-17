@@ -2707,18 +2707,18 @@ class RinaFlashAndGuardRegressionTests(unittest.TestCase):
         self.assertEqual(len(batch_calls[0][2]), 3)  # 2.0, 2.1, 2.2 bucketed together; 4.0 > 2.0*1.6 runs single
         self.assertEqual(len(dp_calls), 3)  # initial seg1 + single long_short + fallback_item
 
-        # 4. _prefetch_batched_short_realign only batches short clips <= 6.5s and skips > 6.5s clips
+        # 4. _prefetch_batched_short_realign only batches short clips <= MAX_BATCHED_REALIGN_CLIP_MS and skips longer clips
         with tempfile.TemporaryDirectory() as td:
             wav_p = Path(td) / "src.wav"
             with wave.open(str(wav_p), "wb") as wf:
                 wf.setnchannels(1)
                 wf.setsampwidth(2)
                 wf.setframerate(16000)
-                wf.writeframes(np.zeros(16000 * 15, dtype="<i2").tobytes())
+                wf.writeframes(np.zeros(16000 * 16, dtype="<i2").tobytes())
             pending = [
                 ("1", {"start_time": 1000, "end_time": 2500, "original_subtitle": "短い一"}),
                 ("2", {"start_time": 3000, "end_time": 4600, "original_subtitle": "短い二"}),
-                ("3", {"start_time": 5000, "end_time": 12000, "original_subtitle": "長すぎる文"}),
+                ("3", {"start_time": 5000, "end_time": 14000, "original_subtitle": "長すぎる文"}),
             ]
             pre = _prefetch_batched_short_realign(
                 aligner, wav_p, Path(td) / "diag", pending, language="Japanese", padding_ms=800
@@ -2821,6 +2821,259 @@ class RinaFlashAndGuardRegressionTests(unittest.TestCase):
             p.write_bytes(b"hello-world-checkpoint-v2-modified")
             h3 = _file_sha256_cached(p)
             self.assertNotEqual(h1, h3)
+
+    def test_llm_routes_relay_concurrency_override_with_server_env(self):
+        from modules.official.service_jobs.llm_routes_store import LlmRoutesStore
+
+        base_env = {
+            "GEMINI_API_KEY": "relay-secret-key-1234",
+            "GEMINI_BASE_URL": "https://relay.example.com/v1beta",
+            "GEMINI_MODEL": "gemini-4-hydrogen-xhigh",
+            "GEMINI_CONCURRENCY": "5",
+        }
+        with tempfile.TemporaryDirectory() as td:
+            store = LlmRoutesStore(Path(td) / "llm_routes.json")
+            # Untouched store keeps server env concurrency
+            env_default = store.build_runtime_env(base_env)
+            self.assertEqual(env_default["GEMINI_CONCURRENCY"], "5")
+            # Admin explicitly sets relay.concurrency=8 while keeping use_server_env=True
+            store.update(
+                {"mode": "relay_only", "relay": {"use_server_env": True, "concurrency": 8}},
+                updated_by="admin",
+            )
+            env_custom = store.build_runtime_env(base_env)
+            self.assertEqual(env_custom["GEMINI_CONCURRENCY"], "8")
+            self.assertEqual(env_custom["GEMINI_MODEL"], "gemini-4-hydrogen-xhigh")
+
+    def test_cpu_loader_sha256_cache_uses_extra_cache_dir(self):
+        from modules.official.stage_align.cpu_loader import _file_sha256_cached
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            model_dir = root / "model"
+            cache_dir = root / "cache"
+            model_dir.mkdir()
+            cache_dir.mkdir()
+            p = model_dir / "model.safetensors"
+            p.write_bytes(b"fake-safetensors-weights")
+            h1 = _file_sha256_cached(p, cache_dir=cache_dir)
+            # Remove sibling sidecar to simulate read-only model dir, write into cache_dir instead
+            sidecar = model_dir / "model.safetensors.koeaxis.sha256.json"
+            self.assertTrue(sidecar.is_file())
+            payload = sidecar.read_text(encoding="utf-8")
+            sidecar.unlink()
+            import hashlib
+            cname = f".koeaxis_sha256_{hashlib.sha256(str(p.resolve()).encode('utf-8')).hexdigest()[:16]}.json"
+            (cache_dir / cname).write_text(payload, encoding="utf-8", newline="\n")
+            with patch("modules.official.stage_align.cpu_loader._file_sha256", side_effect=AssertionError("must hit cache_dir")):
+                h2 = _file_sha256_cached(p, cache_dir=cache_dir)
+            self.assertEqual(h1, h2)
+
+    def test_tail_cue_preservation_segmenter_and_whole_asr(self):
+        import wave
+        from modules.official.provider_asr_cloud.operations import _mapped_rows, _preserve_whole_tail_words
+        from modules.official.stage_prepare.segmenter import EnergyProfile, _extend_audible_tail
+
+        # 1. Segmenter extends final_end when audible tail continues past VAD end
+        # 500 frames * 0.02s = 10.0s; speech loud (-18 dB) up to 8.6s then silent (-65 dB)
+        db = [-18.0] * 430 + [-65.0] * 70
+        profile = EnergyProfile(db=db, frame_seconds=0.02)
+        ext = _extend_audible_tail(6.0, 10.0, profile)
+        self.assertGreater(ext, 8.4)
+        self.assertLessEqual(ext, 9.0)
+        # Pure silence after VAD end -> no extension
+        db_silent = [-18.0] * 300 + [-65.0] * 200
+        self.assertEqual(_extend_audible_tail(6.0, 10.0, EnergyProfile(db=db_silent, frame_seconds=0.02)), 6.0)
+
+        # 2. Whole-mode ASR extends final segment + re-crops WAV + updates segments.json for trailing words
+        with tempfile.TemporaryDirectory() as td:
+            work = Path(td)
+            seg_dir = work / "segments"
+            seg_dir.mkdir()
+            source_wav = work / "audio.wav"
+            with wave.open(str(source_wav), "wb") as wf:
+                wf.setnchannels(1)
+                wf.setsampwidth(2)
+                wf.setframerate(16000)
+                wf.writeframes(b"\x00\x00" * (16000 * 12))
+            seg_wav = seg_dir / "segment_000001.wav"
+            seg_wav.write_bytes(source_wav.read_bytes())
+            segments = [
+                {
+                    "segment_id": "segment_000001",
+                    "audio_path": str(seg_wav),
+                    "global_start_time": 0.0,
+                    "global_end_time": 8.0,
+                    "logical_start_time": 0.0,
+                    "logical_end_time": 8.0,
+                    "duration": 8.0,
+                }
+            ]
+            (work / "segments.json").write_text(json.dumps(segments) + "\n", encoding="utf-8", newline="\n")
+            all_words = [
+                (1.0, 2.0, 1.5, "ニュース", ""),
+                (8.5, 9.8, 9.15, "を挟んで聴いてください", "。"),
+            ]
+            updated = _preserve_whole_tail_words(segments, seg_dir, source_wav, 12.0, all_words)
+            self.assertGreaterEqual(updated[0]["global_end_time"], 10.0)
+            rows = _mapped_rows(updated, seg_dir, all_words, [], [])
+            self.assertIn("を挟んで聴いてください", rows[0]["text"])
+            persisted = json.loads((work / "segments.json").read_text(encoding="utf-8"))
+            self.assertEqual(persisted[0]["global_end_time"], updated[0]["global_end_time"])
+
+    def test_auto_glossary_extract_parse_write_and_snapshot_fallback(self):
+        from types import SimpleNamespace
+        from modules.official.common.program_rules import GENERIC
+        from modules.official.resources_llm.glossary import (
+            extract_episode_glossary_digest,
+            maybe_build_auto_glossary,
+            parse_auto_glossary_response,
+        )
+        from modules.official.stage_export.review_bundle import _resolve_glossary_path, snapshot_glossary
+
+        with tempfile.TemporaryDirectory() as td:
+            run_dir = Path(td)
+            work = run_dir / "work"
+            (work / "export").mkdir(parents=True)
+            split_path = work / "split_segments.json"
+            split_data = {
+                str(i): {
+                    "start_time": i * 3000,
+                    "end_time": (i + 1) * 3000,
+                    "original_subtitle": (
+                        "音楽評論家の柴那典さんをお迎えしています"
+                        if i == 1
+                        else ("お聴きいただいているのはSCANDALで『少女S』" if i == 12 else f"テスト発話{i}")
+                    ),
+                }
+                for i in range(1, 16)
+            }
+            split_path.write_text(json.dumps(split_data, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
+
+            digest = extract_episode_glossary_digest(split_path)
+            self.assertIn("柴那典", digest)
+            self.assertIn("SCANDAL", digest)
+
+            fake_json = json.dumps(
+                {
+                    "entries": [
+                        {"group": "人名", "source": "柴那典", "target": "柴那典", "note": "音乐评论家"},
+                        {"group": "艺人/乐队", "source": "SCANDAL", "target": "SCANDAL", "note": "日本女子摇滚乐队"},
+                        {"group": "曲名/作品", "source": "少女S", "target": "少女S", "note": "SCANDAL代表曲"},
+                        {"group": "术语", "source": "1", "target": "无", "note": "invalid digit"},
+                    ]
+                },
+                ensure_ascii=False,
+            )
+            parsed = parse_auto_glossary_response(f"```json\n{fake_json}\n```")
+            self.assertEqual(len(parsed), 3)
+
+            calls = {"n": 0}
+            def _fake_caller(**kwargs):
+                calls["n"] += 1
+                return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=fake_json))])
+
+            out_csv = work / "stages_auto.csv"
+            mirror_csv = work / "auto_glossary.csv"
+            entries, prompt = maybe_build_auto_glossary(
+                split_manifest_path=split_path,
+                output_csv_path=out_csv,
+                model="gemini-4-hydrogen",
+                base_url="https://example.com/v1beta",
+                api_key="dummy-key",
+                source_mirror_path=mirror_csv,
+                llm_caller=_fake_caller,
+            )
+            self.assertEqual(len(entries), 3)
+            self.assertIn("柴那典 => 柴那典", prompt)
+            self.assertTrue(mirror_csv.is_file())
+            self.assertEqual(calls["n"], 1)
+
+            # Second invocation reuses cached CSV without calling LLM
+            entries2, _ = maybe_build_auto_glossary(
+                split_manifest_path=split_path,
+                output_csv_path=out_csv,
+                model="gemini-4-hydrogen",
+                base_url="https://example.com/v1beta",
+                api_key="dummy-key",
+                source_mirror_path=mirror_csv,
+                llm_caller=_fake_caller,
+            )
+            self.assertEqual(len(entries2), 3)
+            self.assertEqual(calls["n"], 1)
+
+            # snapshot_glossary picks up work/auto_glossary.csv when override is "none"
+            snapshot_glossary(work, "none", GENERIC)
+            snapped = (work / "export/review_glossary.csv").read_text(encoding="utf-8")
+            self.assertIn("柴那典", snapped)
+            self.assertEqual(_resolve_glossary_path(run_dir, None, GENERIC), work / "export/review_glossary.csv")
+
+            # Safe degradation when LLM call raises
+            out_fail = work / "fail_auto.csv"
+            e_fail, p_fail = maybe_build_auto_glossary(
+                split_manifest_path=split_path,
+                output_csv_path=out_fail,
+                model="gemini-4-hydrogen",
+                base_url="https://example.com/v1beta",
+                api_key="dummy-key",
+                llm_caller=lambda **kw: (_ for _ in ()).throw(RuntimeError("network down")),
+            )
+            self.assertEqual(e_fail, [])
+            self.assertEqual(p_fail, "")
+
+    def test_music_segments_detection_voiceprint_guard_and_open_set_hotspots(self):
+        from types import SimpleNamespace
+        from modules.official.common.asr_data import ASRDataSeg
+        from modules.official.common.models import WorkPaths
+        from modules.official.common.program_rules import GENERIC, ProgramRules
+        from modules.official.stage_export.operations import _suppress_music_segment_voiceprint_mislabels
+        from modules.official.stage_export.review_bundle import _build_overlap_hotspots, detect_music_segments
+        from modules.official.common.speaker_assign import OTHERS_SPEAKER
+        from modules.official.stage_export.speaker_export import CueSpeaker
+
+        cues = [
+            {"id": 1, "layer": 0, "s_ms": 1000, "e_ms": 2000, "name": "说话人待确认", "ja": "最初の会話"},
+            {"id": 2, "layer": 0, "s_ms": 2100, "e_ms": 3000, "name": "说话人待确认", "ja": "そうですよね"},
+            {"id": 3, "layer": 0, "s_ms": 3100, "e_ms": 4000, "name": "", "ja": "うん本当に"},
+            {"id": 4, "layer": 0, "s_ms": 10000, "e_ms": 13000, "name": "", "ja": "早速聴いてみましょう"},
+            {"id": 5, "layer": 0, "s_ms": 25000, "e_ms": 31000, "name": "", "ja": "見えない幻想愛あるなら"},
+            {"id": 6, "layer": 0, "s_ms": 42000, "e_ms": 46000, "name": "", "ja": "お聴きいただいたのはBAND-MAIDで『Choose me』"},
+        ]
+        anomalies = [{"s_ms": 24000, "e_ms": 33000, "state": "completed_coarse"}]
+        ms = detect_music_segments(cues, alignment_anomalies=anomalies)
+        self.assertEqual(len(ms), 1)
+        self.assertFalse(ms[0]["own_band_hint"])
+        self.assertIn("BAND-MAID", ms[0].get("outro_hint", ""))
+
+        # Open-set fallback produces talk hotspots (rapid turn burst / pending spk) outside music_segments
+        hotspots = _build_overlap_hotspots(
+            cues, [], {}, {}, [], {1, 2}, 60.0, alignment_anomalies=anomalies, music_segments=ms
+        )
+        self.assertTrue(hotspots)
+        self.assertLess(hotspots[0]["s_ms"], 10000)
+
+        # Voiceprint mislabel guard demotes external song vocal on GENERIC, leaves GIRLS_BAND_CRY untouched
+        with tempfile.TemporaryDirectory() as td:
+            wp = WorkPaths.from_workdir(Path(td))
+            wp.aligned_manifest.parent.mkdir(parents=True, exist_ok=True)
+            wp.aligned_manifest.write_text(
+                json.dumps([{"global_start_time": 24.0, "global_end_time": 33.0, "alignment_state": "completed_coarse"}]) + "\n",
+                encoding="utf-8",
+                newline="\n",
+            )
+            segs = [ASRDataSeg(c["ja"], c["s_ms"], c["e_ms"], "") for c in cues]
+            labels = [CueSpeaker("理名", 0.42) for _ in segs]
+            track = SimpleNamespace(members=["理名", OTHERS_SPEAKER])
+
+            guarded = _suppress_music_segment_voiceprint_mislabels(wp, segs, labels, track, program=GENERIC)
+            self.assertEqual(guarded[4].speaker, OTHERS_SPEAKER)  # interior song vocal demoted
+            self.assertEqual(guarded[3].speaker, "理名")          # intro cue preserved
+            self.assertEqual(guarded[5].speaker, "理名")          # outro cue preserved
+
+            gbc_unchanged = _suppress_music_segment_voiceprint_mislabels(
+                wp, segs, labels, track, program=ProgramRules(name="gbc-radio")
+            )
+            self.assertEqual(gbc_unchanged[4].speaker, "理名")
 
 
 if __name__ == "__main__":

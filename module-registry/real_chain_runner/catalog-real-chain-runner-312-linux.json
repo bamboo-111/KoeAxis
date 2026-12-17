@@ -701,7 +701,7 @@
         },
         {
           "path": "modules/official/stage_export/operations.py",
-          "sha256": "5744eb1573a99e89b61b03046b607a4bdc016e243e8d008cf70f6450eee9c0d9"
+          "sha256": "0ddd1caed90caa31ff5e61e47f90e4c47f435fda6bd85863e94560c36d825c34"
         },
         {
           "path": "modules/official/stage_export/reference_diagnostic.py",
@@ -709,7 +709,7 @@
         },
         {
           "path": "modules/official/stage_export/review_bundle.py",
-          "sha256": "03e23891bbe0e31e5b111fe5609330871e81f252eea2620872bf598fa2f73f32"
+          "sha256": "f02fa5316a962748eb17bcaf8a0de6ce8f7d0a565fc1f46fdb1912b80455c51a"
         },
         {
           "path": "modules/official/stage_export/speaker_export.py",
@@ -729,7 +729,7 @@
         },
         {
           "path": "modules/official/resources_llm/glossary.py",
-          "sha256": "3999ce397db60b46c4b6dd882b9996a17491aba0d800ed2d89d1002c56a1b2cb"
+          "sha256": "0bbbece412bbb8cf3cf5005fa65525f90a24c66dcdce055abef82a4bfa63443e"
         },
         {
           "path": "modules/official/resources_llm/program_content_v1.json",
@@ -788,7 +788,7 @@
         "role": "export",
         "interface_version": "0.1.0-real-chain-runner"
       },
-      "content_digest": "3495c8b3c1b98cfaabc3d282434270330812c7a9b9e7030df6f515756de489ab"
+      "content_digest": "dcc9893f3920eaa2339a466580b66d86dfeaab3a7270b7cdaed3877c2bc96a60"
     },
     {
       "module_id": "prompt.translate",
@@ -883,7 +883,7 @@
         },
         {
           "path": "modules/official/resources_llm/glossary.py",
-          "sha256": "3999ce397db60b46c4b6dd882b9996a17491aba0d800ed2d89d1002c56a1b2cb"
+          "sha256": "0bbbece412bbb8cf3cf5005fa65525f90a24c66dcdce055abef82a4bfa63443e"
         },
         {
           "path": "modules/official/resources_llm/operations.py",
@@ -922,7 +922,7 @@
         "role": "prompt_translate",
         "interface_version": "0.1.0-real-chain-runner"
       },
-      "content_digest": "185831f3086be131317b0e5b73bc43fdef577f1a44c9cecf491d11d7f9aa3f3b"
+      "content_digest": "6a004387b42760f53af3d1a4055efa7334f3b4c0804c09187dd38c6d3a382419"
     },
     {
       "module_id": "glossary",
@@ -1017,7 +1017,7 @@
         },
         {
           "path": "modules/official/resources_llm/glossary.py",
-          "sha256": "3999ce397db60b46c4b6dd882b9996a17491aba0d800ed2d89d1002c56a1b2cb"
+          "sha256": "0bbbece412bbb8cf3cf5005fa65525f90a24c66dcdce055abef82a4bfa63443e"
         },
         {
           "path": "modules/official/resources_llm/operations.py",
@@ -1056,7 +1056,7 @@
         "role": "glossary",
         "interface_version": "0.1.0-real-chain-runner"
       },
-      "content_digest": "95b0ce2e9eccd150b625d2f55bc6cb6f0e0367d702383b952026c0a50aa44e13"
+      "content_digest": "2e10b4af1232297f80f13d4f040d4a2a99a6efc19ba99964cc6a047aeeced4cd"
     },
     {
       "module_id": "context.program",
@@ -1151,7 +1151,7 @@
         },
         {
           "path": "modules/official/resources_llm/glossary.py",
-          "sha256": "3999ce397db60b46c4b6dd882b9996a17491aba0d800ed2d89d1002c56a1b2cb"
+          "sha256": "0bbbece412bbb8cf3cf5005fa65525f90a24c66dcdce055abef82a4bfa63443e"
         },
         {
           "path": "modules/official/resources_llm/operations.py",
@@ -1190,7 +1190,7 @@
         "role": "context_program",
         "interface_version": "0.1.0-real-chain-runner"
       },
-      "content_digest": "8a8576a158cfd05326aa045a670c7c43e5c650d327692733b2c55159fbf37c6c"
+      "content_digest": "4ac97fdaf4ec018631cbb11c87ae2eb187ff7ca062434aa0a72ff485d51ec8b5"
     },
     {
       "module_id": "provider.text_llm",
@@ -1755,7 +1755,7 @@
         },
         {
           "path": "modules/official/resources_llm/glossary.py",
-          "sha256": "3999ce397db60b46c4b6dd882b9996a17491aba0d800ed2d89d1002c56a1b2cb"
+          "sha256": "0bbbece412bbb8cf3cf5005fa65525f90a24c66dcdce055abef82a4bfa63443e"
         },
         {
           "path": "modules/official/resources_llm/operations.py",
@@ -1791,7 +1791,7 @@
         },
         {
           "path": "modules/official/stage_translate/operations.py",
-          "sha256": "363d8b92c9a6f92a94d0baf0a920fe5e289a41631172828db38cba3e2b299a62"
+          "sha256": "8c722e8adbddf63cf6562bd1e851614de6a47a16efd1278808c5b4061e9b1542"
         },
         {
           "path": "modules/official/stage_translate/translate_runner.py",
@@ -1810,7 +1810,7 @@
         "role": "translate",
         "interface_version": "0.1.0-real-chain-runner"
       },
-      "content_digest": "ddf7b86b2f27410054bf19f5b582a276d65de5abc621234251b1f857b164a141"
+      "content_digest": "212c7485e118bc070dca8edf4efc363820580f327b4dcfeedb3de4249b4eab77"
     },
     {
       "module_id": "stage.audio_review",
@@ -2009,7 +2009,7 @@
         },
         {
           "path": "modules/official/resources_llm/glossary.py",
-          "sha256": "3999ce397db60b46c4b6dd882b9996a17491aba0d800ed2d89d1002c56a1b2cb"
+          "sha256": "0bbbece412bbb8cf3cf5005fa65525f90a24c66dcdce055abef82a4bfa63443e"
         },
         {
           "path": "modules/official/resources_llm/operations.py",
@@ -2081,7 +2081,7 @@
         },
         {
           "path": "modules/official/stage_audio_review/operations.py",
-          "sha256": "cf54f5b50a5d088321942a2dd611485a6892ea64caf40b7dff24f4d4022a5277"
+          "sha256": "558606e48e79ee100f1c264c9f7b4a945154fd26fb9df28a6e716304ea1829cc"
         },
         {
           "path": "modules/official/stage_export/__init__.py",
@@ -2097,7 +2097,7 @@
         },
         {
           "path": "modules/official/stage_export/operations.py",
-          "sha256": "5744eb1573a99e89b61b03046b607a4bdc016e243e8d008cf70f6450eee9c0d9"
+          "sha256": "0ddd1caed90caa31ff5e61e47f90e4c47f435fda6bd85863e94560c36d825c34"
         },
         {
           "path": "modules/official/stage_export/reference_diagnostic.py",
@@ -2120,7 +2120,7 @@
         "role": "audio_review",
         "interface_version": "0.1.0-real-chain-runner"
       },
-      "content_digest": "506f4475b83abe43b84d76dd366b51140f71e029a90732836a9160457c86f9f9"
+      "content_digest": "51ffd035fbcd90484da322a3730c458485833e6857cc2a784024e1b65ed935dd"
     },
     {
       "module_id": "credentials",
@@ -2419,7 +2419,7 @@
         },
         {
           "path": "modules/official/provider_asr_cloud/operations.py",
-          "sha256": "09892e124d05a08999203745d1790f51a51b6a2c1696b8a6535273358a83c2b3"
+          "sha256": "fbf1af4538af77f4826efefd3dbbf5259c42d864703b1e5bc735448817290310"
         },
         {
           "path": "modules/official/common/program_rules.py",
@@ -2430,7 +2430,7 @@
         "role": "provider",
         "interface_version": "0.1.0-real-chain-runner"
       },
-      "content_digest": "70da1289f46ba094b01fd2e6669f86fb76ec885cac9e0416b70ca1f86e47e032"
+      "content_digest": "6d7842883801b480fd382350f1a662514c7bfbf99d194dca7928593118afca26"
     },
     {
       "module_id": "stage.prepare",
@@ -2541,7 +2541,7 @@
         },
         {
           "path": "modules/official/stage_prepare/segmenter.py",
-          "sha256": "2b4e481c0aeffd32e1f07fc6c6d86b5c6a4fc4138f8e9fd43a4629fe07bdab3d"
+          "sha256": "c302d4104c64b17488ad6ccf37633b20452d7aa06357ed16697a43dcaa26563b"
         },
         {
           "path": "modules/official/stage_prepare/vad.py",
@@ -2556,7 +2556,7 @@
         "role": "prepare",
         "interface_version": "0.1.0-real-chain-runner"
       },
-      "content_digest": "8b2f0ac2fcd9548edb0500e618761d2f0cc1427cfa1589f9f3ad3180569a1f5c"
+      "content_digest": "cab6408636a047cce98de2ce7c15de3f19927bccb96041d4b97e1cb7ea11ae7c"
     },
     {
       "module_id": "stage.transcribe",
@@ -2999,7 +2999,7 @@
         },
         {
           "path": "modules/official/stage_align/cpu_loader.py",
-          "sha256": "a22f4fcdfc3bf7b7a3897d3358f43c59aeb840a0e5f3c11b53db92f96cf723a3"
+          "sha256": "1e8160711cc49068b27f99071c63ce7c9f247cc192c35d9189c64f34a1ebef0f"
         },
         {
           "path": "modules/official/stage_align/fallback.py",
@@ -3050,7 +3050,7 @@
         "role": "align",
         "interface_version": "0.1.0-real-chain-runner"
       },
-      "content_digest": "f039629278c20143c6884612b2a4d7f706de2ffd24a5ed5c3c5bb9986845bb80"
+      "content_digest": "ea2c907ddb8b87b78c1423c4c1fbec677b3e5e32fefae95667ed4a2b22cad0a3"
     },
     {
       "module_id": "provider.mfa",
@@ -3177,7 +3177,7 @@
         },
         {
           "path": "modules/official/stage_align/cpu_loader.py",
-          "sha256": "a22f4fcdfc3bf7b7a3897d3358f43c59aeb840a0e5f3c11b53db92f96cf723a3"
+          "sha256": "1e8160711cc49068b27f99071c63ce7c9f247cc192c35d9189c64f34a1ebef0f"
         },
         {
           "path": "modules/official/stage_align/fallback.py",
@@ -3196,7 +3196,7 @@
         "role": "provider",
         "interface_version": "0.1.0-real-chain-runner"
       },
-      "content_digest": "2086f1b840eb15fa3c78f2e7c5dc9e7938430a3fe7ee98dc857f45a44659ed00"
+      "content_digest": "e40b6977abb248f92a47389a1f456aab4d38ff14677cf032f6ad47809fec9077"
     },
     {
       "module_id": "stage.proofread_realign",
@@ -3347,7 +3347,7 @@
         },
         {
           "path": "modules/official/stage_align/cpu_loader.py",
-          "sha256": "a22f4fcdfc3bf7b7a3897d3358f43c59aeb840a0e5f3c11b53db92f96cf723a3"
+          "sha256": "1e8160711cc49068b27f99071c63ce7c9f247cc192c35d9189c64f34a1ebef0f"
         },
         {
           "path": "modules/official/stage_align/fallback.py",
@@ -3367,7 +3367,7 @@
         },
         {
           "path": "modules/official/stage_proofread_realign/realign.py",
-          "sha256": "ae73879db18f2eb846efd97d1d55909b755fbaddb0eb413bdcb0317bbed1bf36"
+          "sha256": "c25402daadcf89cf96f46c6492987b1196e5bca2ad9069cebaaf87a6d18f2479"
         },
         {
           "path": "modules/official/stage_proofread_realign/strategy.py",
@@ -3382,7 +3382,7 @@
         "role": "realign",
         "interface_version": "0.1.0-real-chain-runner"
       },
-      "content_digest": "8e3de3da881714bf21a313ab3b2591dcfc372b3c5b1c8a7cc452ef0b997dbe11"
+      "content_digest": "382fcae6055fcbd21535c9897680ae60d56cfd8781938731383d1361676d098c"
     },
     {
       "module_id": "resource.models",
@@ -3501,7 +3501,7 @@
         },
         {
           "path": "modules/official/stage_align/cpu_loader.py",
-          "sha256": "a22f4fcdfc3bf7b7a3897d3358f43c59aeb840a0e5f3c11b53db92f96cf723a3"
+          "sha256": "1e8160711cc49068b27f99071c63ce7c9f247cc192c35d9189c64f34a1ebef0f"
         },
         {
           "path": "modules/official/stage_align/fallback.py",
@@ -3529,7 +3529,7 @@
         },
         {
           "path": "modules/official/stage_prepare/segmenter.py",
-          "sha256": "2b4e481c0aeffd32e1f07fc6c6d86b5c6a4fc4138f8e9fd43a4629fe07bdab3d"
+          "sha256": "c302d4104c64b17488ad6ccf37633b20452d7aa06357ed16697a43dcaa26563b"
         },
         {
           "path": "modules/official/stage_prepare/vad.py",
@@ -3620,7 +3620,7 @@
         "role": "resource_models",
         "interface_version": "0.1.0-real-chain-runner"
       },
-      "content_digest": "ff91bb06409bb388471bd58cb00b37a44f0043554e13c1205a1f2cbf0b57d366"
+      "content_digest": "3d4fbe982b7144d1ae99e35643a402fb34a10f3421ca02f03e467e85a5d03789"
     },
     {
       "module_id": "resource.execution",
@@ -3841,7 +3841,7 @@
         },
         {
           "path": "modules/official/workflow_pipeline/operations.py",
-          "sha256": "700e759474b0f2fbf5ea8f6497bab6546918fe834263abd4cdac72ed8e41debe"
+          "sha256": "98a1db2664544ac434e7b94f25585db2b8db18e49df00daad52ca7493865a2dc"
         },
         {
           "path": "modules/official/workflow_pipeline/performance.py",
@@ -3868,7 +3868,7 @@
         "role": "root",
         "interface_version": "0.1.0-real-chain-runner"
       },
-      "content_digest": "3d00b470a6ae7c86b7e808ba0ab5702b24b3f853f0ecf2239ee0b8c050e6ba75"
+      "content_digest": "6f039ce8c84415557bcbfb02b159d85bded047242698b1c97724678d6ede0c66"
     }
   ]
 }

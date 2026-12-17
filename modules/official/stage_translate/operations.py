@@ -46,7 +46,11 @@ from modules.official.provider_text_llm.telemetry import (
     scrub,
     update_progress,
 )
-from modules.official.resources_llm.glossary import build_glossary_prompt, resolve_glossary_path
+from modules.official.resources_llm.glossary import (
+    build_glossary_prompt,
+    maybe_build_auto_glossary,
+    resolve_glossary_path,
+)
 from modules.official.resources_llm.program_context import resolve_content_context
 from modules.official.resources_llm.prompts import resolve_translate_prompt
 from modules.official.stage_translate.translate_runner import run_translate_stage
@@ -348,8 +352,8 @@ def _execute_translate(
         return report
 
     slot_pool: GeminiSlotPool | None = None
+    auto_glossary_count = 0
     try:
-        capture.install()
         work, copied = _prepare(
             output,
             repeat,
@@ -361,9 +365,24 @@ def _execute_translate(
         total = _count_manifest(work / "split_segments.json")
         batch_num = GEMINI4_TRANSLATE_BATCH_NUM
         context_lines = GEMINI4_TRANSLATE_CONTEXT_LINES
-        capture.set_total((total + batch_num - 1) // batch_num)
         slot = slots[0]
         slot_pool = GeminiSlotPool(slots) if len(slots) > 1 else None
+        effective_glossary_prompt = glossary_prompt
+        if not effective_glossary_prompt and program == GENERIC and not translate_reuse:
+            auto_entries, auto_prompt = maybe_build_auto_glossary(
+                split_manifest_path=work / "split_segments.json",
+                output_csv_path=work / "auto_glossary.csv",
+                model=model_sent,
+                base_url=slot["base"],
+                api_key=slot["key"],
+                slot_pool=slot_pool,
+                source_mirror_path=source_dir / "auto_glossary.csv",
+            )
+            if auto_prompt:
+                effective_glossary_prompt = auto_prompt
+                auto_glossary_count = len(auto_entries)
+        capture.install()
+        capture.set_total((total + batch_num - 1) // batch_num)
         secondary_asr_path = source_dir / "asr_secondary_words.json"
         if not secondary_asr_path.is_file():
             secondary_asr_path = None
@@ -376,7 +395,7 @@ def _execute_translate(
             thread_num=workers,
             batch_num=batch_num,
             custom_prompt=custom_prompt,
-            glossary_prompt=glossary_prompt,
+            glossary_prompt=effective_glossary_prompt,
             disable_thinking=False,
             llm_extra_body={"reasoning_effort": reasoning_effort} if reasoning_effort else None,
             timeout=300.0 if model_sent.startswith("gemini-4-") else 180.0,
@@ -425,6 +444,7 @@ def _execute_translate(
             "reused_responses": capture.reused_count,
             "resumed_chunks": resumed_chunks,
             "dual_asr_hints_enabled": secondary_asr_path is not None,
+            "auto_glossary_entries": auto_glossary_count,
         })
         return _finish(report)
     except CircuitOpen as exc:

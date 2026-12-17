@@ -2,15 +2,20 @@
 from __future__ import annotations
 
 import csv
+import json
+import logging
 import os
 import re
 import unicodedata
 import zipfile
+from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 from xml.etree import ElementTree
 from xml.sax.saxutils import escape
+
+LOGGER = logging.getLogger(__name__)
 
 HERE = Path(__file__).resolve().parent
 DEFAULT_GLOSSARY_CSV = HERE / "default_glossary.csv"
@@ -605,20 +610,272 @@ def _column_name(index: int) -> str:
     return name
 
 
+_AUTO_GLOSSARY_QUOTED_RE = re.compile(r"[『「《]([^』」》\n]{2,24})[』」》]")
+_AUTO_GLOSSARY_HONORIFIC_RE = re.compile(r"([ァ-ヴー]{2,12}|[一-龥]{2,6})(?=さん|ちゃん|くん|先生|監督)")
+_AUTO_GLOSSARY_KATAKANA_RE = re.compile(r"[ァ-ヴー]{3,16}")
+_AUTO_GLOSSARY_SONG_MARKER_RE = re.compile(r"(?:お聴き|お送り|お届け|聴いて|デビュー|アルバム|リリース|曲は)")
+_AUTO_GLOSSARY_ALLOWED_GROUPS = frozenset({"人名", "艺人/乐队", "曲名/作品", "术语"})
+
+_AUTO_GLOSSARY_SYSTEM_PROMPT = (
+    "You are an expert Japanese-to-Simplified-Chinese subtitle terminologist.\n"
+    "Given excerpts from a single Japanese radio/TV episode transcript, extract ONLY proper nouns "
+    "that are clearly grounded in the transcript and need consistent Simplified Chinese rendering:\n"
+    "- 人名: hosts, guests, commentators, real people\n"
+    "- 艺人/乐队: bands, singers, music groups, voice actors\n"
+    "- 曲名/作品: song titles, albums, anime/TV/radio show titles\n"
+    "- 术语: recurring program-specific proper nouns or foreign loanwords\n\n"
+    "Rules:\n"
+    "1. Do NOT invent names or facts unsupported by the transcript.\n"
+    "2. Do NOT include common everyday Japanese words, greetings, or generic adjectives.\n"
+    "3. Keep canonical Japanese/English spelling in `source` (fix obvious minor ASR kana splits only if unambiguous from context), "
+    "and provide a natural, standard Simplified Chinese translation in `target` (keep official English/romanized band or song names when standard in Chinese).\n"
+    "4. Return strict JSON: {\"entries\": [{\"group\": \"人名|艺人/乐队|曲名/作品|术语\", \"source\": \"...\", \"target\": \"...\", \"note\": \"...\"}]}.\n"
+    "5. Maximum 35 high-value entries. If none are clearly identifiable, return {\"entries\": []}."
+)
+
+
+def extract_episode_glossary_digest(
+    split_manifest_path: Path,
+    *,
+    opening_seconds: float = 210.0,
+    max_lines: int = 95,
+) -> str:
+    """Build a compact transcript digest (opening + recurring proper-noun cues) for 1-call Auto-Glossary."""
+    if not split_manifest_path.is_file():
+        return ""
+    try:
+        raw = json.loads(split_manifest_path.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return ""
+    if not isinstance(raw, dict) or len(raw) < 10:
+        return ""
+
+    ordered: list[tuple[int, int, str]] = []
+    for key, item in raw.items():
+        if not isinstance(item, dict):
+            continue
+        text = str(item.get("original_subtitle") or item.get("text") or "").strip()
+        if not text:
+            continue
+        try:
+            idx = int(key) if str(key).isdigit() else len(ordered) + 1
+            s_ms = int(item.get("start_time", 0) or 0)
+        except (TypeError, ValueError):
+            continue
+        ordered.append((idx, s_ms, text))
+    if len(ordered) < 10:
+        return ""
+    ordered.sort(key=lambda row: (row[1], row[0]))
+
+    opening_limit_ms = int(opening_seconds * 1000)
+    chosen_ids: set[int] = set()
+    opening_cap = max(20, int(max_lines * 0.6))
+    for idx, s_ms, _ in ordered:
+        if s_ms <= opening_limit_ms and len(chosen_ids) < opening_cap:
+            chosen_ids.add(idx)
+
+    # Gather recurring katakana / honorific / quoted tokens across the whole episode
+    katakana_counts: Counter[str] = Counter()
+    for _, _, text in ordered:
+        for tok in _AUTO_GLOSSARY_KATAKANA_RE.findall(text):
+            katakana_counts[tok] += 1
+    recurring_katakana = {tok for tok, cnt in katakana_counts.items() if cnt >= 3}
+
+    extra_candidates: list[tuple[int, int, int]] = []
+    for pos, (idx, s_ms, text) in enumerate(ordered):
+        if idx in chosen_ids:
+            continue
+        score = 0
+        if _AUTO_GLOSSARY_SONG_MARKER_RE.search(text):
+            score += 4
+        if _AUTO_GLOSSARY_QUOTED_RE.search(text):
+            score += 3
+        if _AUTO_GLOSSARY_HONORIFIC_RE.search(text):
+            score += 2
+        if any(tok in recurring_katakana for tok in _AUTO_GLOSSARY_KATAKANA_RE.findall(text)):
+            score += 1
+        if score >= 2:
+            extra_candidates.append((score, pos, idx))
+
+    extra_candidates.sort(key=lambda row: (-row[0], row[1]))
+    seen_terms: set[str] = set()
+    for _, pos, idx in extra_candidates:
+        if len(chosen_ids) >= max_lines:
+            break
+        text = ordered[pos][2]
+        sig_terms = set(_AUTO_GLOSSARY_QUOTED_RE.findall(text)) | set(_AUTO_GLOSSARY_HONORIFIC_RE.findall(text))
+        if sig_terms and sig_terms.issubset(seen_terms) and not _AUTO_GLOSSARY_SONG_MARKER_RE.search(text):
+            continue
+        seen_terms.update(sig_terms)
+        chosen_ids.add(idx)
+
+    lines: list[str] = []
+    for idx, s_ms, text in ordered:
+        if idx not in chosen_ids:
+            continue
+        mins = max(0, s_ms // 60000)
+        secs = max(0, (s_ms % 60000) // 1000)
+        lines.append(f"[{mins:02d}:{secs:02d}] {text}")
+    return "\n".join(lines)
+
+
+def parse_auto_glossary_response(raw_text: str, *, max_entries: int = 35) -> list[GlossaryEntry]:
+    """Parse and validate strict JSON entries returned by the Auto-Glossary LLM call."""
+    text = str(raw_text or "").strip()
+    if not text:
+        return []
+    md_match = re.search(r"```(?:json)?\s*\n?([\s\S]*?)\n?\s*```", text)
+    if md_match:
+        text = md_match.group(1).strip()
+    try:
+        parsed = json.loads(text)
+    except ValueError:
+        first_brace = text.find("{")
+        last_brace = text.rfind("}")
+        if first_brace == -1 or last_brace <= first_brace:
+            return []
+        try:
+            parsed = json.loads(text[first_brace : last_brace + 1])
+        except ValueError:
+            return []
+
+    raw_items = parsed.get("entries") if isinstance(parsed, dict) else (parsed if isinstance(parsed, list) else [])
+    if not isinstance(raw_items, list):
+        return []
+
+    out: list[GlossaryEntry] = []
+    seen_sources: set[str] = set()
+    for row in raw_items:
+        if not isinstance(row, dict):
+            continue
+        group = str(row.get("group") or "术语").strip() or "术语"
+        if group not in _AUTO_GLOSSARY_ALLOWED_GROUPS:
+            group = "术语"
+        source = unicodedata.normalize("NFKC", str(row.get("source") or "")).strip()
+        target = unicodedata.normalize("NFKC", str(row.get("target") or "")).strip()
+        note = unicodedata.normalize("NFKC", str(row.get("note") or "")).strip()[:80]
+        if len(source) < 2:
+            continue
+        entry = GlossaryEntry(group=group, source=source, target=target, note=note)
+        if not is_valid_glossary_entry(entry):
+            continue
+        key = source.casefold()
+        if key in seen_sources:
+            continue
+        seen_sources.add(key)
+        out.append(entry)
+        if len(out) >= max_entries:
+            break
+    return out
+
+
+def write_auto_glossary_csv(path: Path, entries: list[GlossaryEntry]) -> Path:
+    """Atomically write validated Auto-Glossary entries as UTF-8 LF CSV."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + f".{os.getpid()}.tmp")
+    with tmp.open("w", encoding="utf-8", newline="") as handle:
+        writer = csv.writer(handle, lineterminator="\n")
+        writer.writerow(("group", "source", "target", "note"))
+        for entry in entries:
+            writer.writerow((entry.group, entry.source, entry.target, entry.note))
+    os.replace(tmp, path)
+    return path
+
+
+def maybe_build_auto_glossary(
+    *,
+    split_manifest_path: Path,
+    output_csv_path: Path,
+    model: str,
+    base_url: str,
+    api_key: str,
+    slot_pool: Any = None,
+    source_mirror_path: Path | None = None,
+    llm_caller: Any = None,
+    timeout: float = 90.0,
+) -> tuple[list[GlossaryEntry], str]:
+    """Generate or reuse episode-specific Auto-Glossary CSV for generic (glossary=none) runs.
+
+    Degrades safely to `([], "")` on any error so the pipeline never fails due to Auto-Glossary.
+    """
+    if os.environ.get("KOEAXIS_AUTO_GLOSSARY", "1").strip() == "0":
+        return [], ""
+
+    for existing in (output_csv_path, source_mirror_path):
+        if existing is not None and existing.is_file():
+            try:
+                entries = read_csv_glossary(existing)
+                if entries:
+                    if existing != output_csv_path:
+                        write_auto_glossary_csv(output_csv_path, entries)
+                    if source_mirror_path is not None and existing != source_mirror_path and source_mirror_path.parent.is_dir():
+                        write_auto_glossary_csv(source_mirror_path, entries)
+                    return entries, format_glossary_prompt(entries)
+            except Exception:
+                pass
+
+    digest = extract_episode_glossary_digest(split_manifest_path)
+    if not digest:
+        return [], ""
+
+    try:
+        caller = llm_caller
+        if caller is None:
+            from modules.official.provider_text_llm.llm_client import call_llm as caller
+        extra_body = {"reasoning_effort": "low"} if str(model or "").startswith("gemini-4-") else None
+        response = caller(
+            messages=[
+                {"role": "system", "content": _AUTO_GLOSSARY_SYSTEM_PROMPT},
+                {"role": "user", "content": f"Episode transcript excerpts:\n\n{digest}"},
+            ],
+            model=model,
+            temperature=0.1,
+            base_url=base_url,
+            api_key=api_key,
+            disable_thinking=False,
+            require_json=True,
+            llm_extra_body=extra_body,
+            timeout=timeout,
+            slot_pool=slot_pool,
+        )
+        content = ""
+        if response and getattr(response, "choices", None):
+            msg = getattr(response.choices[0], "message", None)
+            content = str(getattr(msg, "content", "") or "")
+        entries = parse_auto_glossary_response(content)
+        if not entries:
+            return [], ""
+        write_auto_glossary_csv(output_csv_path, entries)
+        if source_mirror_path is not None and source_mirror_path.parent.is_dir():
+            try:
+                write_auto_glossary_csv(source_mirror_path, entries)
+            except OSError:
+                pass
+        LOGGER.info("Auto-Glossary extracted %d entries -> %s", len(entries), output_csv_path)
+        return entries, format_glossary_prompt(entries)
+    except Exception as exc:  # noqa: BLE001 - optional enhancement must never break translation
+        LOGGER.warning("Auto-Glossary skipped due to error: %s", exc)
+        return [], ""
+
+
 __all__ = [
     "DEFAULT_DYNAMIC_GLOSSARY_GROUPS",
     "DEFAULT_GLOSSARY_CSV",
     "GlossaryEntry",
     "NormalizedGlossaryResult",
     "build_glossary_prompt",
+    "extract_episode_glossary_digest",
     "filter_entries_for_text",
     "filter_glossary_prompt_for_text",
     "format_glossary_prompt",
     "is_valid_glossary_entry",
+    "maybe_build_auto_glossary",
+    "parse_auto_glossary_response",
     "read_csv_glossary",
     "read_glossary",
     "read_xlsx_glossary",
     "resolve_glossary_path",
+    "write_auto_glossary_csv",
     "write_canonical_glossary_xlsx",
     "write_normalized_glossary_xlsx",
 ]
