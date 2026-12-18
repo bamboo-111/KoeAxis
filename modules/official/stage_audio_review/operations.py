@@ -266,7 +266,7 @@ def _stage_args(resume: bool, *, provider: str = "gemini", workers: int = WORKER
     return SimpleNamespace(
         resume=resume,
         segment_limit=0,
-        stage1_confidence_threshold=0.75,
+        stage1_confidence_threshold=0.80,
         stage1_apply_threshold=0.8,
         stage2_apply_threshold=0.9,
         workers=resolved_workers,

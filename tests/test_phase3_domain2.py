@@ -650,7 +650,7 @@ class Domain2ZeroLegacyHostExecutionTests(unittest.TestCase):
                 self.assertGreater(len(captured_translate_payloads), 0)
                 for item in captured_translate_payloads:
                     self.assertEqual(item["model"], "gemini-helium-medium")
-                    self.assertEqual(item["timeout"], 300.0)
+                    self.assertEqual(item["timeout"], 180.0)
                     gen_cfg = (item["payload"] or {}).get("generationConfig") or {}
                     self.assertEqual(gen_cfg.get("thinkingConfig"), {"thinkingLevel": "medium"})
 

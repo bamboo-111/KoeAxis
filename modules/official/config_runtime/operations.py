@@ -24,6 +24,8 @@ LLM_ROUTE_ENV_NAMES = (
     *(f"GEMINI_BASE_URL_{i}" for i in range(1, 10)),
     *(f"GEMINI_MODEL_{i}" for i in range(1, 10)),
     *(f"GEMINI_CONCURRENCY_{i}" for i in range(1, 10)),
+    "KOEAXIS_SPLIT_MODEL",
+    "KOEAXIS_TRANSLATE_MODEL",
     "KOEAXIS_AUDIO_REVIEW_MODEL",
     "KOEAXIS_REASONING_EFFORT",
     "KOEAXIS_SPLIT_REASONING_EFFORT",
@@ -129,6 +131,14 @@ def _resolve_config_view(arguments, api, interface_version):
     audio_review_provider = "gemini"
     record_source("audio_review_provider", "default")
 
+    raw_split_model = api.environment("KOEAXIS_SPLIT_MODEL", None)
+    split_model = "" if raw_split_model is None else str(raw_split_model).strip()
+    record_source("split_model", "env" if raw_split_model is not None else "default")
+
+    raw_translate_model = api.environment("KOEAXIS_TRANSLATE_MODEL", None)
+    translate_model = "" if raw_translate_model is None else str(raw_translate_model).strip()
+    record_source("translate_model", "env" if raw_translate_model is not None else "default")
+
     raw_audio_model = api.environment("KOEAXIS_AUDIO_REVIEW_MODEL", None)
     audio_review_model = "" if raw_audio_model is None else str(raw_audio_model).strip()
     record_source("audio_review_model", "env" if raw_audio_model is not None else "default")
@@ -189,6 +199,8 @@ def _resolve_config_view(arguments, api, interface_version):
         "prompt_version": prompt_version,
         "custom_prompt": custom_prompt,
         "cpu_threads": cpu_threads,
+        "split_model": split_model,
+        "translate_model": translate_model,
         "audio_review_provider": audio_review_provider,
         "audio_review_model": audio_review_model,
         "allow_partial_audio_review": allow_partial_audio_review,

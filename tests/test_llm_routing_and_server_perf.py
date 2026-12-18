@@ -231,9 +231,9 @@ class LlmRoutingAndServerPerfTests(unittest.TestCase):
         from modules.official.stage_proofread_realign.realign import _clear_punctuation_only_realign_flags
         from modules.official.stage_speaker import voiceprint
 
-        # 1. Default AI Studio / relay concurrency raised to 6
+        # 1. Default AI Studio concurrency=6, single-account relay concurrency=4 (tuned for helium throughput)
         self.assertEqual(llm_routes_store.DEFAULT_AISTUDIO_CONCURRENCY, 6)
-        self.assertEqual(llm_routes_store.DEFAULT_RELAY_CONCURRENCY, 6)
+        self.assertEqual(llm_routes_store.DEFAULT_RELAY_CONCURRENCY, 4)
 
         # 2. Same-reading homophone edits skip forced realignment while true phonetic edits stay pending
         manifest = {
@@ -831,6 +831,86 @@ class ArchitectureBoundaryTests(unittest.TestCase):
             self.assertEqual(plan["stages"], set())
         src = (ROOT / "modules/official/workflow_pipeline/operations.py").read_text(encoding="utf-8")
         self.assertIn('f"{host_output_name.rstrip(\'/\')}/{relative}"', src)
+
+    def test_helium_post_switch_tuning_prompt_suspects_timeouts_and_stage_models(self):
+        from types import SimpleNamespace
+        from modules.official.provider_audio_llm import telemetry as audio_tel
+        from modules.official.provider_text_llm import telemetry as text_tel
+        from modules.official.resources_llm.prompts import resolve_translate_prompt
+        from modules.official.stage_audio_review.candidates import build_manifest_suspect_report
+        from modules.official.stage_audio_review import operations as audio_ops
+
+        # 1. Translate v2 prompt guards unfamiliar proper nouns against guessing (e.g. LINNE -> LIVE)
+        v2 = resolve_translate_prompt("v2")["text"]
+        self.assertIn("do NOT guess or replace it with a generic common word", v2)
+        self.assertIn("needs_audio_review", v2)
+
+        # 2. Relay & audio default concurrency aligned to 4; audio timeout tightened to 180s
+        self.assertEqual(audio_tel.WORKERS, 4)
+        self.assertEqual(audio_tel.TIMEOUT_S, 180.0)
+        self.assertEqual(audio_ops._stage_args(False).stage1_confidence_threshold, 0.80)
+
+        # 3. Widened suspect admission: 2-char LLM-flagged homophone & 0.68 rule-only entity admitted,
+        #    while 1-char filler and high-confidence rule-only noise remain filtered
+        manifest = {
+            "1": {
+                "original_subtitle": "相性",
+                "translated_subtitle": "契合度",
+                "asr_suspect": True,
+                "needs_audio_review": True,
+                "suspect_types": ["short_response"],
+                "suspect_reason": "likely ナイスショット mishearing",
+                "suspect_confidence": 0.60,
+            },
+            "2": {
+                "original_subtitle": "あ",
+                "translated_subtitle": "啊",
+                "asr_suspect": True,
+                "needs_audio_review": True,
+                "suspect_types": ["short_response"],
+                "suspect_reason": "short exclamation",
+                "suspect_confidence": 0.60,
+            },
+            "3": {
+                "original_subtitle": "渋谷公演",
+                "translated_subtitle": "涩谷公演",
+                "asr_suspect": True,
+                "needs_audio_review": True,
+                "suspect_types": ["entity"],
+                "suspect_reason": "source contains an entity-like expression",
+                "suspect_confidence": 0.68,
+            },
+            "4": {
+                "original_subtitle": "渋谷公演",
+                "translated_subtitle": "涩谷公演",
+                "asr_suspect": True,
+                "needs_audio_review": True,
+                "suspect_types": ["entity"],
+                "suspect_reason": "source contains an entity-like expression",
+                "suspect_confidence": 0.76,
+            },
+        }
+        rep = build_manifest_suspect_report(manifest, confidence_threshold=0.80, filter_rule_only_entities=True)
+        self.assertEqual(rep[0]["suspect_ids"], ["1", "3"])
+
+        # 4. Tightened cooldown schedule & per-stage model override helper
+        self.assertEqual(text_tel._cooldown_duration_s(RuntimeError("HTTP 429"), 1), 30.0)
+        self.assertEqual(text_tel._cooldown_duration_s(TimeoutError("timeout"), 1), 10.0)
+        fake_api = SimpleNamespace(
+            config={"entries": {}},
+            environment=lambda k, d="": "gemini-helium-high" if k == "KOEAXIS_TRANSLATE_MODEL" else d,
+        )
+        slots_in = [
+            {"name": "g0", "base": "https://relay.invalid/v1beta", "key": "k0", "model": "gemini-helium-medium", "tier": 0},
+            {"name": "g1", "base": "https://backup.invalid/v1beta", "key": "k1", "model": "gemini-4-hydrogen-xhigh", "tier": 1},
+        ]
+        slots_out, raw_m, sent_m = text_tel.resolve_stage_model_slots(
+            fake_api, slots_in, "gemini-helium-medium", stage_key="translate_model", stage_env="KOEAXIS_TRANSLATE_MODEL"
+        )
+        self.assertEqual(raw_m, "gemini-helium-high")
+        self.assertEqual(sent_m, "gemini-helium-high")
+        self.assertEqual(slots_out[0]["model"], "gemini-helium-high")
+        self.assertEqual(slots_out[1]["model"], "gemini-4-hydrogen-xhigh")
 
 
 if __name__ == "__main__":

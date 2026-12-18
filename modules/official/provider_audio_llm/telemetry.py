@@ -33,11 +33,11 @@ from modules.official.provider_text_llm.telemetry import (
 )
 
 ROOT = Path(__file__).resolve().parents[3]
-WORKERS = 6
+WORKERS = 4
 BATCH_SIZE = 5
 MAX_TOKENS = 16384
 TEMPERATURE = 0.0
-TIMEOUT_S = 300.0
+TIMEOUT_S = 180.0
 DETERMINISTIC = frozenset({
     "api_request_rejected",
     "audio_unsupported",
@@ -668,7 +668,7 @@ class GeminiNativeAudioClient:
         *,
         base_url: str,
         api_key: str,
-        timeout: float = 300.0,
+        timeout: float = 180.0,
         reasoning_effort: str = "",
         slots: list[dict[str, Any]] | None = None,
     ) -> None:

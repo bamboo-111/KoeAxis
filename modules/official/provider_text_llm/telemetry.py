@@ -871,9 +871,9 @@ def _cooldown_duration_s(exc: Exception, consecutive_failures: int) -> float:
     ):
         return 600.0
     if "ratelimit" in name or "429" in text or "resource_exhausted" in text or "quota" in text:
-        schedule = (60.0, 120.0, 240.0, 300.0)
+        schedule = (30.0, 60.0, 120.0, 240.0)
         return schedule[min(max(0, consecutive_failures - 1), len(schedule) - 1)]
-    schedule = (15.0, 60.0, 180.0, 300.0)
+    schedule = (10.0, 30.0, 90.0, 180.0)
     return schedule[min(max(0, consecutive_failures - 1), len(schedule) - 1)]
 
 
@@ -1066,6 +1066,39 @@ class GeminiSlotPool:
                     for s in self._slots
                 ],
             }
+
+
+def resolve_stage_model_slots(
+    api: Any,
+    slots: list[dict[str, Any]],
+    before: str,
+    *,
+    stage_key: str,
+    stage_env: str,
+) -> tuple[list[dict[str, Any]], str, str]:
+    """Apply optional per-stage model override (config entry or env) to tier-0 Gemini slots."""
+    from modules.official.common.config_helpers import config_entry
+
+    cfg_model = config_entry(api, stage_key, None)
+    env_model = ""
+    if hasattr(api, "environment"):
+        try:
+            env_model = str(api.environment(stage_env, "") or "").strip()
+        except Exception:
+            env_model = ""
+    raw_model = str(cfg_model if cfg_model not in (None, "") else (env_model or before)).strip()
+    sent = correct_gemini_model(raw_model)
+    resolved_slots = list(slots)
+    if (cfg_model not in (None, "") or env_model) and resolved_slots:
+        t0_host = (urlparse(resolved_slots[0]["base"]).netloc or "").lower()
+        t0_model = resolved_slots[0].get("model") or ""
+        resolved_slots = [
+            {**s, "model": sent}
+            if ((urlparse(s["base"]).netloc or "").lower(), s.get("model") or "") == (t0_host, t0_model)
+            else dict(s)
+            for s in resolved_slots
+        ]
+    return resolved_slots, raw_model, sent
 
 
 def resolve_stage_reasoning_effort(api: Any, stage_key: str, stage_env: str, default: str = "") -> str:

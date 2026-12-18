@@ -41,6 +41,7 @@ from modules.official.provider_text_llm.telemetry import (
     online_granted,
     read_gemini_slots,
     resolve_llm_workers,
+    resolve_stage_model_slots,
     resolve_stage_reasoning_effort,
     call_version,
     scrub,
@@ -398,7 +399,7 @@ def _execute_translate(
             glossary_prompt=effective_glossary_prompt,
             disable_thinking=False,
             llm_extra_body={"reasoning_effort": reasoning_effort} if reasoning_effort else None,
-            timeout=300.0 if model_sent.startswith(("gemini-4-", "gemini-helium")) else 180.0,
+            timeout=180.0 if model_sent.startswith("gemini-helium") else (300.0 if model_sent.startswith("gemini-4-") else 180.0),
             prompt_version=prompt_version,
             context_lines=context_lines,
             program_context=context,
@@ -538,7 +539,9 @@ class Implementation:
             report.update(_bound_fields(source, label))
             return {"report": report}, []
 
-        sent = correct_gemini_model(before)
+        slots, before, sent = resolve_stage_model_slots(
+            api, slots, before, stage_key="translate_model", stage_env="KOEAXIS_TRANSLATE_MODEL",
+        )
         if not is_accepted_gemini_model(sent):
             report = _blank("online", "blocked_model", "model_not_verified", "refusing an unverified model name")
             report["repeat"] = repeat

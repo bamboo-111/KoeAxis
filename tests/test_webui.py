@@ -653,7 +653,7 @@ class ServerTests(unittest.TestCase):
             loaded = store.load()
             self.assertEqual(loaded["aistudio"]["api_keys"], [])
             self.assertEqual(loaded["aistudio"]["concurrency"], 6)
-            self.assertEqual(loaded["relay"]["concurrency"], 6)
+            self.assertEqual(loaded["relay"]["concurrency"], 4)
             self.assertEqual(loaded["updated_at"], 0.0)
 
 

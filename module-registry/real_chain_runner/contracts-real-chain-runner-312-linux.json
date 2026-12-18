@@ -18236,6 +18236,7 @@
             "GEMINI_CONCURRENCY_8",
             "GEMINI_CONCURRENCY_9",
             "KOEAXIS_REASONING_EFFORT",
+            "KOEAXIS_SPLIT_MODEL",
             "KOEAXIS_SPLIT_REASONING_EFFORT"
           ],
           "secret_environment": [
@@ -18327,6 +18328,7 @@
             "GEMINI_CONCURRENCY_8",
             "GEMINI_CONCURRENCY_9",
             "KOEAXIS_REASONING_EFFORT",
+            "KOEAXIS_TRANSLATE_MODEL",
             "KOEAXIS_TRANSLATE_REASONING_EFFORT"
           ],
           "secret_environment": [
@@ -18767,6 +18769,8 @@
             "GEMINI_CONCURRENCY_7",
             "GEMINI_CONCURRENCY_8",
             "GEMINI_CONCURRENCY_9",
+            "KOEAXIS_SPLIT_MODEL",
+            "KOEAXIS_TRANSLATE_MODEL",
             "KOEAXIS_AUDIO_REVIEW_MODEL",
             "KOEAXIS_REASONING_EFFORT",
             "KOEAXIS_SPLIT_REASONING_EFFORT",

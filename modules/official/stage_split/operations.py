@@ -44,6 +44,7 @@ from modules.official.provider_text_llm.telemetry import (
     load_llm_spec,
     online_granted,
     resolve_llm_workers,
+    resolve_stage_model_slots,
     resolve_stage_reasoning_effort,
     read_gemini_slots,
     call_version,
@@ -509,7 +510,7 @@ def _execute_split(
             prompt_limit_ratio=0.8,
             disable_thinking=False,
             llm_extra_body={"reasoning_effort": reasoning_effort} if reasoning_effort else None,
-            timeout=300.0 if model_sent.startswith(("gemini-4-", "gemini-helium")) else 180.0,
+            timeout=180.0 if model_sent.startswith("gemini-helium") else (300.0 if model_sent.startswith("gemini-4-") else 180.0),
             split_mode="rule",
             split_boundaries="bunsetsu",
             speaker_enroll=None if speaker is None else speaker["enroll"],
@@ -649,7 +650,9 @@ class Implementation:
             report.update(_bound_fields(source, label))
             return {"report": report}, []
 
-        sent = correct_gemini_model(before)
+        slots, before, sent = resolve_stage_model_slots(
+            api, slots, before, stage_key="split_model", stage_env="KOEAXIS_SPLIT_MODEL",
+        )
         if not is_accepted_gemini_model(sent):
             report = _blank("online", "blocked_model", "model_not_verified", "refusing an unverified model name")
             report["repeat"] = repeat

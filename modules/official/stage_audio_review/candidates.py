@@ -107,7 +107,7 @@ def _should_drop_low_yield(
         return True
     if "semantic" in clean_types:
         return False
-    return len(_JA_SIGNAL_CHAR_RE.findall(str(original_text or ""))) < 3
+    return len(_JA_SIGNAL_CHAR_RE.findall(str(original_text or ""))) < 2
 
 
 def _is_rule_only_low_signal(
@@ -117,7 +117,7 @@ def _is_rule_only_low_signal(
     suspect_reason: str,
     confidence: float,
 ) -> bool:
-    if confidence < 0.65:
+    if confidence < 0.70:
         return False
     clean_types = {str(value).strip() for value in (suspect_types or []) if str(value).strip()}
     if clean_types & HIGH_RISK_RULE_TYPES:
