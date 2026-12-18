@@ -478,14 +478,14 @@ class ServerTests(unittest.TestCase):
                         "base_url": "https://generativelanguage.googleapis.com/v1beta",
                         "model": "gemini-4-hydrogen",
                         "concurrency": 2,
-                        "api_keys_text": "AIzaSyTestPrimaryKey123456\nAIzaSyTestSecondKey654321",
+                        "api_keys_text": "fake-aistudio-primary-123456\nfake-aistudio-second-654321",
                     },
                     "relay": {"use_server_env": True},
                 },
             )
             self.assertEqual(st_u, 200)
             self.assertEqual(body_u["aistudio"]["key_count"], 2)
-            self.assertNotIn("AIzaSyTestPrimaryKey123456", json.dumps(body_u))
+            self.assertNotIn("fake-aistudio-primary-123456", json.dumps(body_u))
             self.assertTrue(all("••••" in m for m in body_u["aistudio"]["masked_keys"]))
 
             # Blank api_keys_text on save preserves existing keys
@@ -499,14 +499,14 @@ class ServerTests(unittest.TestCase):
             self.assertEqual(body_keep["aistudio"]["concurrency"], 3)
 
             runtime_env = self.e.app.llm_routes.build_runtime_env(os.environ)
-            self.assertEqual(runtime_env["GEMINI_API_KEY"], "AIzaSyTestPrimaryKey123456")
+            self.assertEqual(runtime_env["GEMINI_API_KEY"], "fake-aistudio-primary-123456")
             self.assertEqual(runtime_env["GEMINI_MODEL"], "gemini-4-hydrogen")
-            self.assertEqual(runtime_env["GEMINI_API_KEY_1"], "AIzaSyTestSecondKey654321")
+            self.assertEqual(runtime_env["GEMINI_API_KEY_1"], "fake-aistudio-second-654321")
             self.assertEqual(runtime_env["GEMINI_MODEL_1"], "gemini-4-hydrogen")
             self.assertEqual(runtime_env["GEMINI_API_KEY_2"], "relay-secret-abcdef1234")
             self.assertEqual(runtime_env["GEMINI_MODEL_2"], "gemini-4-hydrogen-xhigh")
             # Keys never persist into job.json
-            self.assertNotIn("AIzaSyTestPrimaryKey123456", (self.e.app.jobs_dir / f"{job['id']}.json").read_text("utf-8"))
+            self.assertNotIn("fake-aistudio-primary-123456", (self.e.app.jobs_dir / f"{job['id']}.json").read_text("utf-8"))
 
             from types import SimpleNamespace
             with mock.patch.object(
