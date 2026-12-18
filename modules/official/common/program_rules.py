@@ -32,6 +32,7 @@ class ProgramRules:
     entity_exclusions: tuple[str, ...] = ()
     prompt_only_rules: tuple[str, ...] = ()
     review_terms: tuple[tuple[str, str, str], ...] = ()
+    cheer_unison: bool = False
 
     def names_for(self, member: str) -> tuple[str, ...]:
         return (member, *self.aliases.get(member, ()))
@@ -64,9 +65,10 @@ def program_rules(selected: str | None) -> ProgramRules:
     terms = tuple(_strings(term) for term in raw.pop("review_terms", []))
     if any(len(term) != 3 for term in terms):
         raise ValueError("review_terms require ASR, reference and translated forms")
+    cheer_unison = bool(raw.pop("cheer_unison", False))
     glossary = REGISTRY.parent / binding["glossary"] if binding.get("glossary") else None
     return ProgramRules(name=selected, aliases=MappingProxyType(aliases), compound_pairs=pairs,
-                        glossary=glossary, review_terms=terms,
+                        glossary=glossary, review_terms=terms, cheer_unison=cheer_unison,
                         **{key: _strings(values) for key, values in raw.items()})
 
 

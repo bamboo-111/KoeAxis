@@ -11,8 +11,7 @@ from host.contracts import ModuleError, ref, returned
 from modules.official.common.defaults import DEFAULT_ALIGN_MODEL, DEFAULT_ASR_MODEL, DEFAULT_MODEL_CACHE_DIR
 from modules.official.common.models import AlignedSegment, AlignedToken, TranscriptSegment, WorkPaths, dataclass_to_dict
 from modules.official.common.program_rules import GENERIC, ProgramRules, task_program
-from modules.official.common.stage_runtime import default_legacy_root, has_declared_call
-from modules.official.config_runtime.operations import config_entry
+from modules.official.common.stage_runtime import config_entry, default_legacy_root, has_declared_call
 from modules.official.resource_runtime.operations import ManagedModelProxy
 from modules.official.stage_align.aligner import (
     AlignTimingValidationConfig,

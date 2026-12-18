@@ -5,8 +5,8 @@ from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field
 from typing import Any
 
-from modules.official.stage_audio_review.mimo_candidates import coerce_bool, coerce_confidence
-from modules.official.stage_audio_review.mimo_guards import (
+from modules.official.stage_audio_review.candidates import coerce_bool, coerce_confidence
+from modules.official.stage_audio_review.guards import (
     ass_acceptance_guard,
     is_dual_asr_corroborated_fix,
     original_content_deletion_guard,

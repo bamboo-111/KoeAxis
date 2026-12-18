@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Any
 
 from modules.official.common.storage import write_json_atomic
-from modules.official.stage_audio_review.mimo_candidates import collect_stage1_suspects, translated_duration_ms
+from modules.official.stage_audio_review.candidates import collect_stage1_suspects, translated_duration_ms
 
 
 def write_outputs(

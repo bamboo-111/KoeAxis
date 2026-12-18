@@ -66,6 +66,7 @@ def _extract_audio_with_ffmpeg(
     ensure_directory(output_path.parent)
     command = [
         "ffmpeg",
+        "-nostdin",
         "-y",
         "-i",
         str(media_path),
@@ -87,9 +88,19 @@ def _extract_audio_with_ffmpeg(
     action = "Extracting filtered audio" if filters else "Extracting audio"
     LOGGER.info("%s with ffmpeg from %s", action, media_path)
     try:
-        subprocess.run(command, check=True, capture_output=True, text=True, encoding="utf-8", errors="replace")
+        subprocess.run(
+            command,
+            check=True,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=600,
+        )
     except FileNotFoundError as exc:
         raise RuntimeError("ffmpeg not found in PATH") from exc
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError("ffmpeg audio extraction timed out after 600s") from exc
     except subprocess.CalledProcessError as exc:
         raise RuntimeError(f"ffmpeg audio extraction failed: {exc.stderr}") from exc
     return output_path

@@ -46,13 +46,13 @@ from modules.official.provider_text_llm.telemetry import RELAY_GEMINI_MODEL, cal
 from modules.official.resources_llm.glossary import read_glossary, resolve_glossary_path
 from modules.official.resources_llm.program_context import resolve_content_glossary
 from modules.official.stage_audio_review import (
+    audio_clips,
+    candidates,
+    checkpoints,
     dual_asr_diff,
-    mimo_audio,
-    mimo_candidates,
-    mimo_checkpoints,
-    mimo_guards,
-    mimo_outputs,
-    mimo_proofread,
+    guards,
+    outputs,
+    proofread,
 )
 
 REUSE_CALLS_ENV = "REAL_CHAIN_MIMO_REUSE_CALLS"
@@ -289,9 +289,9 @@ def _stage_args(resume: bool, *, provider: str = "gemini", workers: int = WORKER
     )
 
 
-def _config(key: str, backend: dict[str, Any] | None = None) -> mimo_proofread.MiMoConfig:
+def _config(key: str, backend: dict[str, Any] | None = None) -> proofread.MiMoConfig:
     info = backend or {}
-    return mimo_proofread.MiMoConfig(
+    return proofread.MiMoConfig(
         base_url=str(info.get("base_url") or ""),
         api_key=key,
         model=str(info.get("model_sent") or RELAY_GEMINI_MODEL),
@@ -320,13 +320,13 @@ def _review_batches(
     translated: dict[str, Any],
     args: SimpleNamespace,
 ) -> tuple[list[dict[str, Any]], list[str], list[list[str]]]:
-    stage1 = mimo_candidates.build_manifest_suspect_report(
+    stage1 = candidates.build_manifest_suspect_report(
         translated,
         confidence_threshold=args.stage1_confidence_threshold,
         filter_rule_only_entities=bool(getattr(args, "filter_rule_only_entities", False)),
     )
-    suspect_ids = mimo_candidates.collect_stage1_suspects(stage1)
-    batches = mimo_audio.build_nearby_audio_batches(
+    suspect_ids = candidates.collect_stage1_suspects(stage1)
+    batches = audio_clips.build_nearby_audio_batches(
         subtitle_ids=suspect_ids,
         segments=segments,
         translated=translated,
@@ -341,14 +341,14 @@ def _review_batches(
 def _run_one_batch(
     work: Path,
     client: Any,
-    config: mimo_proofread.MiMoConfig,
+    config: proofread.MiMoConfig,
     args: SimpleNamespace,
     segments: list[dict[str, Any]],
     translated: dict[str, Any],
     glossary: list[dict[str, str]],
     stage1: list[dict[str, Any]],
     batch: list[str],
-) -> list[mimo_proofread.SegmentResult]:
+) -> list[proofread.SegmentResult]:
     output_dir = work / "experiments" / "mimo-proofread"
     output_dir.mkdir(parents=True, exist_ok=True)
     manifest_path = output_dir / "mimo_proofread_segments.json"
@@ -356,9 +356,9 @@ def _run_one_batch(
     stage1_path = output_dir / "mimo_stage1_text_suspect_report.json"
     stage2_path = output_dir / "mimo_stage2_nearby_audio_report.json"
     srt_path = output_dir / "subtitles.mimo-proofread.srt"
-    branch = mimo_checkpoints.load_existing_branch(manifest_path, translated)
-    stage2 = mimo_checkpoints.load_existing_report(stage2_path)
-    results = mimo_proofread.process_stage2_nearby_audio_batch_task(
+    branch = checkpoints.load_existing_branch(manifest_path, translated)
+    stage2 = checkpoints.load_existing_report(stage2_path)
+    results = proofread.process_stage2_nearby_audio_batch_task(
         target_ids=list(batch),
         client=client,
         config=config,
@@ -379,10 +379,10 @@ def _run_one_batch(
     )
     for result in results:
         report_id = str(result.report_item.get("id", result.segment_id))
-        stage2 = mimo_outputs.replace_report_item(stage2, report_id, result.report_item, key="id")
+        stage2 = outputs.replace_report_item(stage2, report_id, result.report_item, key="id")
         if result.report_item.get("status") == "completed":
-            mimo_guards.apply_branch_updates(branch, result.updates, source="mimo-nearby-audio")
-    mimo_outputs.write_two_stage_outputs(
+            guards.apply_branch_updates(branch, result.updates, source="mimo-nearby-audio")
+    outputs.write_two_stage_outputs(
         manifest_path,
         report_path,
         stage1_path,
@@ -491,7 +491,7 @@ def _execute_audio(
             "audio_copied": False,
             "note": "caller-supplied bytes; not a this-round upstream claim",
         })
-        segments, translated = mimo_proofread.load_pipeline_inputs(work)
+        segments, translated = proofread.load_pipeline_inputs(work)
         if seeded:
             # Never skip a completed review if its corrected cue was lost.
             manifest = "mimo_proofread_segments.json"
@@ -533,7 +533,7 @@ def _execute_audio(
         capture.set_total(len(batches) if phase == "full" else min(1, len(batches)))
         client = _client(key, backend)
         config = _config(key, backend)
-        results: list[mimo_proofread.SegmentResult] = []
+        results: list[proofread.SegmentResult] = []
         overlap_stats: dict[str, Any] = {"hotspots": 0, "batches": 0, "items": 0}
         code = 1
         output_dir = work / "experiments" / "mimo-proofread"
@@ -544,7 +544,7 @@ def _execute_audio(
             results = _run_one_batch(work, client, config, args, segments, translated, glossary, stage1, batches[0])
             detail = "first nearby-audio batch ids=%s" % ",".join(batches[0])
         else:
-            code = mimo_proofread.run_two_stage_nearby(
+            code = proofread.run_two_stage_nearby(
                 args=args,
                 client=client,
                 config=config,
@@ -565,10 +565,10 @@ def _execute_audio(
                 )
                 if speaker_track is not None:
                     try:
-                        branch = mimo_checkpoints.load_existing_branch(
+                        branch = checkpoints.load_existing_branch(
                             output_dir / "mimo_proofread_segments.json", translated
                         )
-                        overlap_stats = mimo_proofread.run_overlap_recovery_pass(
+                        overlap_stats = proofread.run_overlap_recovery_pass(
                             client=client,
                             config=config,
                             segments=segments,
@@ -601,8 +601,8 @@ def _execute_audio(
                 item.report_item.get("status") == "completed" for item in results
             )
         else:
-            stage2_report = mimo_checkpoints.load_existing_report(output_dir / "mimo_stage2_nearby_audio_report.json")
-            business_ok = business_ok and code == 0 and not mimo_checkpoints.pending_review_ids(
+            stage2_report = checkpoints.load_existing_report(output_dir / "mimo_stage2_nearby_audio_report.json")
+            business_ok = business_ok and code == 0 and not checkpoints.pending_review_ids(
                 suspect_ids, stage2_report, resume=True
             )
         status = "passed" if business_ok else "failed"
@@ -668,7 +668,7 @@ def _execute_audio(
             stage2_file = output_dir / "mimo_stage2_nearby_audio_report.json"
             srt_file = output_dir / "subtitles.mimo-proofread.srt"
             if not manifest_file.is_file():
-                mimo_outputs.write_two_stage_outputs(
+                outputs.write_two_stage_outputs(
                     manifest_file,
                     report_file,
                     stage1_file,

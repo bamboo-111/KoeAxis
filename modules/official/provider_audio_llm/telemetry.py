@@ -13,7 +13,18 @@ from types import SimpleNamespace
 from typing import Any
 
 from host.contracts import ModuleError
-from modules.official.provider_audio_llm import mimo_requests
+from modules.official.common.llm_telemetry import (
+    ensure_inside as _inside,
+    extract_http_status as _extract_http_status,
+    extract_response_text as _response_text,
+    load_bound_json as _load_bound_json,
+    resolve_output_dir as _resolve_output_dir,
+    sha_bytes as _sha_bytes,
+    sha_text as _sha_text,
+    utc_stamp as _stamp,
+    write_json_pretty as _write_json,
+)
+from modules.official.provider_audio_llm import audio_requests
 from modules.official.provider_text_llm.telemetry import (
     CircuitOpen,
     RedactLog,
@@ -40,12 +51,7 @@ BOUND_FILES = ("segments.json", "translated_segments.json", "split_segments.json
 def classify_message(text: str, status: Any = None) -> dict[str, Any]:
     raw = text or ""
     lowered = raw.lower()
-    if status is None:
-        match = re.search(r"HTTP(?:/1\.[01])?\s+(\d{3})", raw)
-        if match is None:
-            match = re.search(r"(?i)error code:\s*(\d{3})", raw)
-        if match:
-            status = int(match.group(1))
+    status = _extract_http_status(raw, status)
     if status in (401, 403) or "invalid api key" in lowered or "authentication" in lowered:
         return {"class": "auth" if status != 403 else "forbidden", "http_status": status or 401, "layer": "http_api"}
     audio_tokens = ("input_audio", "audio content", "unsupported content", "media_type", "invalid content type", "content block")
@@ -84,18 +90,6 @@ def online_granted(spec: Any, flag: Any) -> bool:
     if offline.get("network") is not False or offline.get("credentials") is not False:
         return False
     return online.get("network") is True
-
-
-def _stamp() -> str:
-    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-
-
-def _sha_text(text: str) -> str:
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()
-
-
-def _sha_bytes(data: bytes) -> str:
-    return hashlib.sha256(data).hexdigest()
 
 
 class _ReusedChoice:
@@ -146,27 +140,8 @@ def load_mimo_reuse(root: Any, *, expected_model: str = "") -> dict[str, str]:
     return {digest: item["response"] for digest, item in grouped.items() if not item["ambiguous"]}
 
 
-def _write_json(path: Path, payload: Any) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
-
-
 def _output_dir(output: str) -> Path:
-    if not output or ".." in str(output).split("/"):
-        raise RuntimeError("refusing output path")
-    path = (ROOT / str(output)).resolve()
-    root = ROOT.resolve()
-    if path != root and root not in path.parents:
-        raise RuntimeError("refusing output outside the project")
-    return path
-
-
-def _inside(path: Path, root: Path) -> Path:
-    resolved = path.resolve()
-    base = root.resolve()
-    if resolved != base and base not in resolved.parents:
-        raise RuntimeError("refusing to write outside the run directory")
-    return resolved
+    return _resolve_output_dir(output, ROOT)
 
 
 def call_artifact_path(output: str, stage: str, phase: str, index: int) -> Path:
@@ -222,16 +197,6 @@ def _resolve_upstream(raw: Any) -> Path:
     if path.is_dir():
         return path
     raise FileNotFoundError("upstream path does not exist: " + str(path))
-
-
-def _load_bound_json(source: Path, name: str) -> Any:
-    file = source / name
-    if not file.is_file():
-        raise FileNotFoundError("missing upstream file: " + name)
-    try:
-        return json.loads(file.read_text(encoding="utf-8"))
-    except json.JSONDecodeError as exc:
-        raise ValueError("parse failed: %s: %s" % (name, exc.msg)) from exc
 
 
 def _source_label(source: Path) -> str:
@@ -300,14 +265,6 @@ def _public_prompt(messages: Any, secrets: list[str]) -> str:
                     _sha_text(data), len(data), audio.get("format") or "",
                 ))
     return scrub("\n".join(chunks), secrets)
-
-
-def _response_text(response: Any) -> str:
-    try:
-        content = response.choices[0].message.content
-    except (AttributeError, IndexError, TypeError):
-        return ""
-    return "" if content is None else str(content)
 
 
 def _usage_counts(response: Any) -> dict[str, int]:
@@ -379,7 +336,7 @@ class AudioLlmCapture:
         )
 
     def install(self, module: Any = None) -> None:
-        target = mimo_requests if module is None else module
+        target = audio_requests if module is None else module
         self._module = target
         self._original = target.chat_completion_create
         target.chat_completion_create = self._wrap(target.chat_completion_create)

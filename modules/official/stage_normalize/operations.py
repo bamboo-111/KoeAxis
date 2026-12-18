@@ -51,11 +51,13 @@ class Implementation:
                 if isinstance(item, dict) and item.get("status") == "completed"
                 for token in item.get("tokens", [])
             ]
+            program = task_program(api)
             result = normalize_asr_data(
                 source_asr_data,
                 params,
                 timing_tokens=timing_tokens,
                 layout_events=layout_events,
+                program=program,
             )
             write_json_atomic(
                 paths.workdir / "reports" / "normalize_layout.json",

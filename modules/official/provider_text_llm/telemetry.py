@@ -13,6 +13,17 @@ from types import SimpleNamespace
 from typing import Any
 from urllib.parse import urlparse
 
+from modules.official.common.llm_telemetry import (
+    ensure_inside as _inside,
+    extract_http_status as _extract_http_status,
+    extract_response_text as _response_text,
+    load_bound_json as _load_bound_json,
+    resolve_output_dir as _resolve_output_dir,
+    sha_file as _sha_file,
+    sha_text as _sha_text,
+    utc_stamp as _stamp,
+    write_json_pretty as _write_json,
+)
 from modules.official.provider_text_llm import gemini_native, llm_client
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -119,12 +130,7 @@ def classify_message(text: str) -> dict[str, Any]:
     lowered = raw.lower()
     if "unrecognized arguments" in lowered:
         return {"class": "cli_parameter_rejected", "http_status": None, "layer": "cli_parser"}
-    status = None
-    match = re.search(r"HTTP(?:/1\.[01])?\s+(\d{3})", raw)
-    if match is None:
-        match = re.search(r"(?i)error code:\s*(\d{3})", raw)
-    if match:
-        status = int(match.group(1))
+    status = _extract_http_status(raw)
     if "unknown provider for model" in lowered:
         return {"class": "api_model_route_rejected", "http_status": status or 400, "layer": "http_api"}
     if status in (401, 403) or "invalid api key" in lowered or "authenticationerror" in lowered or "llmautherror" in lowered:
@@ -168,35 +174,8 @@ def online_granted(spec: Any, flag: Any = None) -> bool:
     return True
 
 
-def _stamp() -> str:
-    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-
-
-def _sha_text(text: str) -> str:
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()
-
-
-def _sha_file(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
-
-
-def _write_json(path: Path, payload: Any) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
-
-
 def _output_dir(output: str) -> Path:
-    if not output or ".." in str(output).split("/"):
-        raise RuntimeError("refusing output path")
-    path = (ROOT / str(output)).resolve()
-    root = ROOT.resolve()
-    if path != root and root not in path.parents:
-        raise RuntimeError("refusing output outside the project")
-    return path
+    return _resolve_output_dir(output, ROOT)
 
 
 def _read_progress(output: str) -> dict[str, Any]:
@@ -266,14 +245,6 @@ def update_progress(
     return payload
 
 
-def _inside(path: Path, root: Path) -> Path:
-    resolved = path.resolve()
-    base = root.resolve()
-    if resolved != base and base not in resolved.parents:
-        raise RuntimeError("refusing to write outside the run directory")
-    return resolved
-
-
 def _copy_inputs(dest: Path, names: list[str], source_dir: Path) -> dict[str, str]:
     dest.mkdir(parents=True, exist_ok=True)
     copied: dict[str, str] = {}
@@ -303,16 +274,6 @@ def _resolve_upstream(stage: str, raw: Any) -> Path:
     if path.is_dir():
         return path
     raise FileNotFoundError("upstream path does not exist: " + str(path))
-
-
-def _load_bound_json(source: Path, name: str) -> Any:
-    file = source / name
-    if not file.is_file():
-        raise FileNotFoundError("missing upstream file: " + name)
-    try:
-        return json.loads(file.read_text(encoding="utf-8"))
-    except json.JSONDecodeError as exc:
-        raise ValueError("parse failed: %s: %s" % (name, exc.msg)) from exc
 
 
 def _source_label(source: Path) -> str:
@@ -362,14 +323,6 @@ def _payload_text(payload: Any) -> str:
             if isinstance(part, dict) and part.get("text"):
                 chunks.append(str(part["text"]))
     return "\n".join(chunks)
-
-
-def _response_text(response: Any) -> str:
-    try:
-        content = response.choices[0].message.content
-    except (AttributeError, IndexError, TypeError):
-        return ""
-    return "" if content is None else str(content)
 
 
 def _usage_raw(response: Any, secrets: tuple[str, ...] = ()) -> tuple[dict[str, Any], bool]:

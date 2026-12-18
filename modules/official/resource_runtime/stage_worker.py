@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import ctypes
+import importlib
 import json
 import os
 import sys
@@ -191,7 +192,7 @@ def main():
                 }
                 if not isinstance(request["model"], dict) or set(request["model"]) != fields:
                     raise ValueError("invalid model configuration")
-                from modules.official.stage_align.cpu_loader import load_cpu_model
+                load_cpu_model = importlib.import_module("modules.official.stage_align.cpu_loader").load_cpu_model
 
                 model = SimpleNamespace(**request["model"])
                 load_cpu_model(model, asr=request["asr"])
@@ -204,11 +205,15 @@ def main():
                 and isinstance(request["kwargs"], dict)
             ):
                 if op == "align_dp":
-                    from modules.official.stage_align.aligner import align_dp_single_on_model
+                    align_dp_single_on_model = importlib.import_module(
+                        "modules.official.stage_align.aligner"
+                    ).align_dp_single_on_model
 
                     result = align_dp_single_on_model(model._model, **request["kwargs"])
                 elif op == "align_dp_batch":
-                    from modules.official.stage_align.aligner import align_dp_batch_on_model
+                    align_dp_batch_on_model = importlib.import_module(
+                        "modules.official.stage_align.aligner"
+                    ).align_dp_batch_on_model
 
                     result = align_dp_batch_on_model(model._model, **request["kwargs"])
                 else:

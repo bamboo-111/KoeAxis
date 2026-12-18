@@ -8,9 +8,21 @@ import sys
 from pathlib import Path
 
 from host.contracts import ModuleError
-from modules.official.config_runtime.operations import config_entry
 
 _PROTECTED_LEGACY_ROOTS: set[Path] = set()
+
+
+def config_entry(api, key, default=None):
+    """Read a non-secret resolved setting from api.config_view, or fall back cleanly."""
+    if api is None:
+        return default
+    view = getattr(api, "config_view", None)
+    if not isinstance(view, dict):
+        return default
+    entries = view.get("entries")
+    if not isinstance(entries, dict) or key not in entries:
+        return default
+    return entries[key]
 
 
 def protect_legacy(root: str | Path) -> None:

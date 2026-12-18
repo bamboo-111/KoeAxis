@@ -507,7 +507,7 @@ class Domain2ZeroLegacyHostExecutionTests(unittest.TestCase):
                 self.assertEqual(no_cred["returned"]["report"]["status"], "blocked_credentials")
 
             # 2. Online fixed-stub end-to-end execution of stage.split -> stage.translate -> stage.audio_review
-            from modules.official.provider_audio_llm import mimo_requests as official_mimo
+            from modules.official.provider_audio_llm import audio_requests as official_mimo
             from modules.official.provider_text_llm import gemini_native as official_gemini_native
             from modules.official.provider_text_llm import llm_client as official_llm_client
 
@@ -796,8 +796,8 @@ class Domain2ZeroLegacyHostExecutionTests(unittest.TestCase):
         from modules.official.common.models import WorkPaths
         from modules.official.quality.final_quality_mimo import mimo_checkpoint_check
         from modules.official.stage_audio_review import operations as ar_ops
-        from modules.official.stage_audio_review.mimo_application import evaluate_stage2_suggestion
-        from modules.official.stage_audio_review.mimo_candidates import build_manifest_suspect_report
+        from modules.official.stage_audio_review.application import evaluate_stage2_suggestion
+        from modules.official.stage_audio_review.candidates import build_manifest_suspect_report
         from modules.official.common.text_utils import clean_subtitle_text
         from modules.official.stage_split.semantic_boundary_merge import _merge_allowed
         from modules.official.stage_translate.translator import SubtitleTranslator
@@ -933,7 +933,7 @@ class Domain2ZeroLegacyHostExecutionTests(unittest.TestCase):
             },
             apply_confidence_threshold=0.9,
         )
-        from modules.official.stage_audio_review.mimo_guards import original_numeric_rewrite_guard
+        from modules.official.stage_audio_review.guards import original_numeric_rewrite_guard
 
         self.assertTrue(
             original_numeric_rewrite_guard(
@@ -983,7 +983,7 @@ class Domain2ZeroLegacyHostExecutionTests(unittest.TestCase):
             self.assertEqual(clean_subtitle_text(raw), raw)
 
         # 5. Phonetic kana-equivalence & glossary-grounded no-ASS audio review fixes, plus togeradi-v2 ITN.
-        from modules.official.stage_audio_review.mimo_guards import (
+        from modules.official.stage_audio_review.guards import (
             extract_glossary_term_signals,
             kana_reading_signal,
         )
@@ -1129,13 +1129,13 @@ class Domain2FixedReplayEquivalenceTests(unittest.TestCase):
         from qwen_asr.models import WorkPaths as OldWorkPaths
 
         from modules.official.common.models import WorkPaths as NewWorkPaths
-        from modules.official.provider_audio_llm import mimo_requests as new_mimo_req
+        from modules.official.provider_audio_llm import audio_requests as new_mimo_req
         from modules.official.provider_text_llm import gemini_native as new_gemini_native
         from modules.official.provider_text_llm import llm_client as new_llm_client
         from modules.official.resources_llm.glossary import build_glossary_prompt, resolve_glossary_path
         from modules.official.resources_llm.program_context import resolve_content_context, resolve_content_glossary
         from modules.official.resources_llm.prompts import resolve_translate_prompt
-        from modules.official.stage_audio_review import mimo_proofread as new_mimo_proof
+        from modules.official.stage_audio_review import proofread as new_mimo_proof
         from modules.official.stage_split.split_runner import run_split_stage as new_run_split
         from modules.official.stage_translate.translate_runner import run_translate_stage as new_run_translate
 

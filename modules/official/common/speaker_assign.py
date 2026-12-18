@@ -24,6 +24,7 @@ CACHE_VERSION = 2
 DEFAULT_MIN_MARGIN = 0.1
 DEFAULT_REPEAT_MARGIN: float | None = 0.08
 DEFAULT_OTHERS_THRESHOLD = 0.27
+UNSURE_MARGIN = 0.05
 OTHERS_SPEAKER = "others"
 ALLOW_OTHERS_ENV = "KOEAXIS_ALLOW_OTHERS"
 ACTIVE_SPEAKERS_ENV = "KOEAXIS_ACTIVE_SPEAKERS"
@@ -217,6 +218,7 @@ def load_cached_speaker_track(
 class CueSpeaker:
     speaker: str  # UNKNOWN when there are no scored tokens
     margin: float  # best minus runner-up mean score; < min_margin means "not sure"
+    span_margin: float = 0.0  # Corroboration for the ASS note, never for speaker changes.
 
 
 def _norm_chars(text: str) -> list[tuple[str, int]]:
@@ -532,13 +534,39 @@ class SpeakerAssigner:
         return CueSpeaker(self.members[best], base.margin)
 
     def label_cues(self, cues: Sequence[Any]) -> list[CueSpeaker]:
-        """Majority voice of each cue (mean token scores), with conservative short-cue background refinement."""
+        """Majority voice of each cue (mean token scores), with conservative short-cue refinement and span corroboration."""
         by_cue, _ = self._tokens_by_cue([str(c.text) for c in cues])
         base_labels = [cue_speaker(self.token_scores[by_cue.get(j, [])], self.members) for j in range(len(cues))]
-        return [
-            self._adjust_short_cue(j, by_cue.get(j, []), base_labels)
-            for j in range(len(cues))
-        ]
+        labels = []
+        for j, cue in enumerate(cues):
+            tids = by_cue.get(j, [])
+            label = self._adjust_short_cue(j, tids, base_labels)
+            if (
+                len(tids) >= 2
+                and 0 < label.margin < UNSURE_MARGIN
+                and label.speaker == base_labels[j].speaker
+                and label.speaker != OTHERS_SPEAKER
+            ):
+                label = self._corroborate_span(cue, tids, label)
+            labels.append(label)
+        return labels
+
+    def _corroborate_span(self, cue: Any, tids: list[int], label: CueSpeaker) -> CueSpeaker:
+        """Check equal-token voting against time-weighted voice and display spans."""
+        if self.track is None or len(self.active_indices) < 2 or self.others_threshold is not None:
+            return label
+        start = min(self.token_times[i][0] for i in tids)
+        end = max(self.token_times[i][1] for i in tids)
+        if end - start < 500 or min(end, cue.end_time) - max(start, cue.start_time) < 500:
+            return label
+        margins = []
+        for a, b in ((start, end), (cue.start_time, cue.end_time)):
+            scores = self.track.span_scores(a / 1000, b / 1000, pad=0.0)[list(self.active_indices)]
+            vote = cue_speaker(scores[None, :], self.members)
+            if vote.speaker != label.speaker or not np.isfinite(vote.margin):
+                return label
+            margins.append(vote.margin)
+        return CueSpeaker(label.speaker, label.margin, min(margins))
 
     def split_cues(
         self,
@@ -646,7 +674,7 @@ def _legal_speaker_cut_offsets(text: str) -> set[int] | None:
     if not text:
         return None
     try:
-        from modules.official.stage_split.splitter_bunsetsu import speaker_cut_offsets
+        from modules.official.common.bunsetsu import speaker_cut_offsets
 
         offsets = speaker_cut_offsets(text)
     except Exception:

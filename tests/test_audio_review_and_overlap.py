@@ -110,7 +110,7 @@ class DualAsrPhoneticDiffTests(unittest.TestCase):
         import wave
         import numpy as np
         from modules.official.common.speaker_assign import SpeakerTrack
-        from modules.official.stage_audio_review import mimo_proofread as review
+        from modules.official.stage_audio_review import proofread as review
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -141,9 +141,9 @@ class DualAsrPhoneticDiffTests(unittest.TestCase):
                 self.assertEqual(items[0]["original_subtitle"], first["original_subtitle"])
                 return stats, items
 
-            with (patch.object(review._mimo_requests, "call_mimo_overlap_audio_with_retries",
+            with (patch.object(review._audio_requests, "call_mimo_overlap_audio_with_retries",
                                return_value=response(first)) as primary,
-                  patch.object(review._mimo_requests, "call_mimo_overlap_audio", return_value=response(
+                  patch.object(review._audio_requests, "call_mimo_overlap_audio", return_value=response(
                       local, dict(local, confidence=.89, original_subtitle="フライパン"),
                       dict(local, start_offset_s=.2, end_offset_s=.7, confidence=.99),
                       dict(local, original_subtitle="本題", confidence=.99))) as extra):
@@ -219,12 +219,12 @@ class DualAsrPhoneticDiffTests(unittest.TestCase):
                     (target / ".resume_seed").unlink()
                 with (patch.object(telemetry, "ROOT", root), patch.object(audio, "_client", return_value=object()),
                       patch.object(audio, "_review_batches", return_value=([], ["1"], [["1"]])),
-                      patch.object(audio.mimo_proofread, "run_two_stage_nearby", return_value=0) as full,
+                      patch.object(audio.proofread, "run_two_stage_nearby", return_value=0) as full,
                       patch.object(audio, "_run_one_batch", return_value=[]) as single):
                     result = audio._execute_audio(phase, "new", "", work, "test", [], "")
                     self.assertEqual((full.call_count, single.call_count), (1, 0) if phase == "full" else (0, 1), result)
                     self.assertEqual({p.name for p in target.iterdir()} if target.exists() else set(), expected)
-                    loaded = audio.mimo_checkpoints.load_existing_branch(target / manifest, translated)
+                    loaded = audio.checkpoints.load_existing_branch(target / manifest, translated)
                     self.assertEqual(loaded, corrected if manifest in expected else translated)
                     self.assertEqual(result["business_ok"], second in expected)
                     if second in expected:
@@ -239,7 +239,7 @@ class DualAsrPhoneticDiffTests(unittest.TestCase):
         import wave
         import numpy as np
         from modules.official.common.speaker_assign import SpeakerTrack
-        from modules.official.stage_audio_review import mimo_proofread as review
+        from modules.official.stage_audio_review import proofread as review
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -271,7 +271,7 @@ class DualAsrPhoneticDiffTests(unittest.TestCase):
                 self.assertEqual(row["target_ids"], [str(offset), str(offset + 1)])
                 return row
 
-            with patch.object(review._mimo_requests, "call_mimo_overlap_audio_with_retries",
+            with patch.object(review._audio_requests, "call_mimo_overlap_audio_with_retries",
                               return_value=(response, None)) as call:
                 first = run(93)
                 self.assertEqual(list(call.call_args.kwargs["nearby_entries"]), ["1", "2"])
@@ -322,8 +322,8 @@ class DualAsrPhoneticDiffTests(unittest.TestCase):
             annotate_translated_with_dual_asr,
             is_phonetic_mismatch,
         )
-        from modules.official.stage_audio_review.mimo_candidates import build_manifest_suspect_report
-        from modules.official.provider_audio_llm.mimo_requests import _prompt_nearby_entries
+        from modules.official.stage_audio_review.candidates import build_manifest_suspect_report
+        from modules.official.provider_audio_llm.audio_requests import _prompt_nearby_entries
 
         # Pure kanji/kana or InterFM equivalence must NOT flag
         flagged_eq, _ = is_phonetic_mismatch("InterFM、分かるかな。", "インターFMわかるかな", "インターFMわかるかな")
@@ -472,7 +472,7 @@ class DualAsrPhoneticDiffTests(unittest.TestCase):
         from modules.official.common.models import WorkPaths
         from modules.official.provider_audio_llm.telemetry import CircuitOpen
         from modules.official.quality.final_quality_mimo import mimo_checkpoint_check
-        from modules.official.stage_audio_review import mimo_proofread, operations as ar_ops
+        from modules.official.stage_audio_review import proofread, operations as ar_ops
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -493,7 +493,7 @@ class DualAsrPhoneticDiffTests(unittest.TestCase):
                 "secrets": ["FAKE_K"],
             }
             try:
-                with patch.object(mimo_proofread, "run_two_stage_nearby", side_effect=CircuitOpen("quota")):
+                with patch.object(proofread, "run_two_stage_nearby", side_effect=CircuitOpen("quota")):
                     rep_strict = ar_ops._execute_audio(
                         "full", out_rel, "FAKE_K", src, "upstream", [], "", backend=backend, allow_partial=False
                     )
@@ -596,8 +596,8 @@ class DualAsrPhoneticDiffTests(unittest.TestCase):
     def test_direction1_dual_asr_corroboration_and_readonly_alt_mount(self):
         from modules.official.quality.final_quality_postproofread import post_proofread_original_change_issue
         from modules.official.stage_audio_review.dual_asr_diff import annotate_translated_with_dual_asr
-        from modules.official.stage_audio_review.mimo_application import evaluate_stage2_suggestion
-        from modules.official.stage_audio_review.mimo_guards import is_dual_asr_corroborated_fix
+        from modules.official.stage_audio_review.application import evaluate_stage2_suggestion
+        from modules.official.stage_audio_review.guards import is_dual_asr_corroborated_fix
 
         self.assertTrue(
             is_dual_asr_corroborated_fix(
@@ -908,13 +908,13 @@ class DualAsrPhoneticDiffTests(unittest.TestCase):
         from modules.official.common.asr_data import ASRData, ASRDataSeg
         from modules.official.common.models import WorkPaths
         from modules.official.common.speaker_assign import CueSpeaker, SpeakerTrack
-        from modules.official.provider_audio_llm.mimo_requests import OVERLAP_RESPONSE_SCHEMA
+        from modules.official.provider_audio_llm.audio_requests import OVERLAP_RESPONSE_SCHEMA
         from modules.official.provider_audio_llm.telemetry import (
             AUDIO_REVIEW_RESPONSE_SCHEMA,
             GeminiNativeAudioClient,
         )
         from modules.official.stage_audio_review.dual_asr_diff import select_overlap_hotspot_ids
-        from modules.official.stage_audio_review.mimo_proofread import MiMoConfig, run_overlap_recovery_pass
+        from modules.official.stage_audio_review.proofread import MiMoConfig, run_overlap_recovery_pass
         from modules.official.stage_export import operations as export_ops
 
         # 1. Hotspot selector: solo track -> {}, multi-speaker extra -> hit, boundary leak -> no false trigger
@@ -1055,7 +1055,7 @@ class DualAsrPhoneticDiffTests(unittest.TestCase):
                 ensure_ascii=False,
             )
             with patch(
-                "modules.official.provider_audio_llm.mimo_requests.call_mimo_overlap_audio_with_retries",
+                "modules.official.provider_audio_llm.audio_requests.call_mimo_overlap_audio_with_retries",
                 return_value=(mock_resp, None),
             ):
                 stats = run_overlap_recovery_pass(
@@ -1080,7 +1080,7 @@ class DualAsrPhoneticDiffTests(unittest.TestCase):
             out_dir_fail = tmp_dir / "mimo-proofread-fail"
             with (
                 patch(
-                    "modules.official.provider_audio_llm.mimo_requests.call_mimo_overlap_audio_with_retries",
+                    "modules.official.provider_audio_llm.audio_requests.call_mimo_overlap_audio_with_retries",
                     side_effect=RuntimeError("429 upstream"),
                 ),
             ):
@@ -1183,7 +1183,7 @@ class DualAsrPhoneticDiffTests(unittest.TestCase):
             shutil.rmtree(tmp_dir, ignore_errors=True)
 
     def test_resolve_overlap_max_batches_scales_with_duration(self):
-        from modules.official.stage_audio_review.mimo_proofread import (
+        from modules.official.stage_audio_review.proofread import (
             OVERLAP_MAX_BATCHES,
             _resolve_overlap_max_batches,
         )
@@ -1198,7 +1198,7 @@ class DualAsrPhoneticDiffTests(unittest.TestCase):
         import numpy as np
         from modules.official.common.speaker_assign import SpeakerTrack
         from modules.official.stage_audio_review.dual_asr_diff import select_overlap_hotspot_ids
-        from modules.official.stage_audio_review.mimo_proofread import _filter_overlap_candidates
+        from modules.official.stage_audio_review.proofread import _filter_overlap_candidates
 
         # 800ms multi-speaker tie (tie >= 0.15) should now trigger acoustic hotspot;
         # dynamic cap scales above 80 for 500+ cues.
@@ -1276,12 +1276,12 @@ class DualAsrPhoneticDiffTests(unittest.TestCase):
         import numpy as np
 
         from modules.official.common.speaker_assign import SpeakerTrack
-        from modules.official.provider_audio_llm.mimo_requests import (
+        from modules.official.provider_audio_llm.audio_requests import (
             OVERLAP_RESPONSE_SCHEMA,
             call_mimo_overlap_audio,
         )
-        from modules.official.stage_audio_review.mimo_audio import build_contiguous_overlap_windows
-        from modules.official.stage_audio_review.mimo_proofread import (
+        from modules.official.stage_audio_review.audio_clips import build_contiguous_overlap_windows
+        from modules.official.stage_audio_review.proofread import (
             MiMoConfig,
             _dedupe_overlap_candidates,
             _filter_overlap_candidates,
@@ -1400,7 +1400,7 @@ class DualAsrPhoneticDiffTests(unittest.TestCase):
 
             out_dir = tmp_dir / "ov-out"
             with patch(
-                "modules.official.provider_audio_llm.mimo_requests.call_mimo_overlap_audio_with_retries",
+                "modules.official.provider_audio_llm.audio_requests.call_mimo_overlap_audio_with_retries",
                 side_effect=fake_overlap_call,
             ):
                 stats = run_overlap_recovery_pass(

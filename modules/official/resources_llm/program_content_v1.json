@@ -27,6 +27,7 @@
         "mail_domains": ["interfm.jp"],
         "spoken_domains": ["インター", "inter"],
         "unison_hints": ["こんトゲ", "おつトゲ", "トゲラジ"],
+        "cheer_unison": true,
         "review_terms": [
           ["朱里", "朱李", "朱李"], ["由里", "夕莉", "夕莉"],
           ["輪廻の輝き", "凛音の耀", "凛音之耀"],

@@ -11,6 +11,7 @@ from modules.official.common.asr_data import (
     DisplayDurationConfig,
     redistribute_zero_gap_short_display_durations,
 )
+from modules.official.common.program_rules import GENERIC, ProgramRules
 from modules.official.stage_normalize.subtitle_layout import (
     content_key,
     reflow_subtitle_segments,
@@ -33,6 +34,7 @@ def normalize_asr_data(
     *,
     timing_tokens: list[ASRDataSeg] | None = None,
     layout_events: list[dict[str, Any]] | None = None,
+    program: ProgramRules = GENERIC,
 ) -> ASRData:
     params = params or NormalizeParams()
     _validate_params(params)
@@ -128,7 +130,8 @@ def normalize_asr_data(
     result = [segment for segment in result if content_key(segment.text) or content_key(segment.translated_text)]
     result = _merge_split_spelled_email_cues(result)
     result = _consolidate_tiny_l0_fillers(result, min_duration_ms=params.min_duration_ms)
-    _reanchor_split_email_suffix_cues(result)
+    if program.mail_domains:
+        _reanchor_split_email_suffix_cues(result)
     _strip_orphan_singleton_quotes(result)
     return ASRData(result)
 
@@ -294,55 +297,8 @@ def _consolidate_tiny_l0_fillers(segments: list[ASRDataSeg], *, min_duration_ms:
                     prev.end_time -= borrow
                     seg.start_time -= borrow
                     dur = seg.end_time - seg.start_time
-        # Multi-hop ripple shift (up to 3 neighbors) into a nearby free gap or spare duration.
-        if dur < min_duration_ms:
-            missing = min_duration_ms - dur
-            for hop in range(1, 4):
-                j = idx + hop
-                if j >= len(cur):
-                    break
-                if cur[j].start_time > cur[j - 1].end_time:
-                    break
-                spare_gap = (cur[j + 1].start_time - cur[j].end_time) if j + 1 < len(cur) else missing
-                spare_dur = max(0, (cur[j].end_time - cur[j].start_time) - min_duration_ms)
-                if spare_gap >= missing:
-                    for k in range(j, idx, -1):
-                        cur[k].start_time += missing
-                        cur[k].end_time += missing
-                    seg.end_time += missing
-                    dur = seg.end_time - seg.start_time
-                    break
-                if spare_dur >= missing:
-                    cur[j].start_time += missing
-                    for k in range(j - 1, idx, -1):
-                        cur[k].start_time += missing
-                        cur[k].end_time += missing
-                    seg.end_time += missing
-                    dur = seg.end_time - seg.start_time
-                    break
-        if dur < min_duration_ms:
-            missing = min_duration_ms - dur
-            for hop in range(1, 4):
-                j = idx - hop
-                if j < 0:
-                    break
-                if cur[j + 1].start_time > cur[j].end_time:
-                    break
-                spare_gap = (cur[j].start_time - cur[j - 1].end_time) if j > 0 else cur[j].start_time
-                spare_dur = max(0, (cur[j].end_time - cur[j].start_time) - min_duration_ms)
-                if spare_gap >= missing:
-                    for k in range(j, idx):
-                        cur[k].start_time -= missing
-                        cur[k].end_time -= missing
-                    seg.start_time -= missing
-                    break
-                if spare_dur >= missing:
-                    cur[j].end_time -= missing
-                    for k in range(j + 1, idx):
-                        cur[k].start_time -= missing
-                        cur[k].end_time -= missing
-                    seg.start_time -= missing
-                    break
+        # Intentionally stop at immediate neighbors (no multi-hop ripple shifts that drift normal cues);
+        # any residual <min_duration_ms cue is surfaced to review_bundle via counts.lt_500ms.
     return cur
 
 

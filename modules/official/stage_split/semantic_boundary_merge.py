@@ -694,24 +694,10 @@ _HANGING_SOU_SUFFIXES = frozenset({"そう", "そうです", "そうだ", "そ�
 _HANGING_MODIFIER_HEADS = ("そういう", "こういう", "ああいう", "どういう", "その", "この", "あの")
 _BOUND_NOMINALIZER_HEADS = ("のを", "のが", "のは", "のに")
 _NON_HANGING_NO_ENDINGS = ("なの", "だの", "たの", "のの")
-_SOU_MISTRANS_ZH = frozenset({"对", "是的", "是", "对啊", "嗯", "对呀"})
 
 
 def _join_hanging_segments(left: Any, right: Any) -> Any:
-    joined = _join_same_speaker_segments(left, right)
-    l_norm = normalize_filler_text(str(getattr(left, "text", "") or ""))
-    r_norm = normalize_filler_text(str(getattr(right, "text", "") or ""))
-    l_zh = str(getattr(left, "translated_text", "") or "").strip()
-    r_zh = str(getattr(right, "translated_text", "") or "").strip(" 。！!?？")
-    if (
-        len(l_norm) >= 2
-        and l_norm.endswith(("て", "で", "って", "んで"))
-        and r_norm in _HANGING_SOU_SUFFIXES
-        and l_zh
-        and r_zh in _SOU_MISTRANS_ZH
-    ):
-        joined.translated_text = l_zh
-    return joined
+    return _join_same_speaker_segments(left, right)
 
 
 def _can_join_hanging_pair(
@@ -771,17 +757,7 @@ def _can_join_hanging_pair(
         and l_spk != OTHERS_SPEAKER
         and (same_confident or not r_spk or raw_r == l_spk)
     )
-    weak_same_raw_short = bool(
-        (l_spk or r_spk)
-        and raw_l
-        and raw_l == raw_r
-        and raw_l != OTHERS_SPEAKER
-        and len(l_norm) <= 6
-        and l_norm.endswith("の")
-        and not l_norm.endswith(_NON_HANGING_NO_ENDINGS)
-        and r_dur <= 1100
-    )
-    if not (same_confident or attached_tail or weak_same_raw_short):
+    if not (same_confident or attached_tail):
         return False
 
     # Rule 2a: short hanging modifier (`行きの`, `車の`, `そういう`, ...)
@@ -800,7 +776,7 @@ def consolidate_same_speaker_hanging_phrases(
     segments: list[Any],
     *,
     min_margin: float = 0.08,
-    max_gap_ms: int = 1800,
+    max_gap_ms: int = 600,
     max_merged_chars: int = 32,
     max_merged_dur_ms: int = 7500,
 ) -> tuple[list[Any], int]:

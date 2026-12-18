@@ -4,6 +4,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from host.contracts import ModuleError, ref, returned
+from modules.official.common.stage_runtime import config_entry
 
 VERSION = "0.1.0-real-chain-runner"
 
@@ -41,19 +42,6 @@ CONFIG_ENV_NAMES = (
     "KOEAXIS_CUSTOM_PROMPT",
     *LLM_ROUTE_ENV_NAMES,
 )
-
-
-def config_entry(api, key, default=None):
-    """Read a non-secret resolved setting from api.config_view, or fall back cleanly."""
-    if api is None:
-        return default
-    view = getattr(api, "config_view", None)
-    if not isinstance(view, dict):
-        return default
-    entries = view.get("entries")
-    if not isinstance(entries, dict) or key not in entries:
-        return default
-    return entries[key]
 
 
 def _resolve_credentials(api):

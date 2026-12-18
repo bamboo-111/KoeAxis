@@ -427,3 +427,14 @@ def _strip_dangling_edge_quotes(text: str) -> str:
                 cur = cur[1:].lstrip()
                 changed = True
     return cur
+
+
+_ASR_REPETITION_LOOP_RE = re.compile(
+    r"(?:([ァ-ヴーぁ-ん]{1,3})[\s、。]*(?:\1[\s、。]*){5,}|([A-Za-z]{2,12})(?:[\s,.\-]*\2){4,})",
+    re.IGNORECASE,
+)
+
+
+def has_asr_repetition_loop(text: str) -> bool:
+    """Return True when a short kana syllable (>=6x) or Latin word (>=5x) repeats mechanically."""
+    return bool(_ASR_REPETITION_LOOP_RE.search(str(text or "")))

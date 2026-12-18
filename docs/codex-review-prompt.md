@@ -10,7 +10,8 @@
 
 - `subtitles.ass`：已过完规范化与定轨的唯一双语初稿（上方中文 `\N` 下方日文；`Layer 0` 主轨、`Layer 1` 重叠副轨，`MarginV` 已分离防撞）。
 - `evidence.json`：与 `subtitles.ass` 正交的工程线索（**只是线索，不是强制清单或修改上限**）：
-  - `overlap_hotspots`：按多人声纹交错、双 ASR 额外读音与已有副轨聚合的 10–20 秒重叠热点长窗；优先用于发现漏掉的插话/复述及纠正错误副轨。
+  - `overlap_hotspots`：按多人声纹交错、双 ASR 额外读音、短句连发与已有副轨聚合的 10–20 秒重叠热点长窗；优先用于发现漏掉的插话/复述及纠正错误副轨。
+  - `music_segments`：自动识别的歌曲/演唱播放区间（附曲前/曲后报幕线索与粗对齐聚集信号），优先用于联网核查官词并复核唱段起止与说话人归属。
   - `suspect_queue`：高疑点单句（含 `±0.5s` `word_timings` 与 `asr_repetition_loop` 机械连读预警）。
   - `speaker_anchors`：已检出成员的高置信度单人独白锚点时间，可直接建立音色参照。
   - `borderline_scores` 与 `cue_speaker_review`：低置信度声纹分及本地三窗逐句声纹复核记录。
