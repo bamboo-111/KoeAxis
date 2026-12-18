@@ -83,8 +83,10 @@ class LegacyClosureTests(unittest.TestCase):
 
 
 class CliRegistryTests(unittest.TestCase):
-    def run_cli(self, cwd, plan, output):
+    def run_cli(self, cwd, plan, output, extra_env=None):
         env = {k: v for k, v in os.environ.items() if k not in ("PYTHONIOENCODING", "PYTHONPATH")}
+        if extra_env:
+            env.update(extra_env)
         return subprocess.run([sys.executable, "-B", "-m", "host", "--plan", plan, "--output", output],
                               cwd=cwd, env=env, capture_output=True, timeout=60)
 
@@ -123,7 +125,17 @@ class CliRegistryTests(unittest.TestCase):
         )
         host_entry["sha256"] = "0" * 64
         catalog_path.write_text(json.dumps(catalog), encoding="utf-8")
-        done = self.run_cli(root, "experiments/specifications/management-v020.json", "runs/experiments/X")
+        # Default mode tolerates stale catalog sha256 so routine code edits need no hash churn.
+        default_done = self.run_cli(root, "experiments/specifications/management-v020.json", "runs/experiments/X-default")
+        self.assertEqual(default_done.returncode, 0, default_done.stderr)
+        shutil.rmtree(root / "runs")
+        # Opt-in strict mode still rejects inconsistent host source identities.
+        done = self.run_cli(
+            root,
+            "experiments/specifications/management-v020.json",
+            "runs/experiments/X",
+            extra_env={"KOEAXIS_STRICT_CATALOG_HASH": "1"},
+        )
         self.assertNotEqual(done.returncode, 0)
         self.assertIn(b"inconsistent host source identities", done.stderr)
         catalog_path.write_text(original, encoding="utf-8")

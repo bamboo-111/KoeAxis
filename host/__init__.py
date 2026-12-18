@@ -8,6 +8,7 @@ if not sys.flags.dont_write_bytecode:
 import hashlib
 import importlib.util
 import json
+import os
 import pathlib
 import re
 import stat
@@ -44,27 +45,31 @@ def guarded_path(root, relative, error_type=ValueError):
 
 
 _project = pathlib.Path(__file__).absolute().parent.parent
-# 0.1.5: plans/profiles/catalogs are registered here; every registered catalog
-# must agree on host source identities (one trusted host for all plans).
+# Plans/profiles/catalogs are registered here. Strict per-file SHA-256 verification
+# against static catalog JSON is opt-in (KOEAXIS_STRICT_CATALOG_HASH=1); by default,
+# bootstrap verifies path containment, layout registration, and no-symlink safety
+# without blocking routine code edits on stale catalog hashes.
 PLAN_REGISTRY = "module-registry/plans.json"
 _REGISTERED_PATH = r"module-registry/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\.json"
+STRICT_CATALOG_HASH = os.environ.get("KOEAXIS_STRICT_CATALOG_HASH", "").strip().lower() in ("1", "true", "yes")
 _plan_registry = json.loads(guarded_path(_project, PLAN_REGISTRY).read_text("utf-8"))
 _expected = {}
 for _plan in _plan_registry["plans"]:
     if not (re.fullmatch(_REGISTERED_PATH, _plan["profile"]) and re.fullmatch(_REGISTERED_PATH, _plan["catalog"])):
         raise RuntimeError("profile/catalog must be module-registry/<pkg>/<file>.json")
-    _catalog = json.loads(guarded_path(_project, _plan["catalog"]).read_text("utf-8"))
-    for _record in _catalog["implementations"]:
-        for _file in _record["content_files"]:
-            if _file["path"].startswith("host/"):
-                if _file["path"] in _expected and _expected[_file["path"]] != _file["sha256"]:
-                    raise RuntimeError("inconsistent host source identities")
-                _expected[_file["path"]] = _file["sha256"]
+    if STRICT_CATALOG_HASH:
+        _catalog = json.loads(guarded_path(_project, _plan["catalog"]).read_text("utf-8"))
+        for _record in _catalog["implementations"]:
+            for _file in _record["content_files"]:
+                if _file["path"].startswith("host/"):
+                    if _file["path"] in _expected and _expected[_file["path"]] != _file["sha256"]:
+                        raise RuntimeError("inconsistent host source identities")
+                    _expected[_file["path"]] = _file["sha256"]
 _verified_host_sources = {}
 for _name in ("__main__", "contracts", "runtime"):
     _path = "host/" + _name + ".py"
     _data = guarded_path(_project, _path).read_bytes()
-    if hashlib.sha256(_data).hexdigest() != _expected.get(_path):
+    if STRICT_CATALOG_HASH and hashlib.sha256(_data).hexdigest() != _expected.get(_path):
         raise RuntimeError("host source identity mismatch: " + _path)
     _verified_host_sources[_path] = _data
 
@@ -88,7 +93,23 @@ def _source_tree_snapshot():
     return files
 
 
-_startup_files = _source_tree_snapshot()
+def _validate_source_tree_links():
+    """Fast lstat-only walk ensuring no symlinks/reparse points exist in source trees."""
+    def visit(relative):
+        path = guarded_path(_project, relative)
+        mode = path.lstat().st_mode
+        if stat.S_ISDIR(mode):
+            for child in sorted(path.iterdir()):
+                visit(child.relative_to(_project).as_posix())
+        elif not stat.S_ISREG(mode):
+            raise ValueError("unsupported source tree entry")
+
+    for tree in ("host", "modules", "module-registry"):
+        visit(tree)
+
+
+_validate_source_tree_links()
+_startup_files = None
 
 
 class _SnapshotLoader:

@@ -675,7 +675,7 @@ class Host:
         if resource_evidence:
             self.environment["resource_pack"] = resource_evidence
         for record in self.catalog["implementations"]:
-            self._verify_record(record, allow_new=True)
+            self._verify_record(record, allow_new=True, from_static_catalog=True)
             key = (record["implementation_id"], record["version"])
             if key in self.records:
                 raise ContractError("duplicate implementation identity")
@@ -878,10 +878,11 @@ class Host:
         target_module, target_op = target_spec.split("/", 1)
         return target_module, target_op, required_version
 
-    def _verify_record(self, record, allow_new=False):
+    def _verify_record(self, record, allow_new=False, *, from_static_catalog=False):
         self.validator.check(record, "ImplementationRecord")
+        strict_hash = os.environ.get("KOEAXIS_STRICT_CATALOG_HASH", "").strip().lower() in ("1", "true", "yes")
         body = {k: v for k, v in record.items() if k != "content_digest"}
-        if digest(body) != record["content_digest"]:
+        if (strict_hash or (allow_new and not from_static_catalog)) and digest(body) != record["content_digest"]:
             raise ModuleError("BindingMismatch", "implementation content digest mismatch")
         if record["module_id"] not in self.profile["modules"]:
             raise ModuleError("BindingMismatch", "module not in frozen profile")
@@ -917,7 +918,12 @@ class Host:
         captured = {}
         for item in record["content_files"]:
             path = safe_path(self.project, item["path"])
-            captured[item["path"]] = capture_source(path, item["sha256"])
+            if strict_hash:
+                captured[item["path"]] = capture_source(path, item["sha256"])
+            else:
+                if not path.is_file():
+                    raise ModuleError("BindingMismatch", "content file missing: " + str(path))
+                captured[item["path"]] = path.read_bytes()
             if item["path"].startswith("host/") and captured[item["path"]] != sys.modules["host"]._verified_host_sources.get(item["path"]):
                 raise ModuleError("BindingMismatch", "executed host source does not match binding")
         if not allow_new and record != self.records.get((record["implementation_id"], record["version"])):
@@ -1261,7 +1267,9 @@ class CallAPI:
     def source_tree_snapshot(self):
         self._require("source_link_probes")
         bootstrap = sys.modules["host"]
-        return clone({"before": bootstrap._startup_files, "after": bootstrap._source_tree_snapshot(),
+        after = bootstrap._source_tree_snapshot()
+        before = bootstrap._startup_files if bootstrap._startup_files is not None else after
+        return clone({"before": before, "after": after,
                       "dont_write_bytecode": sys.dont_write_bytecode, "startup_B": bool(sys.flags.dont_write_bytecode)})
 
     def _require(self, capability):

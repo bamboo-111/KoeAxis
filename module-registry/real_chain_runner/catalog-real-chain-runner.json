@@ -1402,7 +1402,7 @@
           "sha256": "fd8363ad66ceb4eef1e2f1c1469645b7e45b9385fe76bda5b9796d57e99b88dc"
         },
         {
-          "path": "modules/official/provider_audio_llm/mimo_requests.py",
+          "path": "modules/official/provider_audio_llm/audio_requests.py",
           "sha256": "635533ed3f4f4ecd3ed0ee33edd7d586190d445396d1cf3dd81151a9d6ebf17b"
         },
         {
@@ -1900,7 +1900,7 @@
           "sha256": "fd8363ad66ceb4eef1e2f1c1469645b7e45b9385fe76bda5b9796d57e99b88dc"
         },
         {
-          "path": "modules/official/provider_audio_llm/mimo_requests.py",
+          "path": "modules/official/provider_audio_llm/audio_requests.py",
           "sha256": "635533ed3f4f4ecd3ed0ee33edd7d586190d445396d1cf3dd81151a9d6ebf17b"
         },
         {
@@ -2048,35 +2048,43 @@
           "sha256": "a7a1fa41b2ab895c047e8be28ca36d9ae2183c1701f5102157a805bdf88a741d"
         },
         {
-          "path": "modules/official/stage_audio_review/mimo_application.py",
+          "path": "modules/official/stage_audio_review/application.py",
           "sha256": "d4e0e3c25876ad08ed6992cb21dd501c4d1f561db6b157e8e5009be2275cb322"
         },
         {
-          "path": "modules/official/stage_audio_review/mimo_audio.py",
+          "path": "modules/official/stage_audio_review/audio_clips.py",
           "sha256": "848c63868435816b0c34efb51a997f746152d7e29460635a8a0638f376d39595"
         },
         {
-          "path": "modules/official/stage_audio_review/mimo_candidates.py",
+          "path": "modules/official/stage_audio_review/candidates.py",
           "sha256": "458bab324eb1186231aad1669d790d3d2827218800eea091b27d37f77137b28b"
         },
         {
-          "path": "modules/official/stage_audio_review/mimo_checkpoints.py",
+          "path": "modules/official/stage_audio_review/checkpoints.py",
           "sha256": "e3efe4ca8d0a8296d04716b1974dc446591cb3654a330ccc9cacfc1246d04667"
         },
         {
-          "path": "modules/official/stage_audio_review/mimo_guards.py",
+          "path": "modules/official/stage_audio_review/guard_signals.py",
           "sha256": "18a1015199d82e5ad8c84073cb9fecf63642298f9a136683ce1aba832d30dcec"
         },
         {
-          "path": "modules/official/stage_audio_review/mimo_inputs.py",
+          "path": "modules/official/stage_audio_review/guards.py",
+          "sha256": "18a1015199d82e5ad8c84073cb9fecf63642298f9a136683ce1aba832d30dcec"
+        },
+        {
+          "path": "modules/official/stage_audio_review/inputs.py",
           "sha256": "f9cb8719aebf8ad5ecd0175a08b3420da965bd0af05b9277980d46fea29ae670"
         },
         {
-          "path": "modules/official/stage_audio_review/mimo_outputs.py",
+          "path": "modules/official/stage_audio_review/outputs.py",
           "sha256": "c908227e1be20e6fdc6da2ab5f465bb3f2c21d0aafd158f120d5aa22d22d8501"
         },
         {
-          "path": "modules/official/stage_audio_review/mimo_proofread.py",
+          "path": "modules/official/stage_audio_review/overlap_recovery.py",
+          "sha256": "e367152a7a959223153dadce2f13a8744ff0d87e1ad2457a7e254e7684894317"
+        },
+        {
+          "path": "modules/official/stage_audio_review/proofread.py",
           "sha256": "e367152a7a959223153dadce2f13a8744ff0d87e1ad2457a7e254e7684894317"
         },
         {

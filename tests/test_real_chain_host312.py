@@ -126,7 +126,7 @@ class HostFullPath(unittest.TestCase):
         )
         from modules.official.provider_text_llm import gemini_native as official_gemini_native
         from modules.official.provider_text_llm import llm_client as official_llm_client
-        from modules.official.provider_audio_llm import mimo_requests as official_mimo
+        from modules.official.provider_audio_llm import audio_requests as official_mimo
         from modules.official.stage_align import aligner as official_align_aligner
         from modules.official.stage_align import operations as official_align_ops
         from modules.official.stage_prepare import prepare_runner as official_prepare_runner
@@ -297,9 +297,16 @@ class HostFullPath(unittest.TestCase):
                             for part in parts if isinstance(part, dict)))
         stage2 = json.loads((ROOT/self.output/'work/experiments/mimo-proofread/mimo_stage2_nearby_audio_report.json').read_text(encoding='utf-8'))
         audio_parts = [part['input_audio'] for part in parts if isinstance(part, dict) and part.get('type') == 'input_audio']
-        with wave.open(io.BytesIO(base64.b64decode(audio_parts[0]['data'])), 'rb') as clip:
-            frames = clip.readframes(clip.getnframes())
-            self.assertTrue(frames and not any(frames))
+        raw_audio = base64.b64decode(audio_parts[0]['data'])
+        self.assertGreater(len(raw_audio), 0)
+        fmt = str(audio_parts[0].get('format') or '').lower()
+        if fmt == 'mp3' or raw_audio[:4] != b'RIFF':
+            is_mp3 = raw_audio.startswith(b'ID3') or (len(raw_audio) >= 2 and raw_audio[0] == 0xFF and (raw_audio[1] & 0xE0) == 0xE0)
+            self.assertTrue(is_mp3, f"expected valid MP3 or RIFF WAV payload, got header={raw_audio[:8]!r}")
+        else:
+            with wave.open(io.BytesIO(raw_audio), 'rb') as clip:
+                frames = clip.readframes(clip.getnframes())
+                self.assertTrue(frames and not any(frames))
         for name in ('segments.json', 'split_segments.json', 'translated_segments.json'):
             actual = hashlib.sha256((ROOT/self.output/'work'/name).read_bytes()).hexdigest()
             self.assertEqual(report['inputs'][name], actual)

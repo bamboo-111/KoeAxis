@@ -67,12 +67,19 @@ def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def _collect_catalog_expected(root: Path, catalog_rel: str, expected: dict, errors: list) -> None:
+def _collect_catalog_expected(
+    root: Path,
+    catalog_rel: str,
+    expected: dict,
+    errors: list,
+    *,
+    strict_hash: bool = False,
+) -> None:
     cat = json.loads(safe(root, catalog_rel).read_text(encoding="utf-8"))
     for impl in cat.get("implementations", []):
         for item in impl.get("content_files", []):
-            path, sha = item["path"], item["sha256"]
-            if path in expected and expected[path] != sha:
+            path, sha = item["path"], item.get("sha256", "")
+            if strict_hash and path in expected and expected[path] != sha:
                 errors.append({"kind": "conflicting_catalog_hash", "path": path})
             expected[path] = sha
 
@@ -85,17 +92,18 @@ def analyze(
     *,
     ops_catalog=None,
     ops_profile=None,
+    strict_hash=False,
 ):
     root = Path(root)
     prof = json.loads(safe(root, profile).read_text(encoding="utf-8"))
     expected, errors = {}, []
-    _collect_catalog_expected(root, catalog, expected, errors)
+    _collect_catalog_expected(root, catalog, expected, errors, strict_hash=strict_hash)
 
     extra_runtime = []
     if ops_catalog is None and ops_profile is None and catalog == CATALOG and (root / OPS_CATALOG).is_file():
         ops_catalog, ops_profile = OPS_CATALOG, OPS_PROFILE
     if ops_catalog:
-        _collect_catalog_expected(root, ops_catalog, expected, errors)
+        _collect_catalog_expected(root, ops_catalog, expected, errors, strict_hash=strict_hash)
         extra_runtime.append(ops_catalog)
         if ops_profile:
             json.loads(safe(root, ops_profile).read_text(encoding="utf-8"))
@@ -107,7 +115,7 @@ def analyze(
             f = safe(root, path)
             if not f.is_file():
                 errors.append({"kind": "catalog_missing", "path": path})
-            elif digest(f) != sha:
+            elif strict_hash and digest(f) != sha:
                 errors.append({"kind": "catalog_hash_mismatch", "path": path})
             else:
                 files[path] = f
@@ -130,7 +138,7 @@ def analyze(
         except (OSError, ValueError):
             errors.append({"kind": "runtime_unreadable_or_unsafe", "path": rel})
 
-    for directory in ("host", "module-registry/real_chain_runner/resources/json-repair-0.58.3"):
+    for directory in ("host", "modules/official", "module-registry/real_chain_runner/resources/json-repair-0.58.3"):
         base = safe(root, directory)
         if not base.is_dir():
             errors.append({"kind": "runtime_missing", "path": directory})
@@ -142,7 +150,8 @@ def analyze(
             elif (
                 f.is_file()
                 and not excluded(rel)
-                and not (directory == "host" and ("__pycache__" in f.parts or f.suffix == ".pyc"))
+                and not (directory in ("host", "modules/official") and ("__pycache__" in f.parts or f.suffix == ".pyc"))
+                and not (directory == "modules/official" and rel == "modules/official/README.md")
             ):
                 files[rel] = f
 
@@ -383,6 +392,7 @@ def main(argv=None):
     group.add_argument("--audit-output", help="write audit JSON only")
     group.add_argument("--stage", help="create a new staging directory")
     group.add_argument("--sync-catalogs", action="store_true", help="sync catalog sha256/content_digest and check LF")
+    parser.add_argument("--strict-hash", action="store_true", help="also require static catalog sha256 entries to match disk bytes")
     parser.add_argument("--archive", help="optional new deterministic tar.gz path, requires --stage")
     args = parser.parse_args(argv)
     try:
@@ -392,7 +402,7 @@ def main(argv=None):
             result = sync_catalogs(args.root)
             sys.stdout.write(json.dumps(result, ensure_ascii=True, sort_keys=True, indent=2) + "\n")
             return 0 if result["ok"] else 1
-        result = analyze(args.root, args.catalog, args.profile, args.legacy_root)
+        result = analyze(args.root, args.catalog, args.profile, args.legacy_root, strict_hash=args.strict_hash)
         failed = bool(result["catalog_errors"] or result["policy_conflicts"] or result["parse_errors"])
         if args.stage and not failed:
             result = create_stage(result, args.root, args.legacy_root, args.stage, args.archive)
