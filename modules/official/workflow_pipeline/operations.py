@@ -893,7 +893,7 @@ def _run_attempt(
             raise ModuleError("StageIncomplete", "translate")
         tr_out = _reported_path(translate, output)
         _copy(tr_out, work / "translated_segments.json", output)
-        if (tr_out.parent / "auto_glossary.csv").is_file():
+        if (tr_out.parent / "auto_glossary.csv").is_file() and not (work / "auto_glossary.csv").is_file():
             _copy(tr_out.parent / "auto_glossary.csv", work / "auto_glossary.csv", output)
         mark("stage.translate", [tr_out, work / "translated_segments.json"])
 

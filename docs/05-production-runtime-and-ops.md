@@ -34,7 +34,7 @@
   - [`modules/official/observe/`](../modules/official/observe)：`/proc` 内存采样与进度快照；
   - [`modules/official/distribution/`](../modules/official/distribution)：基于 `host/`、`modules/official/` 与注册清单的无例外发布闭包打包；日常 `--check` 校验路径闭包、零 `temporary`/`legacy` 泄漏与语法解析，打包 `--stage` / `--archive` 时现场计算实时 SHA-256 写入 `manifest.json`（如需额外校验静态 Catalog 逐文件哈希，传 `--strict-hash`）。
 - **容器与依赖真源**：[`deploy/server/requirements-server.txt`](../deploy/server/requirements-server.txt) 为 Linux 服务端 Python 依赖唯一真源，[`deploy/server/Dockerfile`](../deploy/server/Dockerfile) 直接通过 `pip install -r` 复用，避免依赖漂移。
-- **未闭环检查点**：`SERVER-P8B-001`（[`docs/archive/316`](archive/316-server-p8b-linux-resource-pack.md)）仍待连接目标 Linux 服务器采集实机逐文件哈希以完成 Linux `resource_pack` 验证。
+- **实机 Linux 闭环检查点（`SERVER-P8B-001`）**：已于 2026-12-18 在 `vps1`（Debian 13 / Python 3.12.16）完成只读实机校验：`resource-pack-312-linux.json` 全部 **23 个发行版 / 4,308 个文件**逐文件 SHA-256 与 `Host 0.2.0` 24 模块正式绑定全部通过，`requirements-server.txt` 37/37 锁定依赖零偏差（详见 [`docs/08-eval-log.md`](08-eval-log.md)）。
 
 ## 4. 冻结质量门与汇报口径
 

@@ -50,4 +50,4 @@
 - **硬红线**：
   1. 用户本地未提交的 4 个规格文件 [`ledger/module-specs/modules/stage.audio_review.md`](../ledger/module-specs/modules/stage.audio_review.md)、[`stage.correct.md`](../ledger/module-specs/modules/stage.correct.md)、[`stage.text_review.md`](../ledger/module-specs/modules/stage.text_review.md)、[`stage.translate.md`](../ledger/module-specs/modules/stage.translate.md) 严禁修改、暂存或删除；
   2. 未经用户明确授权，不运行真实网络/大模型/GPU/MFA，不自动提交或推送远端代码。
-- **未决事项（沿用既有登记，不自行推定）**：在线 LLM 允许误差（D01）、两处路径字段差异协议（D02）、文本能力命名与旧默认绑定（D04）、管理豁免封闭清单最终 ID 集合、正式晋升审批权限与自动化策略；另 `SERVER-P8B-001` 仍待实机 Linux 资源包校验闭环。
+- **未决事项（沿用既有登记，不自行推定）**：在线 LLM 允许误差（D01）、两处路径字段差异协议（D02）、文本能力命名与旧默认绑定（D04）、管理豁免封闭清单最终 ID 集合、正式晋升审批权限与自动化策略。（注：`SERVER-P8B-001` 已于 2026-12-18 在 `vps1` 实机完成 23 发行版 / 4,308 文件逐文件哈希与 24 模块正式绑定校验闭环，详见 [`docs/08-eval-log.md`](08-eval-log.md)。）

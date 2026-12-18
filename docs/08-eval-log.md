@@ -2,6 +2,18 @@
 
 > 本文承接原 `docs/00-status.md` 中的逐期实验与线上回归评估记录，保持 `00-status.md` 作为精炼单页导航。仅记录已完成并核验的事实，不替代冻结质量门结论。
 
+## 2026-12-18：SERVER-P8B-001 实机 Linux 闭环、跨节目泛化基线与 P0 缺陷修复
+
+- **`SERVER-P8B-001` 实机 Linux 校验闭环（`vps1` Debian 13 / Python 3.12.16）**：
+  - 在目标 Linux 服务器（`vps1`，`/opt/koeaxis/mamba/envs/chain/bin/python`）纯只读实测校验 [`resource-pack-312-linux.json`](../module-registry/real_chain_runner/resource-pack-312-linux.json)（本地与线上逐字节一致，SHA-256 `3834cae39f19bf9a...`）：全部 **23 个发行版、4,308 个文件**逐文件哈希通过 `verify_resource_pack()`；
+  - `contracts-real-chain-runner-312-linux.json`（`ae04f972fc0c8bf7...`）与 `plan-entry-312-linux.json`（`60d0ab073b074ec9...`）本地与线上逐字节一致，`Host 0.2.0` 在 Linux 实机成功装载全部 **24 个 `official` 模块绑定**；
+  - [`deploy/server/requirements-server.txt`](../deploy/server/requirements-server.txt) 全部 **37/37** 项锁定依赖与实机零偏差，`torch 2.11.0+cpu`、`torchaudio 2.11.0+cpu`、`qwen-asr 0.0.6`、`elevenlabs 2.82.0`、`json-repair 0.58.3` 隔离包、`MFA 3.4.0` 与 `ffmpeg 9.0.2` 均实测就绪。
+- **跨节目无预设泛化实测暴露并修复 P0 缺陷**：
+  - 首次在 12 阶段生产链上以 `content_context=""` + `KOEAXIS_GLOSSARY=none` + 空 `memory` 触发自动词表路径时，暴露出 [`workflow_pipeline/operations.py`](../modules/official/workflow_pipeline/operations.py) 第 896 行无条件 `_copy(tr_out.parent / "auto_glossary.csv", work / "auto_glossary.csv")` 与 `stage.translate` 已落盘镜像冲突导致必现 `ArtifactExists` 崩溃；已补齐 `and not (work / "auto_glossary.csv").is_file()` 保护及回归单测。
+- **跨节目泛化基线（零 `togeradi-v1` 预设、零手工词表、开放集 `KOEAXIS_ALLOW_OTHERS=1`、单轨 Qwen Cloud `filetrans`）**：
+  - **样本 A — 电视外景综艺《市町村てくてく散歩》第 186 回「柏市」（`14.0 min`，`EVAL-GENERAL-TEKUTEKU-186`）**：全链耗时 `319.6s`，质量门 **`9 PASS / 3 WARN / 0 FAIL`**；自动词表提取 7 条专名（含 `市町村テクテク散歩`、`TTC吉田記念テニス研修センター`、`朱李`、`夕莉`、`平野由里`）；ASS 共 309 句（Layer 0 302 / Layer 1 7，`<500ms` 仅 1 条 `490ms`），说话人分布 `5.朱李(130)` / `2.夕莉(60)` / `others(118)`，未出席成员 **0 误判**；对比 220 条双语参考 SRT，覆盖率 **219/220（99.5%）**、日文全流 CER **15.38%**、起止中位绝对误差 `270ms / 310ms`。
+  - **样本 C — 展馆实拍《特别企划展》潜入报告（`5.3 min`，`EVAL-GENERAL-EXHIBITION-002`，续跑复用前 6 阶段）**：质量门 **`9 PASS / 3 WARN / 0 FAIL`**；自动词表提取 6 条专名（含 `アニメ東京ステーション`、`ガールズバンドクライ`、`ニナ`）；ASS 共 167 句（Layer 0 154 / Layer 1 13，`<500ms` 仅 1 条 `440ms`），说话人分布 `1.理名(61)` / `2.夕莉(53)` / `5.朱李(35)` / `others(17)`，未出席成员 **0 误判**；对比 139 条人工精校对话 ASS，覆盖率 **139/139（100.0%）**、日文全流 CER **19.28%**、起止中位绝对误差 `230ms / 200ms`。
+
 ## 2026-12-17：自动词表、音乐守卫、零量化提速与工程治理
 
 - **自动词表与音乐/尾句防线（`4b265231`）**：新增 `resources_llm/glossary.py` 自动词表提取与快照回退、歌曲片段检测与开放集说话人声纹误判抑制、开放集热点窗口与尾部截断恢复（`stage_prepare/segmenter.py`、`provider_asr_cloud/operations.py`）以及服务端路由并发覆写与 `cpu_loader` 哈希缓存扩展目录。

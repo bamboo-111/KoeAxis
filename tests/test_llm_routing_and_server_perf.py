@@ -801,6 +801,15 @@ class ArchitectureBoundaryTests(unittest.TestCase):
                 dfs(pkg, [pkg])
         self.assertEqual(cycles, [], f"Cyclic package imports found in modules/official: {cycles}")
 
+    def test_workflow_pipeline_auto_glossary_copy_guards_existing_mirror(self):
+        # Regression: stage.translate mirrors auto_glossary.csv into work/ directly;
+        # workflow_pipeline must guard its copy check so fresh runs never raise ArtifactExists.
+        src = (ROOT / "modules/official/workflow_pipeline/operations.py").read_text(encoding="utf-8")
+        self.assertIn(
+            'if (tr_out.parent / "auto_glossary.csv").is_file() and not (work / "auto_glossary.csv").is_file():',
+            src,
+        )
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
