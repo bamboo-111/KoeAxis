@@ -15,7 +15,7 @@ from pathlib import Path
 
 from modules.official.observe import progress_snapshot as ps
 from modules.official.service_jobs import jobconfig as jc
-from modules.official.service_jobs.downloads import render_export_bytes
+from modules.official.service_jobs.downloads import render_export_bytes, resolve_export_payload
 from modules.official.service_jobs.auth_store import AuthStore
 from modules.official.service_jobs.llm_routes_store import LlmRoutesStore
 
@@ -500,10 +500,11 @@ class App:
                         continue
                     shutil.copy2(f, self.cache / f.name)
 
-    def cleanup(self):
+    def cleanup(self, *, orphan_ttl_s=None):
         now = time.time()
+        all_jobs = self.all_jobs()
         jobs = sorted(
-            (j for j in self.all_jobs() if j["state"] in FINISHED),
+            (j for j in all_jobs if j["state"] in FINISHED),
             key=lambda j: j["finished"] or 0,
         )
         for job in jobs[: -self.keep] if self.keep else jobs:
@@ -517,6 +518,26 @@ class App:
                             p.unlink(missing_ok=True)
                 shutil.rmtree(self.root / (job["run_dir"] + ".prev"), ignore_errors=True)
                 shutil.rmtree(self.uploads / job["media_upload"], ignore_errors=True)
+        # Reclaim orphan upload directories (abandoned uploads or interrupted enrollment builds).
+        referenced = {j.get("media_upload") for j in self.all_jobs() if j.get("media_upload")}
+        eff_orphan_ttl = (
+            float(orphan_ttl_s)
+            if orphan_ttl_s is not None
+            else (min(float(self.ttl), 7200.0) if self.ttl > 0 else 7200.0)
+        )
+        if self.uploads.is_dir():
+            for udir in self.uploads.iterdir():
+                if not udir.is_dir() or udir.is_symlink() or udir.name in referenced:
+                    continue
+                try:
+                    mtimes = [udir.stat().st_mtime]
+                    for child in udir.iterdir():
+                        mtimes.append(child.stat().st_mtime)
+                    newest = max(mtimes)
+                except OSError:
+                    continue
+                if newest + eff_orphan_ttl < now:
+                    shutil.rmtree(udir, ignore_errors=True)
 
     def view(self, job):
         view = {
@@ -620,22 +641,22 @@ class App:
         )
         return snap
 
-    def export_result(self, job, file_key, *, lang="bilingual", audio_mode="full"):
+    def export_result_payload(self, job, file_key, *, lang="bilingual", audio_mode="full"):
         if file_key not in RESULT_FILES:
             raise FileNotFoundError("result_not_found")
         if file_key == "review_bundle":
             norm_audio = str(audio_mode or "full").strip().lower()
             try:
-                data, suffix = render_export_bytes(
+                payload, suffix = resolve_export_payload(
                     self.root / job["run_dir"], file_key, audio_mode=norm_audio
                 )
             except ValueError as exc:
                 raise jc.OptionError(str(exc)) from None
             tag = "-lite" if norm_audio == "none" else ""
-            return data, f"review-bundle-{job['id']}{tag}{suffix}"
+            return payload, f"review-bundle-{job['id']}{tag}{suffix}"
         norm_lang = str(lang or "bilingual").strip().lower()
         try:
-            data, suffix = render_export_bytes(self.root / job["run_dir"], file_key, lang=norm_lang)
+            payload, suffix = resolve_export_payload(self.root / job["run_dir"], file_key, lang=norm_lang)
         except ValueError as exc:
             raise jc.OptionError(str(exc)) from None
         filename = (
@@ -643,7 +664,11 @@ class App:
             if norm_lang == "bilingual"
             else f"subtitles-{job['id']}-{norm_lang}{suffix}"
         )
-        return data, filename
+        return payload, filename
+
+    def export_result(self, job, file_key, *, lang="bilingual", audio_mode="full"):
+        payload, filename = self.export_result_payload(job, file_key, lang=lang, audio_mode=audio_mode)
+        return (payload.read_bytes() if isinstance(payload, Path) else payload), filename
 
     def build_enrollment(self, body, *, runner=None):
         if not isinstance(body, dict):
@@ -680,20 +705,21 @@ class App:
                 used_uploads.append(udir)
             members_clips[speaker] = clips
 
-        tpl = self.template()["config"]
-        tpl_enroll = str(tpl.get("enrollment") or "")
-        weights = str(tpl.get("weights") or "")
-        device = str(tpl.get("device") or "cpu")
-        if not tpl_enroll or not Path(tpl_enroll).is_file():
-            raise jc.OptionError("template_enrollment_missing")
-        if not weights or not Path(weights).is_file():
-            raise jc.OptionError("speaker_weights_missing")
-
-        tmp_dir = self.web / ("enroll-build-" + secrets.token_hex(4))
-        tmp_dir.mkdir(parents=True, exist_ok=True)
-        stage_out = tmp_dir / safe
-        spec_path = tmp_dir / "spec.json"
+        tmp_dir = None
         try:
+            tpl = self.template()["config"]
+            tpl_enroll = str(tpl.get("enrollment") or "")
+            weights = str(tpl.get("weights") or "")
+            device = str(tpl.get("device") or "cpu")
+            if not tpl_enroll or not Path(tpl_enroll).is_file():
+                raise jc.OptionError("template_enrollment_missing")
+            if not weights or not Path(weights).is_file():
+                raise jc.OptionError("speaker_weights_missing")
+
+            tmp_dir = self.web / ("enroll-build-" + secrets.token_hex(4))
+            tmp_dir.mkdir(parents=True, exist_ok=True)
+            stage_out = tmp_dir / safe
+            spec_path = tmp_dir / "spec.json"
             spec = {
                 "template": tpl_enroll,
                 "weights": weights,
@@ -728,7 +754,8 @@ class App:
             info = jc.validate_enrollment(jc.load_json(stage_out), self.default_enrollment())
             os.replace(stage_out, dest)
         finally:
-            shutil.rmtree(tmp_dir, ignore_errors=True)
-        for udir in used_uploads:
-            shutil.rmtree(udir, ignore_errors=True)
+            if tmp_dir is not None:
+                shutil.rmtree(tmp_dir, ignore_errors=True)
+            for udir in used_uploads:
+                shutil.rmtree(udir, ignore_errors=True)
         return {"name": dest.name, "label": dest.name, **info}

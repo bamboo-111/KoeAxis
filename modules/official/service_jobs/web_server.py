@@ -1,4 +1,8 @@
-"""KoeAxis WebUI backend: stdlib HTTP/TLS entrypoint backed by official `service_jobs`."""
+"""KoeAxis WebUI backend: stdlib HTTP/TLS entrypoint backed by official `service_jobs`.
+
+Access model: trusted small-team shared workspace — any authenticated member can view and
+operate shared jobs; only `admin` can manage invite codes and LLM routing credentials.
+"""
 import argparse
 import hmac
 import json
@@ -40,6 +44,23 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         pass
 
+    def send_file(self, code, path, ctype="application/octet-stream", extra=None):
+        size = path.stat().st_size
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(size))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        for k, v in (extra or {}).items():
+            self.send_header(k, v)
+        self.end_headers()
+        with path.open("rb") as fh:
+            while True:
+                chunk = fh.read(65536)
+                if not chunk:
+                    break
+                self.wfile.write(chunk)
+
     def send(self, code, body, ctype="application/json; charset=utf-8", extra=None):
         data = body if isinstance(body, bytes) else json.dumps(body, ensure_ascii=False).encode("utf-8")
         self.send_response(code)
@@ -80,6 +101,10 @@ class Handler(BaseHTTPRequestHandler):
         query = urllib.parse.parse_qs(url.query)
         if method == "GET" and url.path in ("/", "/index.html"):
             return self.send(200, (HERE / "index.html").read_bytes(), "text/html; charset=utf-8")
+        if method == "GET" and url.path == "/app.css":
+            return self.send(200, (HERE / "app.css").read_bytes(), "text/css; charset=utf-8")
+        if method == "GET" and url.path == "/app.js":
+            return self.send(200, (HERE / "app.js").read_bytes(), "text/javascript; charset=utf-8")
         if method == "GET" and url.path == "/koeaxis-progress.js":
             return self.send(200, (HERE / "koeaxis-progress.js").read_bytes(), "text/javascript; charset=utf-8")
         if parts[0] != "api":
@@ -204,16 +229,14 @@ class Handler(BaseHTTPRequestHandler):
                     if job["state"] != "completed" or key not in RESULT_FILES:
                         return self.send(404, {"error": "result_not_found"})
                     try:
-                        data, filename = app.export_result(job, key, lang=lang, audio_mode=audio)
+                        payload, filename = app.export_result_payload(job, key, lang=lang, audio_mode=audio)
                     except FileNotFoundError:
                         return self.send(404, {"error": "result_not_found"})
                     ctype = "application/zip" if key == "review_bundle" else "application/octet-stream"
-                    return self.send(
-                        200,
-                        data,
-                        ctype,
-                        {"Content-Disposition": f'attachment; filename="{filename}"'},
-                    )
+                    headers = {"Content-Disposition": f'attachment; filename="{filename}"'}
+                    if isinstance(payload, Path):
+                        return self.send_file(200, payload, ctype, headers)
+                    return self.send(200, payload, ctype, headers)
                 if method == "POST" and action == "cancel":
                     return self.send(200, app.view(app.cancel(parts[2])))
                 if method == "POST" and action == "retry":
@@ -255,7 +278,11 @@ class _TLSServer(ThreadingHTTPServer):
         return sock, addr
 
     def handle_error(self, request, client_address):
-        pass
+        exc = sys.exc_info()[1]
+        if isinstance(exc, (BrokenPipeError, ConnectionResetError, TimeoutError, EOFError)):
+            return
+        peer = client_address[0] if isinstance(client_address, tuple) and client_address else "unknown"
+        print(f"[koeaxis-webui] request error from {peer}: {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
 
 
 def make_server(app, host="127.0.0.1", port=8787, tls_cert=None, tls_key=None):

@@ -29,7 +29,14 @@ def _legacy_ass_language(data: bytes, lang: str) -> bytes:
     return "".join(lines).encode("utf-8")
 
 
-def render_export_bytes(run_dir: Path, file_key: str, *, lang: str = "bilingual", audio_mode: str = "full") -> tuple[bytes, str]:
+def resolve_export_payload(
+    run_dir: Path,
+    file_key: str,
+    *,
+    lang: str = "bilingual",
+    audio_mode: str = "full",
+) -> tuple[Path | bytes, str]:
+    """Return an on-disk Path for zero-copy streaming when available, else rendered bytes."""
     work = run_dir / "work"
     export = work / "export"
     if file_key == "review_bundle":
@@ -43,7 +50,7 @@ def render_export_bytes(run_dir: Path, file_key: str, *, lang: str = "bilingual"
             sources = (export / "subtitles.ass", work / "subtitles.ass", work / "normalized_segments.json",
                        work / "project.json", export / "review_glossary.csv")
             if not any(p.is_file() and p.stat().st_mtime_ns > stamp for p in sources):
-                return cached.read_bytes(), ".zip"
+                return cached, ".zip"
         return build_review_bundle_zip(run_dir, audio_mode=audio_mode), ".zip"
 
     from modules.official.common.asr_data import ASRData, VALID_LANGUAGE_MODES
@@ -60,11 +67,16 @@ def render_export_bytes(run_dir: Path, file_key: str, *, lang: str = "bilingual"
     if not base.is_file():
         raise FileNotFoundError(base)
     if lang == "bilingual":
-        return base.read_bytes(), base.suffix
+        return base, base.suffix
     sibling = export / f"subtitles.{lang}{base.suffix}"
     if sibling.is_file() and file_key != "normalized_srt":
-        return sibling.read_bytes(), base.suffix
+        return sibling, base.suffix
     if file_key == "ass":
         return _legacy_ass_language(base.read_bytes(), lang), ".ass"
     asr = ASRData.from_subtitle_file(str(base))
     return asr.to_srt(language_mode=lang).encode("utf-8"), ".srt"
+
+
+def render_export_bytes(run_dir: Path, file_key: str, *, lang: str = "bilingual", audio_mode: str = "full") -> tuple[bytes, str]:
+    payload, suffix = resolve_export_payload(run_dir, file_key, lang=lang, audio_mode=audio_mode)
+    return (payload.read_bytes() if isinstance(payload, Path) else payload), suffix

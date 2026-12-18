@@ -409,11 +409,15 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(st_bad, 400)
 
         st_html, html_bytes = self.e.call("GET", "/", token=None)
-        self.assertEqual(st_html, 200)
-        self.assertNotIn(b"view-review", html_bytes)
-        self.assertIn(b"dl-lang", html_bytes)
-        self.assertNotIn(b' data-a="review"', html_bytes)
-        self.assertIn(b"review_bundle", html_bytes)
+        st_css, css_bytes = self.e.call("GET", "/app.css", token=None)
+        st_js, js_bytes = self.e.call("GET", "/app.js", token=None)
+        self.assertEqual((st_html, st_css, st_js), (200, 200, 200))
+        self.assertTrue(css_bytes)
+        ui_bundle = html_bytes + b"\n" + js_bytes
+        self.assertNotIn(b"view-review", ui_bundle)
+        self.assertIn(b"dl-lang", ui_bundle)
+        self.assertNotIn(b' data-a="review"', ui_bundle)
+        self.assertIn(b"review_bundle", ui_bundle)
 
         import io
         import zipfile
@@ -428,8 +432,8 @@ class ServerTests(unittest.TestCase):
         st_bad_audio, _ = self.e.call("GET", f"/api/jobs/{job['id']}/result?file=review_bundle&audio=invalid")
         self.assertEqual(st_bad_audio, 400)
 
-        self.assertIn(b"llmRoutesBox", html_bytes)
-        self.assertIn(b"/admin/llm-routes", html_bytes)
+        self.assertIn(b"llmRoutesBox", ui_bundle)
+        self.assertIn(b"/admin/llm-routes", ui_bundle)
 
         # Admin-only LLM route configuration + masked reads + test endpoint + hot env injection
         import os
@@ -454,7 +458,7 @@ class ServerTests(unittest.TestCase):
 
         fake_srv_env = {
             "GEMINI_API_KEY": "relay-secret-abcdef1234",
-            "GEMINI_BASE_URL": "https://113.20.8.48",
+            "GEMINI_BASE_URL": "https://198.51.100.48",
             "GEMINI_MODEL": "gemini-4-hydrogen-xhigh",
             "GEMINI_CONCURRENCY": "4",
         }
@@ -462,7 +466,7 @@ class ServerTests(unittest.TestCase):
             st_r, body_r = self.e.jcall("GET", "/api/admin/llm-routes")
             self.assertEqual(st_r, 200)
             self.assertTrue(body_r["server_relay"]["detected"])
-            self.assertEqual(body_r["server_relay"]["host"], "113.20.8.48")
+            self.assertEqual(body_r["server_relay"]["host"], "198.51.100.48")
             self.assertNotIn("abcdef1234", json.dumps(body_r))
 
             st_u, body_u = self.e.jcall(
@@ -517,6 +521,42 @@ class ServerTests(unittest.TestCase):
                 self.assertEqual(st_t, 200)
                 self.assertTrue(body_t["aistudio"]["ok"])
                 self.assertTrue(body_t["relay"]["ok"])
+
+    def test_orphan_uploads_and_failed_enrollment_cleanup_and_streaming(self):
+        # 1. Orphan upload older than orphan_ttl_s is reclaimed while fresh upload stays intact
+        orphan_id = self.e.upload_media("orphan.wav", b"orphan-bytes")
+        fresh_id = self.e.upload_media("fresh.wav", b"fresh-bytes")
+        orphan_dir = self.e.app.uploads / orphan_id
+        old_ts = time.time() - 10_000
+        for p in [orphan_dir, *orphan_dir.iterdir()]:
+            os.utime(p, (old_ts, old_ts))
+        self.e.app.cleanup(orphan_ttl_s=3600)
+        self.assertFalse(orphan_dir.exists())
+        self.assertTrue((self.e.app.uploads / fresh_id).is_dir())
+
+        # 2. Failed build_enrollment still cleans up its uploaded speaker sample in finally
+        clip_id = self.e.upload_media("clip.wav", b"bad-sample")
+        self.assertTrue((self.e.app.uploads / clip_id).is_dir())
+        with self.assertRaises(server.jc.OptionError):
+            self.e.app.build_enrollment(
+                {"name": "fail-enr.json", "members": [{"speaker": "理名", "upload_ids": [clip_id]}]},
+                runner=lambda _spec, _out, _dev: type("P", (), {"returncode": 1})(),
+            )
+        self.assertFalse((self.e.app.uploads / clip_id).exists())
+
+        # 3. Cached review_bundle.zip is resolved as Path for zero-copy streaming download
+        st_c, job = self.e.jcall("POST", "/api/jobs", {"media_upload": fresh_id, "confirm_cost": True})
+        self.assertEqual(st_c, 200, job)
+        self.e.wait(job["id"], {"completed"})
+        cached_zip = self.e.root / self.e.app.load(job["id"])["run_dir"] / "work/export/review_bundle.zip"
+        cached_zip.parent.mkdir(parents=True, exist_ok=True)
+        cached_zip.write_bytes(b"PK\x05\x06" + b"\x00" * 18)
+        payload, fname = self.e.app.export_result_payload(self.e.app.load(job["id"]), "review_bundle", audio_mode="full")
+        self.assertIsInstance(payload, Path)
+        self.assertTrue(fname.endswith(".zip"))
+        st, raw = self.e.call("GET", f"/api/jobs/{job['id']}/result?file=review_bundle&audio=full")
+        self.assertEqual(st, 200)
+        self.assertEqual(raw, cached_zip.read_bytes())
 
 
 if __name__ == "__main__":
