@@ -11,6 +11,7 @@ import re
 import sys
 import tarfile
 from pathlib import Path, PurePosixPath
+from typing import Any
 
 ROOT = Path(__file__).resolve().parents[3]
 CATALOG = "module-registry/real_chain_runner/catalog-real-chain-runner-312.json"
@@ -213,16 +214,27 @@ def analyze(
         "qwen-asr": "qwen_asr",
         "typing-extensions": "typing_extensions",
         "unidic-lite": "unidic_lite",
+        "pyyaml": "yaml",
+        "onnx2torch-py313": "onnx2torch",
     }
+
+    def _dist_name(spec):
+        head = spec.split(";", 1)[0].split("@", 1)[0].strip()
+        head = head.split("[", 1)[0].strip()
+        return re.split(r"\s*(?:===|==|!=|<=|>=|~=|==|<|>)", head, maxsplit=1)[0].strip()
+
     observed = {s.split(".")[0] for s in imports}
-    comparison = [
-        {
-            "requirement": req,
-            "mapped_import": aliases.get(req.lower(), req.replace("-", "_")),
-            "direct_import_observed": aliases.get(req.lower(), req.replace("-", "_")) in observed,
-        }
-        for req in requirements
-    ]
+    comparison = []
+    for req in requirements:
+        dist = _dist_name(req)
+        mapped = aliases.get(dist.lower(), dist.lower().replace("-", "_"))
+        comparison.append(
+            {
+                "requirement": req,
+                "mapped_import": mapped,
+                "direct_import_observed": mapped in observed,
+            }
+        )
     entries = [
         {"path": key, "bytes": f.stat().st_size, "sha256": digest(f), "scope": "workspace"}
         for key, f in sorted(files.items())

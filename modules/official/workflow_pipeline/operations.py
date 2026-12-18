@@ -10,6 +10,7 @@ import shutil
 import time
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
 
 from host.contracts import ModuleError, artifact, ref, returned
 from modules.official.common.stage_runtime import has_declared_call

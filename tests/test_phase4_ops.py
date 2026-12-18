@@ -320,6 +320,24 @@ class Phase4OpsTests(unittest.TestCase):
             )
             self.assertNotIn(b"\r\n", cat_path.read_bytes())
 
+    def test_release_candidate_parses_pinned_requirements_and_host_has_no_temporary_import(self):
+        import ast
+
+        cand = release_builder.analyze(ROOT)
+        by_req = {row["mapped_import"]: row for row in cand["requirements_comparison"]}
+        for pkg in ("numpy", "httpx", "soundfile", "requests", "orjson", "filelock"):
+            self.assertIn(pkg, by_req)
+            self.assertTrue(by_req[pkg]["direct_import_observed"], f"expected {pkg} observed")
+        self.assertIn("yaml", by_req)
+
+        tree = ast.parse((ROOT / "host/runtime.py").read_text(encoding="utf-8"))
+        temp_imports = [
+            node.module
+            for node in ast.walk(tree)
+            if isinstance(node, ast.ImportFrom) and (node.module or "").startswith("modules.temporary")
+        ]
+        self.assertEqual(temp_imports, [])
+
 
 if __name__ == "__main__":
     unittest.main()

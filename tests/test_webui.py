@@ -558,6 +558,24 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(st, 200)
         self.assertEqual(raw, cached_zip.read_bytes())
 
+    def test_content_disposition_and_unhandled_500_json_fallback(self):
+        from unittest import mock
+
+        self.assertEqual(
+            server._content_disposition("ep54.zh.srt"),
+            'attachment; filename="ep54.zh.srt"',
+        )
+        zh_header = server._content_disposition('第54期 "精校"\n.ass')
+        self.assertIn("filename*=UTF-8''", zh_header)
+        self.assertNotIn("\n", zh_header)
+        self.assertNotIn("\r", zh_header)
+
+        with mock.patch.object(self.e.app, "options", side_effect=RuntimeError("boom-secret-detail")):
+            st, body = self.e.jcall("GET", "/api/options")
+        self.assertEqual(st, 500)
+        self.assertEqual(body, {"error": "internal_error"})
+        self.assertNotIn("boom-secret-detail", json.dumps(body))
+
 
 if __name__ == "__main__":
     unittest.main()

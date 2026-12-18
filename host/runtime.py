@@ -734,15 +734,11 @@ class Host:
             ):
                 raise ModuleError("PermissionDenied", "invalid or secret stage_worker env_overrides")
         official_worker = self.project / "modules" / "official" / "resource_runtime" / "stage_worker.py"
-        if official_worker.is_file():
-            from modules.official.resource_runtime.stage_process import _Process
-            try:
-                return _Process(env_overrides=env_overrides, worker_script=official_worker)
-            except ValueError as exc:
-                raise ModuleError("PermissionDenied", str(exc)) from None
-        from modules.temporary.real_chain_runner.stage_process import _Process
+        if not official_worker.is_file():
+            raise ModuleError("MissingArtifact", "official stage_worker.py missing")
+        from modules.official.resource_runtime.stage_process import _Process
         try:
-            return _Process(env_overrides=env_overrides)
+            return _Process(env_overrides=env_overrides, worker_script=official_worker)
         except ValueError as exc:
             raise ModuleError("PermissionDenied", str(exc)) from None
 
@@ -756,21 +752,10 @@ class Host:
         payload = arguments.get("payload", {})
         if type(payload) is not dict:
             raise ModuleError("InvalidConfig", "stage_worker payload must be an object")
-        died_types = []
-        try:
-            from modules.official.resource_runtime.stage_process import WorkerDied as OfficialWorkerDied
-            died_types.append(OfficialWorkerDied)
-        except ImportError:
-            pass
-        try:
-            from modules.temporary.real_chain_runner.stage_process import WorkerDied as LegacyWorkerDied
-            died_types.append(LegacyWorkerDied)
-        except ImportError:
-            pass
-        worker_died = tuple(died_types)
+        from modules.official.resource_runtime.stage_process import WorkerDied
         try:
             return worker.call_raw(op, **payload)
-        except worker_died as exc:
+        except WorkerDied as exc:
             raise ModuleError("WorkerDied", str(exc), legacy_identity="stage_worker") from None
 
     @staticmethod

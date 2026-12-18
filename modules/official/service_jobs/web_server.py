@@ -30,6 +30,15 @@ from modules.official.service_jobs.jobs_service import (
 HERE = Path(__file__).resolve().parent
 
 
+def _content_disposition(filename: str) -> str:
+    cleaned = filename.replace("\r", "").replace("\n", "").replace('"', "_").replace("\\", "_")
+    ascii_fallback = "".join(ch if 32 <= ord(ch) < 127 else "_" for ch in cleaned).strip() or "download"
+    if cleaned == ascii_fallback:
+        return f'attachment; filename="{ascii_fallback}"'
+    encoded = urllib.parse.quote(cleaned, safe="")
+    return f"attachment; filename=\"{ascii_fallback}\"; filename*=UTF-8''{encoded}"
+
+
 class Handler(BaseHTTPRequestHandler):
     app = None
     server_version = "KoeAxisWebUI"
@@ -233,7 +242,7 @@ class Handler(BaseHTTPRequestHandler):
                     except FileNotFoundError:
                         return self.send(404, {"error": "result_not_found"})
                     ctype = "application/zip" if key == "review_bundle" else "application/octet-stream"
-                    headers = {"Content-Disposition": f'attachment; filename="{filename}"'}
+                    headers = {"Content-Disposition": _content_disposition(filename)}
                     if isinstance(payload, Path):
                         return self.send_file(200, payload, ctype, headers)
                     return self.send(200, payload, ctype, headers)
@@ -252,6 +261,12 @@ class Handler(BaseHTTPRequestHandler):
         except (ValueError, KeyError, TypeError) as exc:
             code = str(exc) if isinstance(exc, jc.OptionError) else "bad_request"
             return self.send(400, {"error": code})
+        except (BrokenPipeError, ConnectionResetError):
+            raise
+        except Exception as exc:
+            peer = self.client_address[0] if isinstance(self.client_address, tuple) and self.client_address else "unknown"
+            print(f"[koeaxis-webui] unhandled error from {peer}: {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
+            return self.send(500, {"error": "internal_error"})
 
     def do_GET(self):
         self.route("GET")
