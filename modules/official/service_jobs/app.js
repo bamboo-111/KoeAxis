@@ -205,7 +205,7 @@ function renderLlmRoutes(d) {
   $("routeMode").value = d.mode || "failover";
   $("routeEffSummary").textContent = d.effective_summary || "";
   $("aiBaseUrl").value = d.aistudio?.base_url || "https://generativelanguage.googleapis.com/v1beta";
-  $("aiModel").value = d.aistudio?.model || "gemini-4-hydrogen";
+  $("aiModel").value = d.aistudio?.model || "gemini-helium";
   $("aiConc").value = String(d.aistudio?.concurrency || 2);
   const kc = d.aistudio?.key_count || 0;
   $("aiKeyState").textContent = kc ? `已存 ${kc} 个 Key` : "未填写";
@@ -222,7 +222,7 @@ function renderLlmRoutes(d) {
     ? `服务器现网中转：${srv.host} · 模型 ${srv.model} · Key ${srv.masked_key}`
     : "服务器环境未检测到现网中转，可取消勾选并填写备用中转";
   $("relayBaseUrl").value = d.relay?.base_url || "";
-  $("relayModel").value = d.relay?.model || "gemini-4-hydrogen-xhigh";
+  $("relayModel").value = d.relay?.model || "gemini-helium-medium";
   $("relayConc").value = String(d.relay?.concurrency || 4);
   $("relayMasked").textContent = d.relay?.has_custom_key ? `已保存：${d.relay.masked_custom_key}` : "";
 }

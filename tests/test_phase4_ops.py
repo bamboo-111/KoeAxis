@@ -338,6 +338,24 @@ class Phase4OpsTests(unittest.TestCase):
         ]
         self.assertEqual(temp_imports, [])
 
+    def test_release_analyze_reports_corrupt_or_missing_ops_profile_without_crashing(self):
+        with tempfile.TemporaryDirectory(dir=os.environ.get("PI_SCRATCH_DIR")) as tmp:
+            root = Path(tmp)
+            cat_dir = root / "module-registry/real_chain_runner"
+            ops_dir = root / "module-registry/ops"
+            cat_dir.mkdir(parents=True)
+            ops_dir.mkdir(parents=True)
+            (cat_dir / "contracts-real-chain-runner-312.json").write_text("{}", encoding="utf-8", newline="\n")
+            (cat_dir / "catalog-real-chain-runner-312.json").write_text('{"implementations":[]}', encoding="utf-8", newline="\n")
+            (ops_dir / "catalog-ops.json").write_text('{"implementations":[]}', encoding="utf-8", newline="\n")
+            # Missing ops_profile should be reported in catalog_errors, not raise FileNotFoundError.
+            missing = release_builder.analyze(root)
+            self.assertTrue(any(e["path"] == release_builder.OPS_PROFILE and e["kind"] == "runtime_missing" for e in missing["catalog_errors"]))
+            # Invalid JSON ops_profile should also be reported in catalog_errors.
+            (ops_dir / "contracts-ops.json").write_text("{broken", encoding="utf-8", newline="\n")
+            corrupt = release_builder.analyze(root)
+            self.assertTrue(any(e["path"] == release_builder.OPS_PROFILE and e["kind"] == "runtime_unreadable_or_unsafe" for e in corrupt["catalog_errors"]))
+
 
 if __name__ == "__main__":
     unittest.main()

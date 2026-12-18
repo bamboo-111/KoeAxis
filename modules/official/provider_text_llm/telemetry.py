@@ -28,8 +28,13 @@ from modules.official.provider_text_llm import gemini_native, llm_client
 
 ROOT = Path(__file__).resolve().parents[3]
 TICKET = "REAL-LLM-STAGES-001"
-RELAY_GEMINI_MODEL = "gemini-4-hydrogen-xhigh"
-ACCEPTED_GEMINI_MODELS = frozenset({RELAY_GEMINI_MODEL})
+RELAY_GEMINI_MODEL = "gemini-helium-medium"
+ACCEPTED_GEMINI_MODELS = frozenset({
+    RELAY_GEMINI_MODEL,
+    "gemini-helium",
+    "gemini-helium-high",
+    "gemini-4-hydrogen-xhigh",
+})
 VALID_REASONING_EFFORTS = frozenset({"low", "medium", "high", "xhigh"})
 WORKERS = 4
 DETERMINISTIC = frozenset({
@@ -112,7 +117,7 @@ def gemini_root(base: Any) -> str:
     return raw + "/v1beta"
 
 
-_OFFICIAL_GEMINI_MODEL_RE = re.compile(r"^gemini-(?:2\.5|3(?:\.\d+)?|4)-[\w.-]+$")
+_OFFICIAL_GEMINI_MODEL_RE = re.compile(r"^gemini-(?:2\.5|3(?:\.\d+)?|4|helium)(?:-[\w.-]+)?$")
 
 
 def correct_gemini_model(name: Any) -> str:
@@ -122,7 +127,11 @@ def correct_gemini_model(name: Any) -> str:
 
 def is_accepted_gemini_model(name: Any) -> bool:
     text = str(name or "").strip()
-    return text in ACCEPTED_GEMINI_MODELS or text.startswith("gemini-4-") or bool(_OFFICIAL_GEMINI_MODEL_RE.fullmatch(text))
+    return (
+        text in ACCEPTED_GEMINI_MODELS
+        or text.startswith(("gemini-4-", "gemini-helium"))
+        or bool(_OFFICIAL_GEMINI_MODEL_RE.fullmatch(text))
+    )
 
 
 def classify_message(text: str) -> dict[str, Any]:

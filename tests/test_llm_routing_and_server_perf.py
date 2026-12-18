@@ -59,6 +59,10 @@ class LlmRoutingAndServerPerfTests(unittest.TestCase):
             resolve_llm_workers,
         )
 
+        self.assertTrue(is_accepted_gemini_model("gemini-helium"))
+        self.assertTrue(is_accepted_gemini_model("gemini-helium-medium"))
+        self.assertTrue(is_accepted_gemini_model("gemini-helium-high"))
+        self.assertTrue(is_accepted_gemini_model("gemini-4-helium"))
         self.assertTrue(is_accepted_gemini_model("gemini-4-hydrogen"))
         self.assertTrue(is_accepted_gemini_model("gemini-4-hydrogen-xhigh"))
         self.assertTrue(is_accepted_gemini_model("gemini-3.1-pro-preview"))
@@ -809,6 +813,24 @@ class ArchitectureBoundaryTests(unittest.TestCase):
             'if (tr_out.parent / "auto_glossary.csv").is_file() and not (work / "auto_glossary.csv").is_file():',
             src,
         )
+
+    def test_workflow_pipeline_resume_rejects_escaping_dir_and_uses_posix_attempt_path(self):
+        from modules.official.workflow_pipeline import operations as wp_ops
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            prev = root / "prev"
+            prev.mkdir()
+            (root / "escape" / "work").mkdir(parents=True)
+            state = {
+                "signature": "sig",
+                "attempts": [{"directory": "../escape", "stages": [{"name": "stage.prepare", "artifacts": {}}]}],
+            }
+            (prev / "fixed-chain-state.json").write_text(json.dumps(state), encoding="utf-8")
+            plan = wp_ops._resolve_resume_plan(root / "cur", {"signature": "sig", "attempts": []}, "sig", {"_resume_from": str(prev)})
+            self.assertEqual(plan["stages"], set())
+        src = (ROOT / "modules/official/workflow_pipeline/operations.py").read_text(encoding="utf-8")
+        self.assertIn('f"{host_output_name.rstrip(\'/\')}/{relative}"', src)
 
 
 if __name__ == "__main__":

@@ -822,7 +822,7 @@ def maybe_build_auto_glossary(
         caller = llm_caller
         if caller is None:
             from modules.official.provider_text_llm.llm_client import call_llm as caller
-        extra_body = {"reasoning_effort": "low"} if str(model or "").startswith("gemini-4-") else None
+        extra_body = {"reasoning_effort": "low"} if str(model or "").startswith(("gemini-4-", "gemini-helium")) else None
         response = caller(
             messages=[
                 {"role": "system", "content": _AUTO_GLOSSARY_SYSTEM_PROMPT},

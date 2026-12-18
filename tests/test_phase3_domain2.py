@@ -608,14 +608,14 @@ class Domain2ZeroLegacyHostExecutionTests(unittest.TestCase):
                 audio_report = audio_res["returned"]["report"]
                 self.assertTrue(audio_report["business_ok"], audio_report)
                 self.assertEqual(audio_report["audio_provider"], "gemini")
-                self.assertEqual(audio_report["model_sent"], "gemini-4-hydrogen-xhigh")
+                self.assertEqual(audio_report["model_sent"], "gemini-helium-medium")
                 self.assertGreater(len(mimo_seen_audio_sha), 0)
 
                 proof_path = out_abs / audio_report["artifact"]
                 proof = json.loads(proof_path.read_text(encoding="utf-8"))
                 self.assertEqual(proof["1"]["translated_subtitle"], "欢迎收听刺猬广播！")
 
-            # 3. Verify default Gemini model resolves to gemini-4-hydrogen-xhigh without thinking downgrade,
+            # 3. Verify default Gemini model resolves to gemini-helium-medium without thinking downgrade,
             #    and verify stage.audio_review Gemini native audio backend path via Host.
             captured_translate_payloads: list[dict] = []
 
@@ -645,11 +645,11 @@ class Domain2ZeroLegacyHostExecutionTests(unittest.TestCase):
                 self.assertEqual(tr_default_res["outcome"], "returned", tr_default_res)
                 tr_default_report = tr_default_res["returned"]["report"]
                 self.assertTrue(tr_default_report["business_complete"], tr_default_report)
-                self.assertEqual(tr_default_report["model_sent"], "gemini-4-hydrogen-xhigh")
+                self.assertEqual(tr_default_report["model_sent"], "gemini-helium-medium")
                 self.assertEqual(tr_default_report["reasoning_effort"], "medium")
                 self.assertGreater(len(captured_translate_payloads), 0)
                 for item in captured_translate_payloads:
-                    self.assertEqual(item["model"], "gemini-4-hydrogen-xhigh")
+                    self.assertEqual(item["model"], "gemini-helium-medium")
                     self.assertEqual(item["timeout"], 300.0)
                     gen_cfg = (item["payload"] or {}).get("generationConfig") or {}
                     self.assertEqual(gen_cfg.get("thinkingConfig"), {"thinkingLevel": "medium"})
@@ -701,14 +701,14 @@ class Domain2ZeroLegacyHostExecutionTests(unittest.TestCase):
                 gem_audio_report = gem_audio_res["returned"]["report"]
                 self.assertTrue(gem_audio_report["business_ok"], gem_audio_report)
                 self.assertEqual(gem_audio_report["audio_provider"], "gemini")
-                self.assertEqual(gem_audio_report["model_sent"], "gemini-4-hydrogen-xhigh")
-                self.assertEqual(gem_audio_report["reasoning_effort"], "high")
+                self.assertEqual(gem_audio_report["model_sent"], "gemini-helium-medium")
+                self.assertEqual(gem_audio_report["reasoning_effort"], "medium")
                 self.assertGreater(len(gemini_audio_calls), 0)
                 first_parts = gemini_audio_calls[0]["payload"]["contents"][0]["parts"]
                 self.assertTrue(any(isinstance(part, dict) and "inlineData" in part for part in first_parts))
                 self.assertEqual(
                     gemini_audio_calls[0]["payload"]["generationConfig"].get("thinkingConfig"),
-                    {"thinkingLevel": "high"},
+                    {"thinkingLevel": "medium"},
                 )
 
             # 4. Verify global and per-stage reasoning_effort control (low/medium/high/xhigh).

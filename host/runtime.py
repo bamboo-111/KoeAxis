@@ -685,7 +685,8 @@ class Host:
                     "root_operations": [clone(registration["entry"])]}
         self.install_binding(manifest, boot_records)
         # Only a new directory under runs/experiments; never read historical workspaces.
-        if not output.startswith("runs/experiments/") or len(output.split("/")) != 3:
+        parts = output.split("/")
+        if not output.startswith("runs/experiments/") or len(parts) != 3 or not parts[2]:
             raise ContractError("output must be one new runs/experiments/<id> directory")
         self.output = safe_path(self.project, output)
         self.output.mkdir(parents=True, exist_ok=False)

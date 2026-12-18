@@ -143,7 +143,7 @@ def _resolve_config_view(arguments, api, interface_version):
     for field_name, env_name, stage_default in (
         ("split_reasoning_effort", "KOEAXIS_SPLIT_REASONING_EFFORT", "medium"),
         ("translate_reasoning_effort", "KOEAXIS_TRANSLATE_REASONING_EFFORT", "medium"),
-        ("audio_review_reasoning_effort", "KOEAXIS_AUDIO_REVIEW_REASONING_EFFORT", "high"),
+        ("audio_review_reasoning_effort", "KOEAXIS_AUDIO_REVIEW_REASONING_EFFORT", "medium"),
     ):
         raw_effort = api.environment(env_name, None)
         explicit = "" if raw_effort is None else str(raw_effort).strip().lower()

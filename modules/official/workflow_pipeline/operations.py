@@ -448,6 +448,8 @@ def _resolve_resume_plan(host_output, state, signature, config):
     if not prev_attempt or prev_root is None:
         return empty
     prev_out = (prev_root / str(prev_attempt.get("directory") or ".")).resolve()
+    if not prev_out.is_relative_to(prev_root):
+        return empty
     prev_work = prev_out / "work"
     if not prev_work.is_dir():
         return empty
@@ -1041,7 +1043,7 @@ def run_root(arguments, api, interface_version=VERSION):
             state = {"schema": 1, "signature": signature, "attempts": []}
         number = len(state["attempts"]) + 1
         relative = "" if number == 1 else "attempts/%04d" % number
-        output_name = host_output_name if not relative else str(Path(host_output_name) / relative)
+        output_name = host_output_name if not relative else f"{host_output_name.rstrip('/')}/{relative}"
         output = (ROOT / output_name).resolve()
         attempt = {"number": number, "directory": relative or ".", "status": "running", "stages": []}
         state["attempts"].append(attempt)

@@ -618,7 +618,7 @@ def _execute_audio(
             failure = capture.failure_class if status != "passed" else "none"
         report = _blank("stage.audio_review/run", "online", status, failure, detail, model_sent=active_model)
         report["audio_provider"] = active_provider
-        report["reasoning_effort"] = str((backend or {}).get("reasoning_effort") or "high")
+        report["reasoning_effort"] = str((backend or {}).get("reasoning_effort") or "medium")
         report["business_ok"] = business_ok
         report["successful_requests"] = capture.completed - capture.failures
         report.update({

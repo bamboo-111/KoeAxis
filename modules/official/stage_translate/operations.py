@@ -398,7 +398,7 @@ def _execute_translate(
             glossary_prompt=effective_glossary_prompt,
             disable_thinking=False,
             llm_extra_body={"reasoning_effort": reasoning_effort} if reasoning_effort else None,
-            timeout=300.0 if model_sent.startswith("gemini-4-") else 180.0,
+            timeout=300.0 if model_sent.startswith(("gemini-4-", "gemini-helium")) else 180.0,
             prompt_version=prompt_version,
             context_lines=context_lines,
             program_context=context,
@@ -430,7 +430,7 @@ def _execute_translate(
             "failures": capture.failures,
             "circuit_open": capture.circuit_open,
             "model_before": before,
-            "reasoning_effort": reasoning_effort or ("medium" if model_sent.startswith("gemini-4-") else "high"),
+            "reasoning_effort": reasoning_effort or ("medium" if model_sent.startswith(("gemini-4-", "gemini-helium")) else "high"),
             "endpoint": endpoint_view(slots[0]["base"]),
             "routing": slot_pool.summary() if slot_pool is not None else None,
             "inputs": copied,
@@ -457,7 +457,7 @@ def _execute_translate(
             "failures": capture.failures,
             "circuit_open": True,
             "model_before": before,
-            "reasoning_effort": reasoning_effort or ("medium" if model_sent.startswith("gemini-4-") else "high"),
+            "reasoning_effort": reasoning_effort or ("medium" if model_sent.startswith(("gemini-4-", "gemini-helium")) else "high"),
             "endpoint": endpoint_view(slots[0]["base"]),
             "routing": slot_pool.summary() if slot_pool is not None else None,
             "inputs": copied,
@@ -552,7 +552,7 @@ class Implementation:
                 api,
                 "translate_reasoning_effort",
                 "KOEAXIS_TRANSLATE_REASONING_EFFORT",
-                default="medium" if sent.startswith("gemini-4-") else "",
+                default="medium" if sent.startswith(("gemini-4-", "gemini-helium")) else "",
             )
             translate_reuse = _optional_translate_reuse(api, expected_model=sent)
             prompt_version, custom_prompt, glossary_prompt, context = _resolve_translate_resources(

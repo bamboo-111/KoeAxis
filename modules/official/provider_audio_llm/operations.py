@@ -28,6 +28,6 @@ class Implementation:
                 "model": backend["model_sent"],
                 "model_before": backend["model_before"],
                 "model_ok": bool(backend["model_ok"]),
-                "reasoning_effort": backend.get("reasoning_effort") or "high",
+                "reasoning_effort": backend.get("reasoning_effort") or "medium",
             }
         }, []

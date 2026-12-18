@@ -107,7 +107,12 @@ def analyze(
         _collect_catalog_expected(root, ops_catalog, expected, errors, strict_hash=strict_hash)
         extra_runtime.append(ops_catalog)
         if ops_profile:
-            json.loads(safe(root, ops_profile).read_text(encoding="utf-8"))
+            try:
+                ops_prof_path = safe(root, ops_profile)
+                if ops_prof_path.is_file():
+                    json.loads(ops_prof_path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                errors.append({"kind": "runtime_unreadable_or_unsafe", "path": ops_profile})
             extra_runtime.append(ops_profile)
 
     files = {}

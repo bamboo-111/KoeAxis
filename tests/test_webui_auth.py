@@ -226,6 +226,29 @@ class WebUIAuthTests(unittest.TestCase):
         self.assertEqual(code, 429)
         self.assertEqual(limited["error"], "too_many_attempts")
 
+    def test_auth_store_rejects_bool_expires_hours_and_nonfinite_expiry_or_user_key(self):
+        with tempfile.TemporaryDirectory(dir=os.environ.get("PI_SCRATCH_DIR")) as td:
+            auth_path = Path(td) / "auth.json"
+            store = AuthStore(auth_path, MASTER_TOKEN)
+            with self.assertRaises(ValueError):
+                store.create_invite("admin", expires_hours=True)
+            reg = store.register("bob", "bobpassword9", MASTER_TOKEN)
+            tok = reg["token"]
+            data = json.loads(auth_path.read_text(encoding="utf-8"))
+            sid = next(iter(data["sessions"]))
+            data["sessions"][sid]["expires_at"] = float("nan")
+            data["sessions"]["bad_user_key"] = {"user_key": ["not-a-str"], "expires_at": time.time() + 3600}
+            data["invites"]["KX-NAN0-0001"] = {
+                "code": "KX-NAN0-0001",
+                "expires_at": float("nan"),
+                "max_uses": 1,
+                "used_count": 0,
+            }
+            auth_path.write_text(json.dumps(data), encoding="utf-8")
+            self.assertIsNone(store.authenticate(tok))
+            with self.assertRaises(ValueError):
+                store.register("carol", "carolpassword9", "KX-NAN0-0001")
+
 
 if __name__ == "__main__":
     unittest.main()

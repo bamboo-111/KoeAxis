@@ -326,10 +326,12 @@ class App:
             if job["state"] == "queued":
                 job.update(state="cancelled", finished=time.time())
                 self.save(job)
-            elif job["state"] == "running" and job_id in self.procs:
+            elif job["state"] == "running":
                 job["cancel_requested"] = True
                 self.save(job)
-                self.kill(self.procs[job_id])
+                proc = self.procs.get(job_id)
+                if proc is not None:
+                    self.kill(proc)
             return job
 
     def retry(self, job_id):
@@ -397,8 +399,23 @@ class App:
         return ["--seed-cloud-cache", str(self.cache)] if any(self.cache.glob("*.json")) else []
 
     def run(self, job):
+        job_id = job["id"]
         out = self.root / job["run_dir"]
         prev = self.root / (job["run_dir"] + ".prev")
+        config_path = self.jobs_dir / (job_id + ".config.json")
+        with self.lock:
+            fresh = self.load(job_id)
+            if not fresh or fresh.get("state") != "queued":
+                return
+            job = fresh
+            job.update(
+                state="running",
+                started=time.time(),
+                attempts=job["attempts"] + 1,
+                error=None,
+                cancel_requested=False,
+            )
+            self.save(job)
         shutil.rmtree(prev, ignore_errors=True)
         resume_args = []
         if (out / "fixed-chain-state.json").is_file() and not out.is_symlink():
@@ -406,14 +423,13 @@ class App:
             resume_args = ["--resume-from", str(prev)]
         else:
             shutil.rmtree(out, ignore_errors=True)
-        config_path = self.jobs_dir / (job["id"] + ".config.json")
-        with self.lock:
-            if (self.load(job["id"]) or {}).get("state") != "queued":
-                return
-            job.update(state="running", started=time.time(), attempts=job["attempts"] + 1, error=None)
-            self.save(job)
+        spawn_error = None
         if self.host_runner is not None:
-            code = int(self.host_runner(job, config_path, out))
+            try:
+                code = int(self.host_runner(job, config_path, out))
+            except Exception as exc:
+                code = -1
+                spawn_error = type(exc).__name__
         else:
             cmd = [
                 self.python,
@@ -437,33 +453,54 @@ class App:
                 else:
                     env[k] = v
             env.update(job["env"])
-            with open(self.jobs_dir / (job["id"] + ".log"), "ab") as log:
-                proc = subprocess.Popen(
-                    cmd,
-                    cwd=self.root,
-                    env=env,
-                    stdout=log,
-                    stderr=subprocess.STDOUT,
-                    start_new_session=True,
-                )
-                self.procs[job["id"]] = proc
-                code = proc.wait()
-            self.procs.pop(job["id"], None)
+            proc = None
+            try:
+                with open(self.jobs_dir / (job_id + ".log"), "ab") as log:
+                    proc = subprocess.Popen(
+                        cmd,
+                        cwd=self.root,
+                        env=env,
+                        stdout=log,
+                        stderr=subprocess.STDOUT,
+                        start_new_session=True,
+                    )
+                    with self.lock:
+                        self.procs[job_id] = proc
+                        if (self.load(job_id) or {}).get("cancel_requested"):
+                            self.kill(proc)
+                    code = proc.wait()
+            except Exception as exc:
+                code = -1
+                spawn_error = type(exc).__name__
+            finally:
+                with self.lock:
+                    self.procs.pop(job_id, None)
         self.harvest_cache(out)
-        job = self.load(job["id"])
-        state = "completed" if code == 0 and (out / RESULT_FILES["srt"]).is_file() else "failed"
-        if job.get("cancel_requested"):
-            state = "cancelled"
-        if state == "completed":
-            shutil.rmtree(prev, ignore_errors=True)
-        error_msg = None if state == "completed" else (job.get("error") or self._extract_job_error(self.jobs_dir / (job["id"] + ".log"), code))
-        job.update(
-            state=state,
-            finished=time.time(),
-            exit_code=code,
-            error=error_msg,
-        )
-        self.save(job)
+        with self.lock:
+            job = self.load(job_id)
+            if job is None:
+                return
+            state = "completed" if code == 0 and (out / RESULT_FILES["srt"]).is_file() else "failed"
+            if job.get("cancel_requested"):
+                state = "cancelled"
+            if state == "completed":
+                shutil.rmtree(prev, ignore_errors=True)
+            error_msg = (
+                None
+                if state == "completed"
+                else (
+                    job.get("error")
+                    or spawn_error
+                    or self._extract_job_error(self.jobs_dir / (job_id + ".log"), code)
+                )
+            )
+            job.update(
+                state=state,
+                finished=time.time(),
+                exit_code=code,
+                error=error_msg,
+            )
+            self.save(job)
 
     @staticmethod
     def _extract_job_error(log_path, code):

@@ -366,6 +366,22 @@ class Host020Tests(unittest.TestCase):
             h.inspect_binding(retired_manifest, [recs["a_temp"], recs["b_temp"]])
         self.assertEqual(c8.exception.error["category"], "AdmissionMismatch")
 
+    def test_empty_output_run_id_rejected(self):
+        self._setup_profile()
+        self._write_svc_sources()
+        rec_a = self._make_record("svc.a", "svc-a-temp", "0.1.0", "temporary", "modules/temporary/svc_a/operations.py", extra_files=(self.plan_rel,))
+        rec_b = self._make_record("svc.b", "svc-b-temp", "0.1.0", "temporary", "modules/temporary/svc_b/operations.py")
+        catalog = {
+            "profile": "test020-v1",
+            "admission": "temporary",
+            "bootstrap": [["svc-a-temp", "0.1.0"], ["svc-b-temp", "0.1.0"]],
+            "implementations": [rec_a, rec_b],
+        }
+        self._write_json(self.catalog_rel, catalog)
+        reg = {"plan": self.plan_rel, "profile": self.profile_rel, "catalog": self.catalog_rel, "entry": self.entry}
+        with self.assertRaises(ContractError):
+            Host(self.project, "runs/experiments/", reg)
+
 
 # Fix intentional fail check: test_mismatched_declared_call_version_rejected_by_inspect was superseded by test_mismatched_call_version_rejected_cleanly
 del Host020Tests.test_mismatched_declared_call_version_rejected_by_inspect

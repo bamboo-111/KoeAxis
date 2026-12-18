@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import math
 import os
 import re
 import secrets
@@ -187,20 +188,33 @@ class AuthStore:
     def _save(self, data: dict) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         tmp = self.path.with_name(f".{self.path.name}.{secrets.token_hex(4)}.tmp")
-        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1) + "\n", encoding="utf-8", newline="\n")
+        payload = (json.dumps(data, ensure_ascii=False, indent=1) + "\n").encode("utf-8")
         try:
-            os.chmod(tmp, 0o600)
-        except OSError:
-            pass
-        os.replace(tmp, self.path)
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, "wb") as fh:
+                fh.write(payload)
+            try:
+                os.chmod(tmp, 0o600)
+            except OSError:
+                pass
+            os.replace(tmp, self.path)
+        except BaseException:
+            tmp.unlink(missing_ok=True)
+            raise
+
+    @staticmethod
+    def _is_expired(rec: object, now: float) -> bool:
+        if not isinstance(rec, dict):
+            return True
+        try:
+            exp = float(rec.get("expires_at", 0) or 0)
+        except (TypeError, ValueError):
+            return True
+        return not math.isfinite(exp) or exp <= now
 
     def _prune_sessions(self, data: dict, now: float) -> bool:
         sessions = data["sessions"]
-        stale = [
-            sid
-            for sid, rec in sessions.items()
-            if not isinstance(rec, dict) or float(rec.get("expires_at", 0) or 0) <= now
-        ]
+        stale = [sid for sid, rec in sessions.items() if self._is_expired(rec, now)]
         for sid in stale:
             sessions.pop(sid, None)
         return bool(stale)
@@ -249,7 +263,8 @@ class AuthStore:
                 if pruned:
                     self._save(data)
                 return None
-            user = data["users"].get(sess.get("user_key"))
+            user_key = sess.get("user_key")
+            user = data["users"].get(user_key) if isinstance(user_key, str) else None
             if not isinstance(user, dict):
                 data["sessions"].pop(sid, None)
                 self._save(data)
@@ -287,8 +302,7 @@ class AuthStore:
                 norm_code = code_raw.upper()
                 inv = data["invites"].get(norm_code)
                 if (
-                    not isinstance(inv, dict)
-                    or float(inv.get("expires_at", 0) or 0) <= now
+                    self._is_expired(inv, now)
                     or int(inv.get("used_count", 0) or 0) >= int(inv.get("max_uses", 0) or 0)
                 ):
                     self.limiter.record_failure(client_ip, now=now)
@@ -388,7 +402,7 @@ class AuthStore:
         expires_hours: float = 168.0,
         note: str = "",
     ) -> dict:
-        if isinstance(max_uses, bool):
+        if isinstance(max_uses, bool) or isinstance(expires_hours, bool):
             raise jc.OptionError("invalid_invite_options")
         try:
             uses = int(max_uses)

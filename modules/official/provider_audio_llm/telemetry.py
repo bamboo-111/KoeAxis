@@ -291,7 +291,7 @@ class AudioLlmCapture:
         secrets: list[str],
         archive: bool,
         *,
-        expected_model: str = "gemini-4-hydrogen-xhigh",
+        expected_model: str = "gemini-helium-medium",
     ) -> None:
         self.output = output
         self.stage = stage
@@ -728,7 +728,7 @@ def resolve_audio_backend(api: Any) -> dict[str, Any]:
         api,
         "audio_review_reasoning_effort",
         "KOEAXIS_AUDIO_REVIEW_REASONING_EFFORT",
-        default="high" if sent.startswith("gemini-4-") else "",
+        default="medium" if sent.startswith(("gemini-4-", "gemini-helium")) else "",
     )
     slot = slots[0] if slots else None
     workers = resolve_audio_workers(api, slots)

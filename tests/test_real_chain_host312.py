@@ -287,7 +287,7 @@ class HostFullPath(unittest.TestCase):
         report = result['returned']['report']['stages'][7]['report']
         self.assertTrue(report['business_ok'], report)
         self.assertEqual(report['audio_provider'], 'gemini')
-        self.assertEqual(report['model_sent'], 'gemini-4-hydrogen-xhigh')
+        self.assertEqual(report['model_sent'], 'gemini-helium-medium')
         self.assertGreater(report['suspect_count'], 0, report)
         self.assertGreater(report['batch_count'], 0, report)
         self.assertGreater(len(self.mimo_calls), 0)

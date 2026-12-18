@@ -576,6 +576,86 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(body, {"error": "internal_error"})
         self.assertNotIn("boom-secret-detail", json.dumps(body))
 
+    def test_cancel_before_proc_register_runner_error_and_cancelled_queued_workspace(self):
+        a = self.e.app
+        up = self.e.upload_media()
+        job = a.create_job({"media_upload": up, "confirm_cost": True})
+        out = a.root / job["run_dir"]
+        (out / "fixed-chain-state.json").parent.mkdir(parents=True, exist_ok=True)
+        (out / "fixed-chain-state.json").write_text('{"attempts":[]}', encoding="utf-8")
+
+        # 1. Cancelling a queued job before run() executes must not move out -> .prev.
+        a.cancel(job["id"])
+        a.run(job)
+        self.assertTrue((out / "fixed-chain-state.json").is_file())
+        self.assertFalse((a.root / (job["run_dir"] + ".prev")).exists())
+        self.assertEqual(a.load(job["id"])["state"], "cancelled")
+
+        # 2. Cancelling a running job before self.procs is populated still marks cancel_requested and ends cancelled.
+        up2 = self.e.upload_media()
+        job2 = a.create_job({"media_upload": up2, "confirm_cost": True})
+        orig_runner = a.host_runner
+        try:
+            def cancel_during_run(cur_job, _cfg, _out):
+                self.assertNotIn(cur_job["id"], a.procs)
+                a.cancel(cur_job["id"])
+                return 0
+
+            a.host_runner = cancel_during_run
+            a.run(job2)
+            self.assertEqual(a.load(job2["id"])["state"], "cancelled")
+
+            # 3. Exception from host_runner transitions job to failed instead of leaving it stuck running.
+            up3 = self.e.upload_media()
+            job3 = a.create_job({"media_upload": up3, "confirm_cost": True})
+            a.host_runner = lambda _j, _c, _o: (_ for _ in ()).throw(RuntimeError("runner_boom"))
+            a.run(job3)
+            failed = a.load(job3["id"])
+            self.assertEqual(failed["state"], "failed")
+            self.assertEqual(failed["error"], "RuntimeError")
+        finally:
+            a.host_runner = orig_runner
+
+    def test_llm_routes_store_preserves_unconfigured_aistudio_env_and_validates_inputs(self):
+        from modules.official.service_jobs.llm_routes_store import LlmRoutesStore
+
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "llm_routes.json"
+            store = LlmRoutesStore(path)
+            ai_env = {
+                "GEMINI_API_KEY": "fake-env-key-123456",
+                "GEMINI_BASE_URL": "https://generativelanguage.googleapis.com/v1beta",
+                "GEMINI_MODEL": "gemini-4-hydrogen",
+            }
+            # Unconfigured store must not wipe inherited AI Studio server env vars.
+            self.assertEqual(store.build_runtime_env(ai_env), {})
+            # Boolean concurrency must be rejected.
+            with self.assertRaises(jc.OptionError):
+                store.update({"aistudio": {"concurrency": True}}, updated_by="admin")
+            # List api_keys must deduplicate preserving order.
+            store.update(
+                {"aistudio": {"api_keys": ["k1", "k2", "k1", "  ", "k3"]}},
+                updated_by="admin",
+            )
+            self.assertEqual(store.load()["aistudio"]["api_keys"], ["k1", "k2", "k3"])
+            # Corrupt JSON fields must not crash load() or split strings into characters.
+            path.write_text(
+                json.dumps(
+                    {
+                        "mode": "failover",
+                        "aistudio": {"api_keys": "abc", "concurrency": "bad"},
+                        "relay": {"concurrency": True},
+                        "updated_at": "bad",
+                    }
+                ),
+                encoding="utf-8",
+            )
+            loaded = store.load()
+            self.assertEqual(loaded["aistudio"]["api_keys"], [])
+            self.assertEqual(loaded["aistudio"]["concurrency"], 6)
+            self.assertEqual(loaded["relay"]["concurrency"], 6)
+            self.assertEqual(loaded["updated_at"], 0.0)
+
 
 if __name__ == "__main__":
     unittest.main()

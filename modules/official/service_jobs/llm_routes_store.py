@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import secrets
 import threading
 import time
 from pathlib import Path
@@ -20,7 +21,7 @@ from modules.official.provider_text_llm.telemetry import (
 from modules.official.service_jobs import jobconfig as jc
 
 DEFAULT_AISTUDIO_BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
-DEFAULT_AISTUDIO_MODEL = "gemini-4-hydrogen"
+DEFAULT_AISTUDIO_MODEL = "gemini-helium"
 DEFAULT_AISTUDIO_CONCURRENCY = 6
 DEFAULT_RELAY_CONCURRENCY = 6
 VALID_MODES = ("failover", "aistudio_only", "relay_only")
@@ -50,6 +51,8 @@ def _clean_url(raw: Any, *, field_err: str = "invalid_llm_url") -> str:
 def _clean_concurrency(raw: Any, default: int) -> int:
     if raw in (None, ""):
         return default
+    if isinstance(raw, bool):
+        raise jc.OptionError("invalid_llm_concurrency")
     try:
         val = int(raw)
     except (TypeError, ValueError) as exc:
@@ -57,6 +60,16 @@ def _clean_concurrency(raw: Any, default: int) -> int:
     if not (1 <= val <= 16):
         raise jc.OptionError("invalid_llm_concurrency")
     return val
+
+
+def _safe_loaded_concurrency(raw: Any, default: int) -> int:
+    if isinstance(raw, bool):
+        return default
+    try:
+        val = int(raw or default)
+    except (TypeError, ValueError):
+        return default
+    return max(1, min(16, val))
 
 
 def _clean_model(raw: Any, default: str) -> str:
@@ -158,11 +171,13 @@ class LlmRoutesStore:
                 base["mode"] = mode
             ai_raw = raw.get("aistudio")
             if isinstance(ai_raw, dict):
+                raw_keys = ai_raw.get("api_keys")
+                keys_list = raw_keys if isinstance(raw_keys, list) else []
                 base["aistudio"] = {
                     "base_url": str(ai_raw.get("base_url") or DEFAULT_AISTUDIO_BASE_URL).strip() or DEFAULT_AISTUDIO_BASE_URL,
                     "model": str(ai_raw.get("model") or DEFAULT_AISTUDIO_MODEL).strip() or DEFAULT_AISTUDIO_MODEL,
-                    "api_keys": [str(k).strip() for k in (ai_raw.get("api_keys") or []) if str(k).strip()][:9],
-                    "concurrency": max(1, min(16, int(ai_raw.get("concurrency") or DEFAULT_AISTUDIO_CONCURRENCY))),
+                    "api_keys": list(dict.fromkeys(str(k).strip() for k in keys_list if isinstance(k, str) and k.strip()))[:9],
+                    "concurrency": _safe_loaded_concurrency(ai_raw.get("concurrency"), DEFAULT_AISTUDIO_CONCURRENCY),
                 }
             rl_raw = raw.get("relay")
             if isinstance(rl_raw, dict):
@@ -171,29 +186,35 @@ class LlmRoutesStore:
                     "base_url": str(rl_raw.get("base_url") or "").strip(),
                     "model": str(rl_raw.get("model") or RELAY_GEMINI_MODEL).strip() or RELAY_GEMINI_MODEL,
                     "api_key": str(rl_raw.get("api_key") or "").strip(),
-                    "concurrency": max(1, min(16, int(rl_raw.get("concurrency") or DEFAULT_RELAY_CONCURRENCY))),
+                    "concurrency": _safe_loaded_concurrency(rl_raw.get("concurrency"), DEFAULT_RELAY_CONCURRENCY),
                 }
-            base["updated_at"] = float(raw.get("updated_at") or 0.0)
+            try:
+                base["updated_at"] = float(raw.get("updated_at") or 0.0)
+            except (TypeError, ValueError):
+                base["updated_at"] = 0.0
             base["updated_by"] = str(raw.get("updated_by") or "")
             return base
 
     def _write(self, data: dict[str, Any]) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self.path.with_suffix(".tmp")
-        tmp.write_text(
-            json.dumps(data, ensure_ascii=False, indent=2) + "\n",
-            encoding="utf-8",
-            newline="\n",
-        )
+        tmp = self.path.with_name(f".{self.path.name}.{secrets.token_hex(4)}.tmp")
+        payload = (json.dumps(data, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
         try:
-            os.chmod(tmp, 0o600)
-        except OSError:
-            pass
-        os.replace(tmp, self.path)
-        try:
-            os.chmod(self.path, 0o600)
-        except OSError:
-            pass
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, "wb") as fh:
+                fh.write(payload)
+            try:
+                os.chmod(tmp, 0o600)
+            except OSError:
+                pass
+            os.replace(tmp, self.path)
+            try:
+                os.chmod(self.path, 0o600)
+            except OSError:
+                pass
+        except BaseException:
+            tmp.unlink(missing_ok=True)
+            raise
 
     def _merge_update(self, current: dict[str, Any], payload: Mapping[str, Any]) -> dict[str, Any]:
         if not isinstance(payload, Mapping):
@@ -221,7 +242,7 @@ class LlmRoutesStore:
                 if parsed:
                     ai["api_keys"] = parsed
             elif isinstance(ai_in.get("api_keys"), list):
-                parsed = [str(k).strip() for k in ai_in["api_keys"] if str(k).strip()][:9]
+                parsed = list(dict.fromkeys(str(k).strip() for k in ai_in["api_keys"] if str(k).strip()))[:9]
                 if parsed:
                     ai["api_keys"] = parsed
 
@@ -357,6 +378,10 @@ class LlmRoutesStore:
             ordered = ai_slots
         else:
             ordered = relay_slots
+
+        if not ordered and not self.path.is_file():
+            # Leave inherited server GEMINI_* settings (e.g. AI Studio-only env) untouched until configured.
+            return {}
 
         overrides: dict[str, str] = {}
         for suffix in _SLOT_SUFFIXES:
