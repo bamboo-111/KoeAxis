@@ -1,11 +1,8 @@
-# Pinned to the versions in the legacy Python 3.12.10 venv that produced the
-# local reference runs (checked 2026-11-01). Direct dependencies only; pip
-# resolves the rest. Not a proven minimal closure: unused packages may remain.
+# Single source of truth for KoeAxis Linux server runtime dependencies (Python 3.12).
 # Install CPU torch first, from the PyTorch CPU index:
-#   pip install torch==2.11.0 torchaudio==2.11.0 torchvision==0.26.0 --index-url https://download.pytorch.org/whl/cpu
-# The qwen_asr SOURCE comes from the release archive (legacy/), but the resource manifest also checks the
-# qwen-asr and json-repair DISTRIBUTIONS: provision_linux.sh step 5 installs both with --no-deps.
-# MFA is provisioned separately via micromamba (see docs/312-server-mfa-linux-check.md).
+#   pip install torch==2.11.0 torchaudio==2.11.0 --index-url https://download.pytorch.org/whl/cpu
+# json-repair is bundled inside module-registry/real_chain_runner/resources/json-repair-0.58.3/.
+# MFA is provisioned separately via micromamba (see docs/05-production-runtime-and-ops.md and docs/archive/312-server-mfa-linux-check.md).
 transformers==4.57.6
 tokenizers==0.22.2
 safetensors==0.7.0

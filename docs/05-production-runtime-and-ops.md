@@ -1,41 +1,42 @@
-# 05 当前生产运行规格与服务器约束
+# 05 现行生产运行规格与服务器约束
 
-> 本章浓缩自 [`docs/archive/227`](archive/227-cloud-asr-adoption-plan.md)、[`261`](archive/261-chain-cloud-asr-cpu.md)、[`270`](archive/270-server-cloud-cpu-release-plan.md)、[`312`](archive/312-server-mfa-linux-check.md)、[`316`](archive/316-server-p8b-linux-resource-pack.md)、[`317`](archive/317-cpu-speaker-hop04.md) 中现行有效的运行、部署与质量口径。在阶段 2–4 完成模块收编前，任何重构不得破坏以下既定行为。
+> 本文归纳现行 12 阶段生产链规格、4GB 低配 Linux 服务器内存治理机制、官方运维层与质量门汇报口径。历史调优过程归档于 [`docs/archive/`](archive/README.md)（如 `227`、`261`、`270`、`312`、`316`、`317`）。
 
-## 1. 12 阶段生产链与云端 ASR 规格
+## 1. 12 阶段生产链、ASR 与纯 Gemini-native 规格
 
-- **固定阶段序**（[`modules/temporary/real_chain_runner/runner.py`](../modules/temporary/real_chain_runner/runner.py)）：
-  `prepare` → `transcribe` → `correct` → `align` → `speaker` → `split` → `translate` → `mimo`（`audio_review`）→ `proofread_realign` → `quality` → `normalize` → `export`。
-- **云端 ASR 主模式**（[`modules/temporary/real_cloud_asr/operations.py`](../modules/temporary/real_cloud_asr/operations.py)）：
-  - 主模型：`filetrans`（`qwen-audio-3.1-asr-flash-filetrans`）或 `flash`（`qwen-audio-3.1-asr-flash`），生产默认采用 `block` 模式（最长 300 秒 disjoint 块，词中点映射回分段）；
-  - **不可随意变更的重试约束**：配置校验强制 `concurrency=1`、`post_retry_limit=0`（避免重复提交计费/任务），仅允许对 `GET` 查询轮询按 `get_retry_limit` 与 `get_retry_backoff_seconds` 做有限退避重试；
-  - **凭据与上传范围**：密钥只从环境变量 `QIANWEN_API_KEY` 读取，上传严格限制在网关 `/api/v1` 及签发临时 OSS；使用基于音频哈希和全参数的本地响应缓存避免重复计费；
-  - **回退语义**：`fallback` 支持 `local`（备用旧本地 ASR，整阶段粒度回退并显式记录原因）或 `none`（云端服务器模式失败即失败）。
-- **LLM 与内容策略默认值**（[`docs/archive/317`](archive/317-cpu-speaker-hop04.md)）：
-  - 翻译提示词默认采用 **`v2`**（WebUI 默认 `v2`，保留 `v1` 可选；本地 GPU/CPU 配置同步默认 `v2`）；
-  - 音频校对（`audio_review`）保留 MiMo 音频输入通路。
+- **固定阶段序**（[`modules/official/workflow_pipeline/operations.py`](../modules/official/workflow_pipeline/operations.py)）：
+  `prepare` → `transcribe` → `correct` → `align` → `speaker` → `split` → `translate` → `audio_review`（历史产物目录沿用 `mimo-proofread`）→ `proofread_realign` → `quality` → `normalize` → `export`。
+- **云端 ASR 主模式与双 ASR 协同**（[`modules/official/provider_asr_cloud/operations.py`](../modules/official/provider_asr_cloud/operations.py)）：
+  - 主模型：Qwen Cloud `filetrans`（`qwen-audio-3.1-asr-flash-filetrans`）或 `flash`，默认 `block` 模式（最长 300 秒 disjoint 块，含尾部截断恢复保护）；可选叠加 ElevenLabs `scribe_v3` 副轨用于读音差异仲裁与重叠线索；
+  - **不可随意变更的重试约束**：强制 `concurrency=1`、`post_retry_limit=0`（避免重复提交计费），仅允许对 `GET` 轮询做有限退避重试；
+  - **凭据与缓存**：`QIANWEN_API_KEY` / `ELEVENLABS_API_KEY` 仅从受控环境变量读取；使用基于音频哈希与全参数的本地响应缓存避免重复计费；
+  - **回退语义**：`fallback` 支持 `local`（备用本地 ASR，整阶段粒度回退）或 `none`（云端模式失败即失败）。
+- **纯 Gemini-native LLM 路由与推理策略**（[`modules/official/provider_text_llm/`](../modules/official/provider_text_llm)、[`modules/official/provider_audio_llm/`](../modules/official/provider_audio_llm)）：
+  - `stage.split`、`stage.translate` 与 `stage.audio_review` 均使用纯 Gemini-native（已彻底移除旧 `MiMo` 与 `openai` SDK 通路），默认模型 `gemini-4-hydrogen-xhigh`，推理强度默认 `split=medium`、`translate=medium`、`audio_review=high`，翻译提示词默认 `v2`；
+  - 支持 AI Studio 主路由 + 中转自动故障切换多槽位并发池、原生 `responseSchema`（含 HTTP 400 回退记忆）、`SmoothPacer(0.15s)`、`audio_review` 紧凑 MP3 切片与前缀缓存对齐。
 
 ## 2. Linux 低配服务器（4 核 / 3.8 GB）运行与内存约束
 
-- **目标服务器画像**：Linux（Debian 13 / vps1），4 vCPU（Skylake-SP），实际可用内存约 **3.8 GB**（需扣除机器上已有常驻服务余量；且香港出口无法直连 Gemini，需经可达代理端点）。
-- **已合入生产代码的内存与性能治理机制**（在模块重构中必须保留）：
-  1. **线程与分配器环境**：限制 `OMP_NUM_THREADS`、`MKL_NUM_THREADS`、`OPENBLAS_NUM_THREADS`、`NUMEXPR_NUM_THREADS` 为 4；镜像设置 `MALLOC_ARENA_MAX=2`；
-  2. **重模型子进程隔离**（[`stage_process.py`](../modules/temporary/real_chain_runner/stage_process.py)、[`stage_worker.py`](../modules/temporary/real_chain_runner/stage_worker.py)）：CPU 模式下将 `prepare`、对齐模型与 `speaker` 隔离到短寿命子进程运行（退出即归还 OS 内存，设 `KOEAXIS_STAGE_ISOLATION=0` 可回退进程内；`finish` 的 `proofread_realign` 代理隔离亦已接线）；
-  3. **ForcedAligner 0.6B BF16 存储**（[`real_align_recovery/recover.py`](../modules/temporary/real_align_recovery/recover.py)）：匹配已校验模型指纹时常驻 BF16 参数并在访问时临时升为 float32 计算（`KOEAXIS_ALIGN_BF16_STORAGE=1` 默认，输出逐字节一致；`=2` 开启嵌入按行取值；`=3` 逐参数流式读取因速度与峰值不稳定**不建议默认启用**；`=0` 回退完整 FP32）；
-  4. **CPU 说话人滑窗 `hop=0.4`**：CPU 配置 [`config.episode54.cloud.cpu.json`](../modules/temporary/real_chain_runner/config.episode54.cloud.cpu.json) 与服务器使用 [`experiments/references/speaker/enrollment-cpu-hop0.4.json`](../experiments/references/speaker/enrollment-cpu-hop0.4.json)（说话人阶段耗时约减半）；GPU 配置保留 `hop=0.2`；
-  5. **MFA 3.4.0 Linux 边界**：只在对齐恢复调用，`mfa_exe` 必须位于含 `bin/` 的独立 conda/micromamba 环境中（代码会注入 `<env>/bin` 到 PATH），且须安装日语分词包 `spacy`、`sudachipy`、`sudachidict-core`。
+- **目标服务器画像**：Linux（Debian 13 / 4 vCPU / 实际可用内存约 **3.8 GB**），出口需按实际网络可达性配置 AI Studio 或中转路由。
+- **生产内存与性能治理机制**（重构不得破坏）：
+  1. **线程与分配器环境**：限制 `OMP_NUM_THREADS`、`MKL_NUM_THREADS`、`OPENBLAS_NUM_THREADS`、`NUMEXPR_NUM_THREADS` 为 4；容器设置 `MALLOC_ARENA_MAX=2`；
+  2. **重模型子进程隔离**（[`modules/official/resource_runtime/stage_process.py`](../modules/official/resource_runtime/stage_process.py)、[`stage_worker.py`](../modules/official/resource_runtime/stage_worker.py)）：CPU 模式下将 `prepare`、对齐模型、`speaker` 与 `proofread_realign` 隔离在短寿命子进程中执行，退出即归还 OS 内存（`KOEAXIS_STAGE_ISOLATION=0` 可回退进程内）；
+  3. **ForcedAligner 0.6B 零量化 BF16 存储与批处理**（[`modules/official/stage_align/cpu_loader.py`](../modules/official/stage_align/cpu_loader.py)、[`aligner.py`](../modules/official/stage_align/aligner.py)）：匹配模型指纹时常驻 BF16 参数并在计算时临时升为 float32（`KOEAXIS_ALIGN_BF16_STORAGE=1` 默认，输出零量化损失；支持跨平台 1-ULP 校验、权重 SHA-256 缓存与批处理 DP 解码）；
+  4. **CPU 说话人优化与声纹复核**（[`modules/official/stage_speaker/voiceprint.py`](../modules/official/stage_speaker/voiceprint.py)、[`modules/official/stage_export/cue_review.py`](../modules/official/stage_export/cue_review.py)）：服务器采用 `hop=0.4`（配合 [`enrollment-cpu-hop0.4.json`](../experiments/references/speaker/enrollment-cpu-hop0.4.json)）、静音帧跳过推理与导出阶段 CPU 逐句三窗复核；
+  5. **MFA 3.4.0 Linux 边界**（[`modules/official/provider_mfa/`](../modules/official/provider_mfa)）：仅在对齐恢复调用，`mfa_exe` 需位于含 `bin/` 的独立 conda/micromamba 环境中并安装 `spacy`、`sudachipy`、`sudachidict-core`。
 
-## 3. 阶段 4A 官方运维层与服务器状态边界
+## 3. 官方运维层、依赖真源与发布打包
 
-- **已收编为 `modules/official/` 正式运维模块（阶段 4A，`tools/server/` 退化为极薄 STD-20 转发壳）**：
-  - [`modules/official/service_jobs/`](../modules/official/service_jobs)（`entry.web_api`、`service.jobs`，标准库 HTTP 服务与单作业队列，支持 `host_runner` 直连宿主）；
-  - [`modules/official/workflow_job/`](../modules/official/workflow_job)（`workflow.job`、`control.retry`、`launch.py` 与 `config.server.cloud.cpu.json`，作业级重试 + `--seed-cloud-cache` 与 `non_retryable` 截断）；
-  - [`modules/official/storage_retention/`](../modules/official/storage_retention)（`storage.retention`，仅服务器启用 `KOEAXIS_AUDIO_TTL_HOURS=24` 清理终态过期音频，保留 SRT/ASS/JSON/日志）；
-  - [`modules/official/distribution/`](../modules/official/distribution)（`distribution`，基于 `catalog-real-chain-runner-312.json` 与 `catalog-ops.json` 的无例外、零旧仓官方闭包打包与 Linux profile 派生）；
-  - [`modules/official/observe/`](../modules/official/observe)（`observe`，`/proc` 内存采样与进度快照）以及已切至 `python -B -m modules.official.*` 的 [`deploy/server/`](../deploy/server) 模板。
-- **未闭环检查点**：`SERVER-P8B-001`（[`docs/archive/316`](archive/316-server-p8b-linux-resource-pack.md)）仍为阻塞状态，尚未连接 Linux 服务器采集实际逐文件哈希以生成经过完整实机验证的 Linux `resource_pack`。
+- **官方运维模块（`modules/official/`，`tools/server/*.py` 仅作极薄转发壳）**：
+  - [`modules/official/service_jobs/`](../modules/official/service_jobs)（`entry.web_api`、`service.jobs`）：标准库 HTTP/TLS 服务与单作业队列，定位为**熟人小团队共享工作台**（登录成员共享任务看板与下载，仅 `admin` 管理邀请码与 LLM 路由凭据），提供双语/单语 SRT/ASS 与自包含外部校对包 `review_bundle.zip` 下载；
+  - [`modules/official/workflow_job/`](../modules/official/workflow_job)（`workflow.job`、`control.retry`、`launch.py`、`config.server.cloud.cpu.json`）：作业级重试、断点续跑（`--resume-from`）与 `--seed-cloud-cache`；
+  - [`modules/official/storage_retention/`](../modules/official/storage_retention)：服务器按 `KOEAXIS_AUDIO_TTL_HOURS=24` 清理终态过期音频，保留字幕与报告；
+  - [`modules/official/observe/`](../modules/official/observe)：`/proc` 内存采样与进度快照；
+  - [`modules/official/distribution/`](../modules/official/distribution)：基于 `host/`、`modules/official/` 与注册清单的无例外发布闭包打包；日常 `--check` 校验路径闭包、零 `temporary`/`legacy` 泄漏与语法解析，打包 `--stage` / `--archive` 时现场计算实时 SHA-256 写入 `manifest.json`（如需额外校验静态 Catalog 逐文件哈希，传 `--strict-hash`）。
+- **容器与依赖真源**：[`deploy/server/requirements-server.txt`](../deploy/server/requirements-server.txt) 为 Linux 服务端 Python 依赖唯一真源，[`deploy/server/Dockerfile`](../deploy/server/Dockerfile) 直接通过 `pip install -r` 复用，避免依赖漂移。
+- **未闭环检查点**：`SERVER-P8B-001`（[`docs/archive/316`](archive/316-server-p8b-linux-resource-pack.md)）仍待连接目标 Linux 服务器采集实机逐文件哈希以完成 Linux `resource_pack` 验证。
 
 ## 4. 冻结质量门与汇报口径
 
-- **冻结门控**：使用 `verification_gold54` 与冻结 `gate.json`（SHA-256 `84196d3672a51596224c95eaf6989a8b7fff539f405d1949c452d31137eed0d3`），阈值严禁下调。
-- **口径分离**：历史第 54 期云端/CPU 运行中，12 阶段工程闭环与导出后质量检查均受限于冻结第 2 项（dev/test 金标命中未超基线）而呈现未通过/WARN；**任何工程改造、内存优化或部署验收均不得宣称“质量门已通过”**。
+- **冻结门控**：使用冻结 `gate.json`（SHA-256 `84196d3672a51596224c95eaf6989a8b7fff539f405d1949c452d31137eed0d3`），阈值严禁下调。
+- **口径分离**：工程上“12 阶段跑通 / 性能提速 / 发布审计通过”与质量门“是否通过”必须分列报告，严禁以工程可运行冒充质量放行。

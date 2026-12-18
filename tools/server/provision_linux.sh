@@ -14,9 +14,9 @@ bin/micromamba create -y -q -n mfa -c conda-forge python=3.13 montreal-forced-al
 echo "[2/5] chain env"
 bin/micromamba create -y -q -n chain -c conda-forge python=3.12 ffmpeg git
 echo "[3/5] torch cpu"
-"$MAMBA_ROOT_PREFIX/envs/chain/bin/pip" install --no-cache-dir torch==2.11.0 torchaudio==2.11.0 torchvision==0.26.0 --index-url https://download.pytorch.org/whl/cpu
+"$MAMBA_ROOT_PREFIX/envs/chain/bin/pip" install --no-cache-dir torch==2.11.0 torchaudio==2.11.0 --index-url https://download.pytorch.org/whl/cpu
 echo "[4/5] requirements"
-"$MAMBA_ROOT_PREFIX/envs/chain/bin/pip" install --no-cache-dir -r /opt/koeaxis/deploy/requirements-server.txt
+"$MAMBA_ROOT_PREFIX/envs/chain/bin/pip" install --no-cache-dir -r /opt/koeaxis/deploy/server/requirements-server.txt
 echo "[5/5] distributions the resource manifest requires, installed without dependencies"
 # qwen-asr would pull flask/gradio/qwen-omni-utils (unused); json-repair 0.59.5 is for the stage workers
 # (the launcher uses its own isolated 0.58.3 copy from the release archive).

@@ -13,4 +13,6 @@ tools/mfa-env/
 tools/mfa-root/
 tools/micromamba/
 samples/
+runs/experiments/
+runs/unit-host-*
 
