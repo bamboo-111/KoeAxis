@@ -13,7 +13,7 @@
   - **环境变量与凭据隔离**：`DeclaredEnvironment` 拒绝未声明读取与枚举，`SecretObservations` 对错误与 trace 中的敏感值做单向摘要脱敏。
   - **捕获字节闭包与资源作用域**：`capture_legacy_sources()` + `LegacyClosure` 按 SHA-256 只读捕获旧仓源文件并限制临时导入边界；`ResourceHandles` 管理 `legacy_closure`、[`stage_worker`](../modules/official/resource_runtime/stage_process.py) 与 `execution_lock`，提供 `resource_create`、`resource_borrow`、`resource_cancel`、`resource_release` 与 `resource_stage` 作用域（异常退出时由 `end_scope("stage")` 自动兜底终止子进程与释放锁）。
 
-宿主的最小边界守得很好——它没有内置任何 `prepare`/`transcribe`/`translate` 等业务调度逻辑，12 阶段控制权留在流程模块 [`modules/official/workflow_pipeline/operations.py`](../modules/official/workflow_pipeline/operations.py)（原 [`modules/temporary/real_chain_runner/runner.py`](../modules/temporary/real_chain_runner/runner.py) 保留作历史兼容引用至阶段 4）。
+宿主的最小边界守得很好——它没有内置任何 `prepare`/`transcribe`/`translate` 等业务调度逻辑，12 阶段控制权留在流程模块 [`modules/official/workflow_pipeline/operations.py`](../modules/official/workflow_pipeline/operations.py)。
 
 ## 2. 导致分叉的三个底层结构断层（阶段 1～3 全域收口进度）
 
@@ -21,7 +21,7 @@
 
 ### 断层一：原单 `interface_version` 校验锁死跨包组合（宿主侧已解除）
 - **原问题**：[`host/runtime.py`](../host/runtime.py) 曾强制 `target["interface_version"] != self.interface_version` 拒绝调用，导致 `b01`–`b26` 各包无法组合，真实链被迫另建巨型聚合 profile（`0.1.0-real-chain-runner`）重新包装 14 个模块。
-- **阶段 1～3 进展**：宿主 `0.2.0` 已改为按 `operation_interface_version(module, op)` 校验；阶段 2 于 `real_chain_runner` 拆分纳入 `credentials`、`config.manager`、`provider.asr.cloud`、`resource.models`、`resource.execution`（共 19 个实现）；阶段 3 第一域（`67b14c4`）、第二域（`c079110`）、第三域 A（`3811da0`）及第三域 B（本轮工作区）已将全部 **24 个生产实现晋升为 `modules/official/` 正式模块（`24 official + 0 temporary`）**，历史过渡包的最终删除与收编将在阶段 4 统一收尾。
+- **阶段 1～4 收口结果**：宿主 `0.2.0` 已改为按 `operation_interface_version(module, op)` 校验；阶段 2 于 `real_chain_runner` 拆分纳入 `credentials`、`config.manager`、`provider.asr.cloud`、`resource.models`、`resource.execution`（共 19 个实现）；阶段 3 第一域（`67b14c4`）、第二域（`c079110`）、第三域 A（`3811da0`）及第三域 B（`51f69af`）已将全部 **24 个生产实现晋升为 `modules/official/` 正式模块（`24 official + 0 temporary`）**，阶段 4 已完成运维层收编与历史过渡包清理。
 
 ### 断层二：原空 `config_view` 与缺失管理/晋升层（配置/凭据/资源与全域正式晋升已落地）
 - **原问题**：[`host/runtime.py`](../host/runtime.py) `envelope()` 曾固定填 `EMPTY_CONFIG`，且未建 `modules/management/` 与 `modules/official/`，导致 `b01`/`b02`/`b02s2` 配置能力接不上生产链，真实链只能由 [`launch.py`](../modules/temporary/real_chain_runner/launch.py) 手写配置并直读 `os.environ`。
@@ -33,7 +33,7 @@
   - 阶段 3 第一域（已提交 `67b14c4`）内化 4 个确定性/质量模块，使 [`module-registry/real_chain_runner/contracts-real-chain-runner-312.json`](../module-registry/real_chain_runner/contracts-real-chain-runner-312.json) 等全系列契约中的 `legacy_sources` 由 **66 归零**；
   - 阶段 3 第二域（已提交 `c079110`）内化 LLM/提示词/词表/节目上下文 8 个模块并移除 `_suspend_ordinary_legacy_imports()`；
   - 阶段 3 第三域 A（已提交 `3811da0`）内化 `credentials`/`config.manager`、`provider.asr.cloud`、`stage.prepare`/`stage.transcribe`/`stage.speaker` 等 6 个模块；
-  - 阶段 3 第三域 B（本轮工作区）完成 `stage.align`、`provider.mfa`、`stage.proofread_realign`、`resource.models`/`resource.execution`（[`modules/official/resource_runtime/`](../modules/official/resource_runtime)）与 `workflow.pipeline`（[`modules/official/workflow_pipeline/`](../modules/official/workflow_pipeline)）全部内化与晋升；全部 `modules/official/**/*.py` 对 `qwen_asr`/`optimizer`/`modules.temporary` 的静态导入数为 **0**，`isolated_work` 仅执行只读路径边界断言而不注入 `qwen_asr` `sys.path`。
+  - 阶段 3 第三域 B（已提交 `51f69af`）完成 `stage.align`、`provider.mfa`、`stage_proofread_realign`、`resource.models`/`resource.execution`（[`modules/official/resource_runtime/`](../modules/official/resource_runtime)）与 `workflow.pipeline`（[`modules/official/workflow_pipeline/`](../modules/official/workflow_pipeline)）全部内化与晋升；全部 `modules/official/**/*.py` 与 `host/runtime.py` 对 `qwen_asr`/`optimizer`/`modules.temporary` 的静态导入数为 **0**，`isolated_work` 仅执行只读路径边界断言而不注入 `qwen_asr` `sys.path`。
 - **阶段 4A–5 已完成的发布收编与受控热更新闭环**：
   - [`modules/official/stage_export/operations.py`](../modules/official/stage_export/operations.py) 已移除对 `modules/temporary/verification_gold54/evaluate.py` 的动态加载，改用内化 [`reference_diagnostic.py`](../modules/official/stage_export/reference_diagnostic.py)；主链路计划指向 [`module-registry/real_chain_runner/plan-real-chain-runner.json`](../module-registry/real_chain_runner/plan-real-chain-runner.json)；
   - [`modules/official/distribution/release_builder.py`](../modules/official/distribution/release_builder.py) 已清零 `WORKSPACE_EXCEPTIONS`（`0`）与 `LEGACY_EXCEPTIONS`（`0`），删除 `optimizer/` 扫描与旧仓强依赖，发布包完全基于 `modules/official/` 依赖闭包构建（零 `modules/temporary/`、零 `experiments/`、零 `legacy/`、零 `tools/server/`）；
@@ -41,7 +41,7 @@
 
 ## 3. 双轨资产盘点与回收映射
 
-阶段 3～4A 已将 24 个主链路核心模块与 7 个运维模块全部晋升至 `modules/official/`（共计 `31` 个正式实现）；阶段 4B 已按 STD-19 生成 [`phase4b-retirement-ledger.json`](../ledger/module-specs/phase4b-retirement-ledger.json) 并清理 44 个历史 `modules/temporary/` 过渡包，仅保留 8 个兼容目录（`b00` 自检基线 + 7 个供现行回归测试使用的 `real_*` 目录）：
+阶段 3～4A 已将 24 个主链路核心模块与 7 个运维模块全部晋升至 `modules/official/`（共计 `31` 个正式实现）；阶段 4B 及后续清理已按 STD-19 生成 [`phase4b-retirement-ledger.json`](../ledger/module-specs/phase4b-retirement-ledger.json) 并移除历史 `modules/temporary/` 过渡包，当前 `modules/temporary/` 仅保留 `b00` 自检基线：
 
 | 资产域 | 历史迁移包资产（阶段 4B 清理情况） | 当前正式实现（已全部晋升 `official`） | 路线 B 状态 |
 |---|---|---|---|

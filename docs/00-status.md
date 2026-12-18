@@ -27,7 +27,7 @@
 | **阶段 4** | 收编 `tools/server/`、落地零例外发布闭包并退役清理旧过渡包 | **已完成** | 落地 7 个官方运维模块（`7 official + 0 temporary`）并清理历史双轨包 |
 | **阶段 5** | 受控版本化热更新闭环实测（STD-21 ～ STD-23） | **已完成** | [`hot_update.py`](../modules/official/service_jobs/hot_update.py) 与 [`test_phase5_hot_update.py`](../tests/test_phase5_hot_update.py) 实测通过 |
 
-## 3. 当前代码基线（2026-12-17 核对）
+## 3. 当前代码基线（2026-12-18 核对）
 
 - **自包含运行环境**：已完全脱离并删除原 legacy `qwen3-asr` repository。`.venv312/`、`.model-cache/speaker/`、`tools/{mfa-env,mfa-root,micromamba}/`、`samples/` 均已迁入 repository root（已 `.gitignore`），测试统一使用 `.venv312` Python 3.12（`-B`）。
 - **宿主与 Catalog 校验减负**：
@@ -35,7 +35,7 @@
   - 仅在显式开启 `KOEAXIS_STRICT_CATALOG_HASH=1` 或 `build_release.py --strict-hash` 时启用静态 Catalog 逐文件哈希锁；执行 `--stage` / `--archive` 发布打包时仍对 `modules/official/` 与 `host/` 现场计算实时 SHA-256 写入 `manifest.json` 并在归档时防篡改。
 - **模块分层与测试现状**：
   - `modules/official/` 共 26 个官方包（主链路 24 实现 + 运维层 7 实现），`modules/official/common/` 已清零对上层业务包的反向导入并由 AST 边界测试守护；
-  - `tests/` 共 **27 个**现行回归测试模块（已将原 3,080 行混合回归测试拆分为 `test_guard_and_program_regressions.py`、`test_export_and_review_bundle.py` 与 `test_llm_routing_and_server_perf.py`），便携离线测试与发布审计全部接入 [`.github/workflows/ci.yml`](../.github/workflows/ci.yml)。
+  - `tests/` 共 **27 个**现行回归测试模块（已将原 3,080 行混合回归测试拆分为 `test_guard_and_program_regressions.py`、`test_export_and_review_bundle.py` 与 `test_llm_routing_and_server_perf.py`），[`pyproject.toml`](../pyproject.toml) `ruff` 静态检查、便携离线测试与发布审计全部接入 [`.github/workflows/ci.yml`](../.github/workflows/ci.yml)。
 - **生产运行链**：
   - 12 阶段固定链经官方 [`workflow_job/launch.py`](../modules/official/workflow_job/launch.py) 执行，支持双 ASR 协同（Qwen Cloud `filetrans` 主轨 + 可选 ElevenLabs `scribe_v3` 副轨）、声纹 v2 与逐句 CPU 三窗复核、纯 Gemini-native（默认 `gemini-4-hydrogen-xhigh`，支持 AI Studio 主路由 + 中转故障切换并发池）、自动词表、音乐与循环幻觉守卫、零量化服务端提速（Batch 1–4）及基于 `input_signature` + 产物 SHA-256 的阶段/批次级断点续跑。
 - **WebUI 与外部精校包**：

@@ -52,18 +52,15 @@
   - **Qwen3-ASR + KoeAxis 全链路（补充 [`togeradi-v2.json`](../experiments/references/togeradi-memory/togeradi-v2.json) 读音邮箱/问候语 ITN 后）**：全流 CER 降至 **9.87%**（`337` 编辑），安全句 CER 降至 **8.00%**（完全命中 `99/177`），假阳性告警 `2 → 0`。
 - **成本与最终裁定**：
   - **不切换 Scribe**：百炼 `qwen-audio-3.1-asr-flash-filetrans` 按秒后付费约 **¥0.792/小时**（第 54 期 ≈ ¥0.35/期，热词免费），而 Scribe 常规/高阶 API 约 **\$0.20–\$0.40/小时**（加 Keyterm 热词再加 **+\$0.05–\$0.08/小时**，单期成本高约 **2.5～4.5 倍** 且受月度 Credits 损耗影响），且 Scribe 无法替代本地声纹、对齐与后端 Gemini 切句/翻译/听音复核，过完后道后的准确率也低于 Qwen + 新 ITN。
-  - **并入主线的零成本改进**：（1）在 [`togeradi-v2.json`](../experiments/references/togeradi-memory/togeradi-v2.json) 补充读音邮箱 ITN（`email-phonetic-source`）、呼号空格兼容及问候语规则并修复相邻完整邮箱误掩码边界；（2）在 `stage.audio_review`（[`mimo_guards.py`](../modules/official/stage_audio_review/mimo_guards.py) / [`mimo_application.py`](../modules/official/stage_audio_review/mimo_application.py) / [`mimo_proofread.py`](../modules/official/stage_audio_review/mimo_proofread.py)）对无外部 ASS 参考的高置信听音修订新增**假名读音等价（`kana-reading-equivalent`）**与**节目术语表局部锚定（`glossary-term-grounded`）**安全放行条件。
+  - **并入主线的零成本改进**：（1）在 [`togeradi-v2.json`](../experiments/references/togeradi-memory/togeradi-v2.json) 补充读音邮箱 ITN（`email-phonetic-source`）、呼号空格兼容及问候语规则并修复相邻完整邮箱误掩码边界；（2）在 `stage.audio_review`（[`guards.py`](../modules/official/stage_audio_review/guards.py) / [`application.py`](../modules/official/stage_audio_review/application.py) / [`proofread.py`](../modules/official/stage_audio_review/proofread.py)，原 `mimo_*.py`）对无外部 ASS 参考的高置信听音修订新增**假名读音等价（`kana-reading-equivalent`）**与**节目术语表局部锚定（`glossary-term-grounded`）**安全放行条件。
 
 ---
 
-## 2. 当前保留的核心测试矩阵（按职责分组，共 47 个 `test_*.py`，其中 43 个核心离线回归模块）
+## 2. 当前保留的核心测试矩阵（按职责分组，共 27 个 `test_*.py`，其中 22 个已接入 CI 便携离线门禁）
 
 | 类别 | 保留测试文件 | 用途 |
 |---|---|---|
-| **宿主与管理基座** | `test_host_014.py`、`test_host_015.py`、`test_host_020.py`、`test_management_admission.py` | 宿主计划登记、多版本接口、不可变绑定、晋升/退役门控与环境脱敏 |
-| **生产运行链与阶段域（阶段 2–3）** | `test_phase2_integration.py`、`test_phase3_domain1.py`、`test_phase3_domain2.py`、`test_phase3_domain3a.py`、`test_phase3_domain3b.py`、`test_cloud_asr.py`、`test_real_chain_runner.py`、`test_real_chain_root_contract.py`、`test_real_chain_performance.py`、`test_real_chain_host312.py`、`test_real_chain_launch312.py`、`test_opt54_integration.py`、`test_cpu_launch.py`、`test_cpu_runner.py`、`test_cpu_finish.py`、`test_cpu_align_device.py`、`test_align_recovery_cloud.py`、`test_ass_source.py`、`test_cache_usage.py`、`test_empty_segment_downstream.py`、`test_export_empty_segment.py`、`test_proofread_realign_repair.py`、`test_usage_raw.py`、`test_usage_raw_performance.py` | 24 个 `modules/official/` 生产实现与 12 阶段主链路集成、契约与性能回归 |
-| **服务器生产隔离与解耦** | `test_server_decouple.py`、`test_server_legacy_root.py`、`test_server_p2f_isolation.py`、`test_server_p2g_finish_isolation.py`、`test_server_p2d_stream.py`*、`test_server_p2h_embedding.py`*、`test_server_p2i_stream.py`* | `KOEAXIS_LEGACY_ROOT` 隔离、子进程协议回收、`recover` BF16 与按行嵌入（带 `*` 需 `torch`） |
-| **正式运维、发布与热更新（阶段 4–5）** | `test_phase4_ops.py`、`test_phase5_hot_update.py`、`test_build_release.py`、`test_webui.py`、`test_run_job.py`、`test_purge_audio.py`、`test_progress_snapshot.py`、`test_mem_sampler.py`、`test_push_secrets.py` | 纯净发布闭包审计、WebUI/作业服务、TTL 清理、采样器、STD-20 转发壳与 STD-21～23 热更新闭环 |
-| **模块化精简与视图** | `test_module_views.py`、`test_simplify_state.py`、`test_inventory_tools.py` | 离线分层图生成（兼容 STD-19 退役台账）、结构精简回归与静态台账扫描 |
-
-> 另：根目录保留未纳管实验快照工具 `tools/real/` 与 `experiments/model-compare/`（不属于正式分发包，未在 Phase 4B 中自动删除）。
+| **宿主与管理基座** | `test_host_014.py`、`test_host_020.py`、`test_management_admission.py`、`test_module_views.py` | 宿主计划登记、多版本接口、不可变绑定、晋升/退役门控、环境脱敏与离线分层视图 |
+| **生产运行链与阶段回归** | `test_real_chain_root_contract.py`、`test_real_chain_performance.py`、`test_real_chain_host312.py`、`test_ass_source.py`、`test_cloud_asr.py`、`test_audio_review_and_overlap.py`、`test_opt_next3.py`、`test_guard_and_program_regressions.py`、`test_export_and_review_bundle.py`、`test_llm_routing_and_server_perf.py` | 12 阶段主链路契约与性能、双 ASR、音频复核与重叠恢复、守卫与节目规则隔离、导出与 `review_bundle`、Gemini 路由并发池与服务端优化 |
+| **正式运维、WebUI 与热更新** | `test_phase4_ops.py`、`test_phase5_hot_update.py`、`test_webui.py`、`test_webui_auth.py`、`test_run_job.py`、`test_purge_audio.py`、`test_progress_snapshot.py`、`test_mem_sampler.py` | 纯净发布闭包审计、WebUI/鉴权/流式下载、作业执行与重试、TTL 音频清理、内存采样与 STD-21～23 热更新闭环 |
+| **本地深度域验证（未入便携 CI）** | `test_opt54_integration.py`、`test_phase3_domain1.py`、`test_phase3_domain2.py`、`test_phase3_domain3a.py`、`test_phase3_domain3b.py` | 阶段 3 各域内化验收与本地整链/重型依赖定向回归 |

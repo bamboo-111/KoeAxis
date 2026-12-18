@@ -23,9 +23,9 @@
 - `module-registry/` — 契约 Profile、内容寻址 Catalog、Plan 登记与隔离 `json-repair`
 - `experiments/specifications/` & `experiments/references/` — B00/管理规范与公共提示词/术语/声纹模板
 - `deploy/server/` & `tools/` — 容器与 systemd 示例模板、发布审计器、运维薄转发入口
-- `tests/` — 23 套回归测试（纯离线假替身与确定性宿主校验）
-- `.github/workflows/ci.yml` — GitHub Actions 离线门禁（LF 行尾、`build_release --check`、B00 冒烟与可移植单测）
-- `docs/` — 现行架构、模块准入、运行规格与开发规范（`docs/00-status.md` 为入口）
+- `tests/` — 27 套回归测试（纯离线假替身与确定性宿主校验）
+- `pyproject.toml` & `.github/workflows/ci.yml` — GitHub Actions 离线门禁（LF 行尾、`ruff` 静态检查、`build_release --check`、B00 冒烟与 22 套可移植单测）
+- `docs/` — 现行架构、模块准入、运行规格、开发规范与评估日志（共 9 份，`docs/00-status.md` 为入口）
 
 ## 快速检查与测试
 

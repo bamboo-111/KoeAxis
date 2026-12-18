@@ -13,17 +13,20 @@
 
 ## 2. 红线保护文件（不可越界）
 
-1. **旧仓只读**：`E:/project/qwen3-asr` 严禁写入、改名、清缓存或执行产生副作用的修改。
+1. **自包含运行环境**：原 legacy `qwen3-asr` repository 已完全迁移并移除；本仓自带 `.venv312/`、`.model-cache/speaker/`、`tools/{mfa-env,mfa-root,micromamba}/` 与 `samples/`（均已 `.gitignore`），统一使用 `.venv312` Python 3.12（`-B`）。
 2. **用户未提交规格文件不动**：`ledger/module-specs/modules/stage.{audio_review,correct,text_review,translate}.md` 为用户本地保留变更，任何工单不得修改、暂存或回退它们。
-3. **不随意删改历史证据与未授权共享文件**：`runs/experiments/` 证据目录原样保留；`module-registry/plans.json`、`.gitattributes`、`docs/00-status.md` 等共享文件在多任务并行时串行合并。
-4. **提交纪律**：未经用户明确授权不执行 `git commit`；严禁 `git add -A`，提交时必须逐文件核对暂存清单。
+3. **不随意删改历史证据与未授权共享文件**：`runs/experiments/` 证据目录原样保留（新增本地实验目录由 `.gitignore` 忽略，已追踪基线证据保持受控）；`module-registry/plans.json`、`.gitattributes`、`docs/00-status.md` 等共享文件在多任务并行时串行合并。
+4. **提交纪律**：未经用户明确授权不执行 `git commit` 或 `git push`；严禁 `git add -A`，提交时必须逐文件核对暂存清单。
 
-## 3. 验证、Catalog 与副产物清理
+## 3. 验证、静态检查、Catalog 与副产物清理
 
-- **工单预检与包级验证**：
+- **静态检查与工单预检**：
+  - 根目录 [`pyproject.toml`](../pyproject.toml) 定义了接入 CI 的高信噪比 `ruff` 静态检查门禁（`ruff check host modules/official modules/management tests tools/server tools/verify`）；
   - 派工工单（格式沿用 [`docs/archive/76-work-ticket-template.md`](archive/76-work-ticket-template.md)）发出前运行 `python tools/verify/preflight_ticket.py <ticket>` 确认自洽；
   - 局部/包级验证使用定向测试或 `python tools/verify/verify_pkg.py --prefix <PREFIX> --plans ... --tests ...`，未经说明不在常规局部改动后盲跑全量 `unittest discover` 或真实大模型整期重跑。
-- **Catalog 内容摘要校验**：修改任何已纳入 `module-registry/` catalog 的模块后，须重建受影响 catalog 并校验所有 `content_files` 存在及 SHA-256 一致。
+- **Catalog 校验与发布打包**：
+  - 日常开发默认采用路径闭包 + 无符号链接 + 纯官方准入检查（`tools/server/build_release.py --check`），修改源码无需机械同步 4 份 Catalog 的逐文件 SHA-256；
+  - 仅在显式开启 `KOEAXIS_STRICT_CATALOG_HASH=1` 或 `build_release.py --strict-hash` 时启用静态逐文件哈希锁（如需同步静态 Catalog 哈希，可运行 `release_builder.sync_catalogs()`）；执行 `--stage` / `--archive` 时仍现场计算全部 `host/` 与 `modules/official/` 的实时 SHA-256 写入 `manifest.json`。
 - **`unit-host-*` 副产物清理**：宿主测试会在 `runs/` 下生成 `unit-host-*` 临时目录；每次测试验证结束后必须清理本轮新产生的 `unit-host-*` 目录（跳过其他仍在运行会话的目录），严禁将其当作正式证据或提交入库。
 
 ## 4. 跨会话与任务变更原则
