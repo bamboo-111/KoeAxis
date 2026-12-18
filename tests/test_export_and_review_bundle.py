@@ -47,9 +47,6 @@ RADIO = program_rules("togeradi-v1")
 
 class ExportAndReviewBundleTests(unittest.TestCase):
     def test_ep59_three_tier_fixes_unit_regressions(self) -> None:
-        from types import SimpleNamespace
-        from unittest.mock import patch
-
         from modules.official.common.asr_data import ASRData, ASRDataSeg
         from modules.official.common.models import WorkPaths
         from modules.official.common.speaker_assign import SpeakerAssigner as CommonAssigner, SpeakerTrack as CommonTrack
@@ -787,7 +784,6 @@ class ExportAndReviewBundleTests(unittest.TestCase):
             self.assertIn("完整编辑自主权", prompt)
 
     def test_ep61_generalized_engineering_guards(self):
-        from types import SimpleNamespace
         import numpy as np
         from modules.official.common.asr_data import ASRData, ASRDataSeg
         from modules.official.stage_audio_review.candidates import build_manifest_suspect_report, has_asr_repetition_loop

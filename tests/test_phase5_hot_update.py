@@ -677,7 +677,7 @@ class Phase5HotUpdateTests(unittest.TestCase):
         self.coordinator.switch_to("lvl-v1")
         self.coordinator.register_and_install(recs_co, man_co)
 
-        t1 = self.coordinator.start_task("lvl-run-1")
+        self.coordinator.start_task("lvl-run-1")
         sw_co = self.coordinator.switch_to("lvl-coexist")
         self.assertEqual(sw_co["update_level"], "version_coexist")
         self.coordinator.finish_task("lvl-run-1")

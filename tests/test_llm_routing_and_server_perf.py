@@ -579,7 +579,6 @@ class LlmRoutingAndServerPerfTests(unittest.TestCase):
 
     def test_auto_glossary_extract_parse_write_and_snapshot_fallback(self):
         from types import SimpleNamespace
-        from modules.official.common.program_rules import GENERIC
         from modules.official.resources_llm.glossary import (
             extract_episode_glossary_digest,
             maybe_build_auto_glossary,
@@ -681,7 +680,7 @@ class LlmRoutingAndServerPerfTests(unittest.TestCase):
         from types import SimpleNamespace
         from modules.official.common.asr_data import ASRDataSeg
         from modules.official.common.models import WorkPaths
-        from modules.official.common.program_rules import GENERIC, ProgramRules
+        from modules.official.common.program_rules import ProgramRules
         from modules.official.stage_export.operations import _suppress_music_segment_voiceprint_mislabels
         from modules.official.stage_export.review_bundle import _build_overlap_hotspots, detect_music_segments
         from modules.official.common.speaker_assign import OTHERS_SPEAKER

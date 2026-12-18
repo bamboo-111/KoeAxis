@@ -399,7 +399,6 @@ class Domain3BVerificationTests(unittest.TestCase):
         out_name = "runs/experiments/D3B-ASYNC-" + os.urandom(6).hex()
         out_dir = (ROOT / out_name).resolve()
         self.addCleanup(lambda: __import__("shutil").rmtree(out_dir, True))
-        profile = "module-registry/real_chain_runner/contracts-real-chain-runner-312.json"
         catalog = "module-registry/real_chain_runner/catalog-real-chain-runner-312.json"
         cat_data = json.loads((ROOT / catalog).read_text(encoding="utf-8"))
         rec_rm = next(r for r in cat_data["implementations"] if r["module_id"] == "resource.models")

@@ -1,0 +1,64 @@
+[project]
+name = "koeaxis"
+version = "0.2.0"
+description = "KoeAxis modular subtitle production pipeline and studio workbench"
+requires-python = ">=3.12"
+
+[tool.ruff]
+target-version = "py312"
+line-length = 120
+exclude = [
+    ".git",
+    ".venv*",
+    ".model-cache",
+    "backups",
+    "docs",
+    "experiments",
+    "ledger",
+    "module-registry/real_chain_runner/resources",
+    "modules/temporary",
+    "runs",
+    "samples",
+    "tools/mfa-env",
+    "tools/mfa-root",
+    "tools/micromamba",
+    "verify-out",
+]
+
+[tool.ruff.lint]
+# High-signal bug-catcher gate enforced in CI (zero false positives on active code).
+select = [
+    "E9",
+    "E722",
+    "F601",
+    "F602",
+    "F631",
+    "F632",
+    "F633",
+    "F634",
+    "F701",
+    "F702",
+    "F704",
+    "F706",
+    "F707",
+    "F811",
+    "F821",
+    "F822",
+    "F823",
+    "F841",
+    "F901",
+    "B006",
+    "B012",
+    "B015",
+    "B018",
+]
+
+[tool.ruff.lint.per-file-ignores]
+# Upstream-ported ReDimNet neural network architecture definitions.
+"modules/official/stage_speaker/redimnet_*.py" = ["B006", "F821", "F841", "F901"]
+# Historical skipped legacy-repo comparison tests referencing removed OLD root.
+"tests/test_phase3_domain1.py" = ["F821"]
+"tests/test_phase3_domain2.py" = ["F821"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

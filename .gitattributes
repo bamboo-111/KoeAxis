@@ -21,5 +21,6 @@ experiments/references/**/*.csv text eol=lf
 # Documentation and root config
 docs/*.md text eol=lf
 README.md text eol=lf
+pyproject.toml text eol=lf
 .gitignore text eol=lf
 .gitattributes text eol=lf
