@@ -486,6 +486,102 @@ def _suppress_music_segment_voiceprint_mislabels(
     return revised
 
 
+def _derive_unresolved_cue_effects(work_paths: WorkPaths, segments: Sequence[Any]) -> list[str]:
+    """Attach restrained `CHECK:...` ASS Effect tags only to objectively unresolved cues (never resolved suspects)."""
+    if not segments:
+        return []
+    from modules.official.common.text_utils import has_asr_repetition_loop
+
+    proofread_dir = work_paths.workdir / "experiments/mimo-proofread"
+    s1_ids: set[str] = set()
+    s1_path = proofread_dir / "mimo_stage1_text_suspect_report.json"
+    if s1_path.is_file():
+        s1_raw = read_json(s1_path, default=[])
+        if isinstance(s1_raw, list):
+            for row in s1_raw:
+                if isinstance(row, dict):
+                    for sid in row.get("suspect_ids") or ():
+                        sid_s = str(sid).strip()
+                        if sid_s:
+                            s1_ids.add(sid_s)
+
+    reviewed_ids: set[str] = set()
+    s2_still_needs: set[str] = set()
+    s2_path = proofread_dir / "mimo_stage2_nearby_audio_report.json"
+    if s2_path.is_file():
+        s2_raw = read_json(s2_path, default=[])
+        if isinstance(s2_raw, list):
+            for row in s2_raw:
+                if not isinstance(row, dict):
+                    continue
+                if row.get("status") == "completed":
+                    for tid in row.get("target_ids") or ():
+                        tid_s = str(tid).strip()
+                        if tid_s:
+                            reviewed_ids.add(tid_s)
+                for sugg in row.get("suggestions") or ():
+                    if isinstance(sugg, dict) and sugg.get("needs_audio_review") is True:
+                        sid_s = str(sugg.get("id") or "").strip()
+                        if sid_s:
+                            s2_still_needs.add(sid_s)
+
+    unreviewed_s1 = s1_ids - reviewed_ids
+    manifest_path = (
+        work_paths.mimo_proofread_manifest
+        if work_paths.mimo_proofread_manifest.is_file()
+        else work_paths.translated_manifest
+    )
+    manifest = read_json(manifest_path, default={}) if manifest_path.is_file() else {}
+    unresolved_spans: list[tuple[int, int, tuple[str, ...]]] = []
+    if isinstance(manifest, dict):
+        for raw_id, row in manifest.items():
+            if not isinstance(row, dict):
+                continue
+            sid = str(raw_id).strip()
+            try:
+                s_ms = int(row.get("start_time", 0) or 0)
+                e_ms = int(row.get("end_time", 0) or 0)
+            except (TypeError, ValueError):
+                continue
+            if e_ms <= s_ms:
+                continue
+            orig = str(row.get("original_subtitle") or "").strip()
+            trans = str(row.get("translated_subtitle") or "").strip()
+            stypes = {str(t).strip() for t in (row.get("suspect_types") or ()) if str(t).strip()}
+            tags: list[str] = []
+            if orig and has_asr_repetition_loop(orig):
+                tags.append("听辨存疑")
+            elif orig and not trans:
+                tags.append("听辨存疑")
+            elif sid in s2_still_needs or sid in unreviewed_s1:
+                if stypes & {"entity", "name"}:
+                    tags.append("专名待核")
+                else:
+                    tags.append("听辨存疑")
+            if tags:
+                unresolved_spans.append((s_ms, e_ms, tuple(dict.fromkeys(tags))))
+
+    if not unresolved_spans:
+        return [""] * len(segments)
+
+    effects: list[str] = []
+    for seg in segments:
+        s_ms = int(seg.start_time)
+        e_ms = int(seg.end_time)
+        dur = max(1, e_ms - s_ms)
+        matched_tags: list[str] = []
+        for us, ue, tags in unresolved_spans:
+            ov = min(e_ms, ue) - max(s_ms, us)
+            if ov <= 0:
+                continue
+            if ov / max(1, min(dur, ue - us)) >= 0.50:
+                for tag in tags:
+                    if tag not in matched_tags:
+                        matched_tags.append(tag)
+        effects.append(f"CHECK:{';'.join(matched_tags)}" if matched_tags else "")
+    return effects
+
+
 def _write_speaker_ass(
     work_paths: WorkPaths,
     asr_data: ASRData,
@@ -620,6 +716,7 @@ def _write_speaker_ass(
             )
         ass_config = load_enrollment(speaker_enroll).ass
         title = _load_project_metadata(work_paths).get("source_name", "") or work_paths.workdir.name
+        cue_effects = _derive_unresolved_cue_effects(work_paths, segments)
         text = build_speaker_ass(
             segments,
             labels,
@@ -627,6 +724,7 @@ def _write_speaker_ass(
             ass_config=ass_config,
             title=title,
             overlay_cues=overlay_cues,
+            cue_effects=cue_effects,
             program=program,
         )
         zh_text = build_speaker_ass(
@@ -637,6 +735,7 @@ def _write_speaker_ass(
             title=title,
             language_mode="zh",
             overlay_cues=overlay_cues,
+            cue_effects=cue_effects,
             program=program,
         )
         ja_text = build_speaker_ass(
@@ -647,6 +746,7 @@ def _write_speaker_ass(
             title=title,
             language_mode="ja",
             overlay_cues=overlay_cues,
+            cue_effects=cue_effects,
             program=program,
         )
     except Exception as exc:  # noqa: BLE001 - matching legacy optional ASS log behavior

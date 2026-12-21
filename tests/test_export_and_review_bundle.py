@@ -932,6 +932,63 @@ class ExportAndReviewBundleTests(unittest.TestCase):
 
         doc_text = (ROOT / "docs/codex-review-prompt.md").read_text(encoding="utf-8").strip()
         self.assertEqual(doc_text, _REVIEW_PROMPT_MD.strip())
+        self.assertIn("CHECK:听辨存疑", doc_text)
+        self.assertIn("Effect", doc_text)
+
+    def test_ass_effect_tags_only_mark_unresolved_cues_and_sanitize_reserved_effects(self):
+        from modules.official.common.asr_data import ASRDataSeg
+        from modules.official.common.models import WorkPaths
+        from modules.official.stage_export.operations import _derive_unresolved_cue_effects
+        from modules.official.stage_export.speaker_export import CueSpeaker, build_speaker_ass, sanitize_ass_effect
+
+        self.assertEqual(sanitize_ass_effect("CHECK:听辨存疑,专名待核"), "CHECK:听辨存疑;专名待核")
+        self.assertEqual(sanitize_ass_effect("Banner;20"), "CHECK:Banner;20")
+        self.assertEqual(sanitize_ass_effect("Scroll up;10;20;30"), "CHECK:Scroll up;10;20;30")
+
+        segs = [
+            ASRDataSeg("こんにちは", 1000, 2500, "你好"),
+            ASRDataSeg("テストです", 3000, 4500, "这是测试"),
+            ASRDataSeg("香港リンネ", 5000, 6500, "香港Rinne"),
+            ASRDataSeg("DarlingDarlingDarlingDarlingDarling", 7000, 8500, "达令"),
+        ]
+        with tempfile.TemporaryDirectory() as td:
+            wp = WorkPaths.from_workdir(Path(td))
+            pr_dir = wp.workdir / "experiments/mimo-proofread"
+            pr_dir.mkdir(parents=True, exist_ok=True)
+            # Cue 1: legacy translate needs_audio_review=True, already resolved in stage2 -> MUST stay empty!
+            # Cue 2: stage2 explicitly returned needs_audio_review=True -> CHECK:听辨存疑
+            # Cue 3: stage1 suspect skipped/unreviewed by stage2 with entity type -> CHECK:专名待核
+            # Cue 4: repetition loop still present -> CHECK:听辨存疑
+            manifest = {
+                "1": {"start_time": 1000, "end_time": 2500, "original_subtitle": "こんにちは", "translated_subtitle": "你好", "needs_audio_review": True},
+                "2": {"start_time": 3000, "end_time": 4500, "original_subtitle": "テストです", "translated_subtitle": "这是测试", "needs_audio_review": True},
+                "3": {"start_time": 5000, "end_time": 6500, "original_subtitle": "香港リンネ", "translated_subtitle": "香港Rinne", "needs_audio_review": True, "suspect_types": ["entity"]},
+                "4": {"start_time": 7000, "end_time": 8500, "original_subtitle": "DarlingDarlingDarlingDarlingDarling", "translated_subtitle": "达令"},
+            }
+            wp.mimo_proofread_manifest.write_text(json.dumps(manifest, ensure_ascii=False), encoding="utf-8")
+            (pr_dir / "mimo_stage1_text_suspect_report.json").write_text(
+                json.dumps([{"suspect_ids": ["1", "2", "3"]}], ensure_ascii=False), encoding="utf-8"
+            )
+            (pr_dir / "mimo_stage2_nearby_audio_report.json").write_text(
+                json.dumps([
+                    {"status": "completed", "target_ids": ["1"], "suggestions": []},
+                    {"status": "completed", "target_ids": ["2"], "suggestions": [{"id": "2", "needs_audio_review": True}]},
+                ], ensure_ascii=False),
+                encoding="utf-8",
+            )
+            effects = _derive_unresolved_cue_effects(wp, segs)
+            self.assertEqual(effects, ["", "CHECK:听辨存疑", "CHECK:专名待核", "CHECK:听辨存疑"])
+
+            ass_txt = build_speaker_ass(
+                segs,
+                [CueSpeaker("理名", 0.9)] * 4,
+                members=["理名"],
+                cue_effects=effects,
+            )
+            self.assertIn(",0,0,0,,你好\\Nこんにちは", ass_txt)
+            self.assertIn(",0,0,0,CHECK:听辨存疑,这是测试\\Nテストです", ass_txt)
+            self.assertIn(",0,0,0,CHECK:专名待核,香港Rinne\\N香港リンネ", ass_txt)
+            self.assertNotIn("Comment:", ass_txt)
 
 
 if __name__ == "__main__":

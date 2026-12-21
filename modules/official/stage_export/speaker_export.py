@@ -390,6 +390,28 @@ def _overlay_margin_v(info: dict[str, str], language_mode: str) -> int:
     return max(10, round(res_y * ratio))
 
 
+_ASS_RESERVED_EFFECT_PREFIXES = (
+    "scroll up",
+    "scroll down",
+    "banner",
+    "karaoke",
+    "template",
+    "code",
+    "fx",
+)
+
+
+def sanitize_ass_effect(effect: Any) -> str:
+    """Normalize a custom ASS Dialogue Effect tag so it never breaks columns or triggers libass built-in effects."""
+    raw = str(effect or "").replace("\r", " ").replace("\n", " ").replace(",", ";").strip()
+    if not raw:
+        return ""
+    lowered = raw.lower()
+    if any(lowered.startswith(prefix) for prefix in _ASS_RESERVED_EFFECT_PREFIXES):
+        raw = f"CHECK:{raw}"
+    return raw[:64]
+
+
 def build_speaker_ass(
     segments: Sequence[Any],
     labels: Sequence[Any],
@@ -400,6 +422,8 @@ def build_speaker_ass(
     title: str = "",
     language_mode: str = "bilingual",
     overlay_cues: Sequence[tuple[Any, Any]] | None = None,
+    cue_effects: Sequence[str] | None = None,
+    overlay_effects: Sequence[str] | None = None,
     program: ProgramRules = GENERIC,
 ) -> str:
     if language_mode not in VALID_LANGUAGE_MODES:
@@ -462,15 +486,16 @@ def build_speaker_ass(
             )
         )
         fitted_text = _fit_wide_ass_text(_ass_text(text), style_line=style_line_for_cue, info=info)
+        effect = sanitize_ass_effect(cue_effects[index]) if (cue_effects is not None and index < len(cue_effects)) else ""
         line = (
             f"Dialogue: 0,{_ass_time(int(segment.start_time))},{_ass_time(int(segment.end_time))},{style},{name},"
-            f"0,0,0,,{fitted_text}"
+            f"0,0,0,{effect},{fitted_text}"
         )
         events.append(line)
         sortable.append((int(segment.start_time), int(segment.end_time), 0, line))
     if overlay_cues:
         ov_margin_v = _overlay_margin_v(info, language_mode)
-        for ov_seg, ov_label in overlay_cues:
+        for ov_idx, (ov_seg, ov_label) in enumerate(overlay_cues):
             ov_spk = getattr(ov_label, "speaker", "") or ""
             if ov_spk in styles:
                 ov_style = _style_name(styles[ov_spk])
@@ -495,9 +520,14 @@ def build_speaker_ass(
                 )
             )
             ov_fitted = _fit_wide_ass_text(_ass_text(ov_text), style_line=ov_style_line, info=info)
+            ov_effect = (
+                sanitize_ass_effect(overlay_effects[ov_idx])
+                if (overlay_effects is not None and ov_idx < len(overlay_effects))
+                else ""
+            )
             ov_line = (
                 f"Dialogue: 1,{_ass_time(int(ov_seg.start_time))},{_ass_time(int(ov_seg.end_time))},{ov_style},{SPEAKER_OVERLAP_NAME},"
-                f"0,0,{ov_margin_v},,{ov_fitted}"
+                f"0,0,{ov_margin_v},{ov_effect},{ov_fitted}"
             )
             sortable.append((int(ov_seg.start_time), int(ov_seg.end_time), 1, ov_line))
         sortable.sort(key=lambda row: (row[0], row[1], row[2]))
