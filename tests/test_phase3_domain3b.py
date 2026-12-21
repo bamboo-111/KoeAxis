@@ -884,6 +884,166 @@ class StageAlignDPDecoderTests(unittest.TestCase):
                 res_bad2 = wrapper.run_segment(seg, cleanup=False)
             self.assertEqual(res_bad2.status, "failed")
 
+    def test_shift_ensemble_multi_char_penalty_and_leading_vad_bias(self):
+        import numpy as np
+        import torch
+        from modules.official.common.models import TranscriptSegment
+
+        # Default word penalties apply multi-char=2.0 and single-char=0.0 uniformly,
+        # while an explicit override applies to every word.
+        self.assertEqual(aligner._default_dp_word_penalties(["と", "サイズ", "a"], None), [0.0, 2.0, 0.0])
+        self.assertEqual(aligner._default_dp_word_penalties(["と", "サイズ"], 0.5), [0.5, 0.5])
+
+        # Verify shift_ensemble path no longer hardcodes [0.0] penalties when env override is unset.
+        class _Inputs(dict):
+            def to(self, *_args, **_kwargs):
+                return self
+
+        class _Proc:
+            def __call__(self, *, text, audio, return_tensors="pt", padding=True):
+                del text, audio, return_tensors, padding
+                return _Inputs(input_ids=torch.tensor([[10, 99, 99, 11, 99, 99]], dtype=torch.long))
+
+        class _SeqThinker:
+            def __init__(self, logits_list):
+                self.logits_list = logits_list
+                self.calls = 0
+
+            def __call__(self, **_inputs):
+                out = self.logits_list[self.calls]
+                self.calls += 1
+                return SimpleNamespace(logits=out)
+
+        base_logits = torch.full((1, 6, 20), -20.0, dtype=torch.float32)
+        base_logits[0, 1, 2] = 10.0  # word 0 ("サイズ") start at bin 2 (grid col 4 -> 160ms)
+        base_logits[0, 2, 2] = 6.0   # zero-dur beats bin 3 by 0.5 < 2.0
+        base_logits[0, 2, 3] = 5.5   # pushed to bin 3 (grid col 6 -> 240ms) under multi-char=2.0
+        base_logits[0, 4, 4] = 10.0  # word 1 ("です") start at bin 4 (320ms)
+        base_logits[0, 5, 10] = 10.0 # word 1 end at bin 10 (800ms) -> 0.64s coverage of 1.0s
+        shift_logits = torch.full((1, 6, 20), -2.0, dtype=torch.float32)  # uniform low-confidence pass
+
+        class _AlignerProc:
+            def encode_timestamp(self, text, language):
+                del text, language
+                return ["サイズ", "です"], "encoded"
+
+        class _Model:
+            def __init__(self):
+                self.model = SimpleNamespace(
+                    thinker=_SeqThinker([base_logits, shift_logits]),
+                    device=torch.device("cpu"),
+                    dtype=torch.float32,
+                )
+                self.processor = _Proc()
+                self.aligner_processor = _AlignerProc()
+                self.timestamp_token_id = 99
+                self.timestamp_segment_time = 80.0
+
+        fake_wav = np.zeros(16000, dtype=np.float32)
+        seg = TranscriptSegment("seg_pen", "ignored.wav", 10.0, 11.0, "サイズです", "Japanese")
+        fake_mod = sys.modules[_Model.__module__]
+        with mock.patch.object(fake_mod, "normalize_audios", return_value=[fake_wav], create=True), mock.patch.object(
+            aligner, "_silero_frame_probs_16k", return_value=None
+        ):
+            wrapper = aligner.QwenForcedAligner("m", dtype="fp16", device="cpu")
+            wrapper._model = _Model()
+            with mock.patch.dict(os.environ, {"KOEAXIS_ALIGN_SHIFT_ENSEMBLE": "1", "KOEAXIS_ALIGN_SUBBIN": "off"}):
+                os.environ.pop("KOEAXIS_ALIGN_DP_ZERO_PENALTY", None)
+                res = wrapper.run_segment(seg, cleanup=False)
+            wrapper._model = _Model()
+            with mock.patch.dict(
+                os.environ,
+                {"KOEAXIS_ALIGN_SHIFT_ENSEMBLE": "1", "KOEAXIS_ALIGN_SUBBIN": "off", "KOEAXIS_ALIGN_DP_ZERO_PENALTY": "0"},
+            ):
+                res_z0 = wrapper.run_segment(seg, cleanup=False)
+        self.assertEqual(res.status, "completed")
+        self.assertEqual((res.tokens[0].start_time, res.tokens[0].end_time), (10.16, 10.24))
+        self.assertEqual(res_z0.status, "completed")
+        self.assertEqual((res_z0.tokens[0].start_time, res_z0.tokens[0].end_time), (10.16, 10.16))
+
+        # Leading VAD bias suppresses false peaks before the first speech frame without touching -1e9 gaps.
+        mat = np.full((2, 20), -5.0, dtype=np.float64)
+        mat[:, 1::2] = -1e9  # odd interleaved invalid placeholders
+        mat[0, 0] = -0.2     # false peak at t=0ms (prob ~0.82)
+        mat[0, 16] = -3.5    # true speech peak at 640ms (delta = 3.3 < 4.0)
+        mat[1, 18] = -0.2    # end at 720ms
+        # Silero 32ms chunks: silence for 0..576ms (18 chunks), speech at 576ms+
+        vad_probs = np.array([0.04] * 18 + [0.85] * 20, dtype=np.float64)
+        biased = aligner._apply_leading_vad_bias(mat, fake_wav, step_ms=40.0, vad_probs=vad_probs)
+        # Invalid odd placeholders stay untouched.
+        self.assertTrue(np.all(biased[:, 1::2] == -1e9))
+        # First speech bin is <= 13 (center 520ms + pad_right 80ms >= 576ms); leading bin 0 is penalized by 4.0.
+        self.assertAlmostEqual(biased[0, 0], mat[0, 0] - 4.0)
+        self.assertAlmostEqual(biased[0, 16], mat[0, 16])
+        self.assertEqual(aligner.dp_monotonic_decode_bins(biased, zero_dur_penalty=0.0)[0], 16)
+
+        # Guards: low overall VAD peak, speech starting at bin 0, and penalty=0 are strict no-ops.
+        low_vad = np.full(30, 0.20, dtype=np.float64)
+        self.assertIs(aligner._apply_leading_vad_bias(mat, fake_wav, step_ms=40.0, vad_probs=low_vad), mat)
+        early_vad = np.full(30, 0.80, dtype=np.float64)
+        self.assertIs(aligner._apply_leading_vad_bias(mat, fake_wav, step_ms=40.0, vad_probs=early_vad), mat)
+        with mock.patch.dict(os.environ, {"KOEAXIS_ALIGN_LEADING_VAD_PENALTY": "0"}):
+            self.assertIs(aligner._apply_leading_vad_bias(mat, fake_wav, step_ms=40.0, vad_probs=vad_probs), mat)
+        with mock.patch.dict(os.environ, {"KOEAXIS_ALIGN_LEADING_VAD_PENALTY": "-1"}):
+            with self.assertRaises(ValueError):
+                aligner._resolve_leading_vad_penalty()
+
+    def test_repair_piece_ranges_preserves_zero_duration_anchors(self):
+        from modules.official.common import align_validation as av
+
+        # Case 1 (HALFTIME seg[22] サイズ): leading zero-duration token well past owned_start_ms
+        # keeps its raw timestamp instead of snapping back to owned_start_ms.
+        pieces = [
+            {"text": "サイズ", "start_ms": 236290, "end_ms": 236290},
+            {"text": "アップ", "start_ms": 236523, "end_ms": 236756},
+        ]
+        ranges = av._repair_piece_ranges(pieces, 235704, 246450)
+        self.assertEqual(ranges, [(236290, 236450), (236523, 236756)])
+
+        # Case 2 (EP59 seg[55] た): leading zero-duration token pinned right against next token
+        # backs off locally by default duration instead of snapping to owned_start_ms.
+        pieces2 = [
+            {"text": "た", "start_ms": 571380, "end_ms": 571380},
+            {"text": "気", "start_ms": 571380, "end_ms": 571480},
+        ]
+        ranges2 = av._repair_piece_ranges(pieces2, 571130, 583810)
+        self.assertEqual(ranges2, [(571220, 571380), (571380, 571480)])
+
+        # Case 3: mid-segment long gap (>800ms) with zero-duration token near right keeps raw anchor.
+        pieces3 = [
+            {"text": "前", "start_ms": 10000, "end_ms": 10200},
+            {"text": "中", "start_ms": 12000, "end_ms": 12000},
+            {"text": "後", "start_ms": 12200, "end_ms": 12500},
+        ]
+        ranges3 = av._repair_piece_ranges(pieces3, 9700, 13000)
+        self.assertEqual(ranges3, [(10000, 10200), (12000, 12160), (12200, 12500)])
+
+        # Case 4: mid-segment long gap with zero-duration token pinned to right backs off locally.
+        pieces4 = [
+            {"text": "前", "start_ms": 10000, "end_ms": 10200},
+            {"text": "中", "start_ms": 12200, "end_ms": 12200},
+            {"text": "後", "start_ms": 12200, "end_ms": 12500},
+        ]
+        ranges4 = av._repair_piece_ranges(pieces4, 9700, 13000)
+        self.assertEqual(ranges4, [(10000, 10200), (12040, 12200), (12200, 12500)])
+
+        # Case 5: multiple leading zero-duration tokens with distinct anchors stay monotonic and >= raw.
+        pieces5 = [
+            {"text": "あ", "start_ms": 5000, "end_ms": 5000},
+            {"text": "い", "start_ms": 5400, "end_ms": 5400},
+            {"text": "う", "start_ms": 5700, "end_ms": 5900},
+        ]
+        ranges5 = av._repair_piece_ranges(pieces5, 4500, 6200)
+        self.assertEqual(ranges5, [(5000, 5160), (5400, 5560), (5700, 5900)])
+
+        # Case 6: missing raw start (0) before owned_start_ms clamps cleanly to owned_start_ms.
+        pieces6 = [
+            {"text": "あ", "start_ms": 0, "end_ms": 0},
+            {"text": "い", "start_ms": 5500, "end_ms": 5700},
+        ]
+        ranges6 = av._repair_piece_ranges(pieces6, 5000, 6000)
+        self.assertEqual(ranges6, [(5000, 5160), (5500, 5700)])
+
 
 if __name__ == "__main__":
     unittest.main()

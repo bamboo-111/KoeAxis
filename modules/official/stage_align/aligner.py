@@ -7,6 +7,7 @@ import math
 import os
 import re
 import sys
+import threading
 from dataclasses import dataclass
 from typing import Any, Sequence
 
@@ -47,6 +48,11 @@ DEFAULT_DP_MULTI_CHAR_ZERO_PENALTY = 2.0
 DEFAULT_ALIGN_SHIFT_ENSEMBLE = "auto"
 DEFAULT_ALIGN_SUBBIN = "auto"
 DEFAULT_ALIGN_SUBBIN_RADIUS = 1
+DEFAULT_ALIGN_LEADING_VAD_PENALTY = 4.0
+DEFAULT_ALIGN_LEADING_VAD_THRESHOLD = 0.15
+DEFAULT_ALIGN_LEADING_VAD_MIN_PEAK = 0.35
+DEFAULT_ALIGN_LEADING_VAD_PAD_LEFT_MS = 40.0
+DEFAULT_ALIGN_LEADING_VAD_PAD_RIGHT_MS = 80.0
 _VALID_ALIGN_DECODERS = frozenset({"dp", "argmax"})
 _VALID_SUBBIN_MODES = frozenset({"all", "zero", "off"})
 
@@ -397,6 +403,105 @@ def _resolve_dp_zero_penalty() -> float | None:
     if not math.isfinite(value) or value < 0.0:
         raise ValueError(f"KOEAXIS_ALIGN_DP_ZERO_PENALTY must be >= 0, got {stripped!r}")
     return value
+
+
+def _resolve_leading_vad_penalty() -> float:
+    raw = os.environ.get("KOEAXIS_ALIGN_LEADING_VAD_PENALTY")
+    if raw is None or not raw.strip():
+        return DEFAULT_ALIGN_LEADING_VAD_PENALTY
+    stripped = raw.strip()
+    try:
+        value = float(stripped)
+    except ValueError as exc:
+        raise ValueError(f"KOEAXIS_ALIGN_LEADING_VAD_PENALTY must be a finite number, got {stripped!r}") from exc
+    if not math.isfinite(value) or value < 0.0:
+        raise ValueError(f"KOEAXIS_ALIGN_LEADING_VAD_PENALTY must be >= 0, got {stripped!r}")
+    return value
+
+
+def _default_dp_word_penalties(
+    word_list: Sequence[str],
+    zero_dur_penalty: float | None,
+) -> list[float]:
+    if zero_dur_penalty is not None:
+        return [float(zero_dur_penalty)] * len(word_list)
+    return [0.0 if len(word) <= 1 else DEFAULT_DP_MULTI_CHAR_ZERO_PENALTY for word in word_list]
+
+
+def _silero_frame_probs_16k(audio_16k: np.ndarray) -> np.ndarray | None:
+    """Compute per-32ms Silero VAD speech probabilities for a 16kHz mono waveform."""
+    global _SILERO_CACHE
+    chunk_size = 512
+    samples = np.asarray(audio_16k, dtype=np.float32)
+    if samples.ndim > 1:
+        samples = samples.mean(axis=1)
+    num_chunks = len(samples) // chunk_size
+    if num_chunks <= 0:
+        return None
+    try:
+        import torch
+        from silero_vad import load_silero_vad
+    except ImportError:
+        return None
+    try:
+        with _SILERO_LOCK:
+            if _SILERO_CACHE is None:
+                _SILERO_CACHE = load_silero_vad()
+            _SILERO_CACHE.reset_states()
+            probs = np.empty(num_chunks, dtype=np.float64)
+            with torch.inference_mode():
+                for idx in range(num_chunks):
+                    chunk = samples[idx * chunk_size : (idx + 1) * chunk_size]
+                    probs[idx] = float(_SILERO_CACHE(torch.from_numpy(chunk), 16000).item())
+            return probs
+    except Exception:  # pragma: no cover - defensive audio/VAD guard
+        LOGGER.debug("Leading VAD frame probability check skipped", exc_info=True)
+        return None
+
+
+def _apply_leading_vad_bias(
+    score_mat: Any,
+    audio_16k: np.ndarray,
+    *,
+    step_ms: float,
+    penalty: float | None = None,
+    threshold: float = DEFAULT_ALIGN_LEADING_VAD_THRESHOLD,
+    min_peak: float = DEFAULT_ALIGN_LEADING_VAD_MIN_PEAK,
+    pad_left_ms: float = DEFAULT_ALIGN_LEADING_VAD_PAD_LEFT_MS,
+    pad_right_ms: float = DEFAULT_ALIGN_LEADING_VAD_PAD_RIGHT_MS,
+    vad_probs: np.ndarray | None = None,
+) -> Any:
+    """Suppress false aligner peaks in leading non-speech padding before the first speech onset."""
+    eff_penalty = _resolve_leading_vad_penalty() if penalty is None else float(penalty)
+    if eff_penalty <= 0.0:
+        return score_mat
+    arr = _to_numpy_2d_float64(score_mat, name="score_mat")
+    slots, num_bins = arr.shape
+    if slots == 0 or num_bins <= 1 or step_ms <= 0.0:
+        return score_mat
+    probs = vad_probs if vad_probs is not None else _silero_frame_probs_16k(audio_16k)
+    if probs is None or len(probs) == 0 or float(np.max(probs)) < min_peak:
+        return score_mat
+    num_chunks = len(probs)
+    first_speech_bin = num_bins
+    for bin_idx in range(num_bins):
+        center_ms = bin_idx * step_ms
+        c0 = max(0, int(math.floor((center_ms - pad_left_ms) / 32.0)))
+        c1 = min(num_chunks - 1, int(math.floor((center_ms + pad_right_ms) / 32.0)))
+        bin_prob = float(np.max(probs[c0 : c1 + 1])) if c0 <= c1 else float(probs[-1])
+        if bin_prob >= threshold:
+            first_speech_bin = bin_idx
+            break
+    if first_speech_bin <= 0 or first_speech_bin >= num_bins:
+        return score_mat
+    biased = arr.copy()
+    valid = biased[:, :first_speech_bin] > -1e8
+    biased[:, :first_speech_bin] = np.where(
+        valid,
+        biased[:, :first_speech_bin] - eff_penalty,
+        biased[:, :first_speech_bin],
+    )
+    return biased
 
 
 def _resolve_shift_ensemble(model: Any) -> bool:
@@ -763,14 +868,8 @@ def _align_with_dp_decoder(
             score_mat = interleave_shifted_log_probs(ts_logits_0, ts_logits_1)
             step_ms = seg_time_ms / 2.0
 
-    if zero_dur_penalty is not None:
-        word_penalties = [float(zero_dur_penalty)] * len(word_list)
-    elif active_shift:
-        word_penalties = [0.0] * len(word_list)
-    else:
-        word_penalties = [
-            0.0 if len(word) <= 1 else DEFAULT_DP_MULTI_CHAR_ZERO_PENALTY for word in word_list
-        ]
+    word_penalties = _default_dp_word_penalties(word_list, zero_dur_penalty)
+    score_mat = _apply_leading_vad_bias(score_mat, audio0, step_ms=step_ms)
 
     resolved_subbin = subbin_mode
     if not active_shift and os.environ.get("KOEAXIS_ALIGN_SUBBIN", DEFAULT_ALIGN_SUBBIN).strip().lower() == "auto":
@@ -915,16 +1014,12 @@ def align_dp_batch_on_model(
                 )
                 results[orig_idx] = None
                 continue
-            if zero_dur_penalty is not None:
-                word_penalties = [float(zero_dur_penalty)] * len(word_list)
-            else:
-                word_penalties = [
-                    0.0 if len(word) <= 1 else DEFAULT_DP_MULTI_CHAR_ZERO_PENALTY for word in word_list
-                ]
-            bins = dp_monotonic_decode_bins(ts_logits, word_zero_penalties=word_penalties)
+            word_penalties = _default_dp_word_penalties(word_list, zero_dur_penalty)
+            score_mat = _apply_leading_vad_bias(ts_logits, audios[batch_pos], step_ms=seg_time_ms)
+            bins = dp_monotonic_decode_bins(score_mat, word_zero_penalties=word_penalties)
             times_ms = refine_subbin_times_ms(
                 bins,
-                ts_logits,
+                score_mat,
                 seg_time_ms=seg_time_ms,
                 max_ms=dur_ms,
                 mode=resolved_subbin,
@@ -1182,6 +1277,7 @@ def _repair_window(
 
 
 _SILERO_CACHE: Any = None
+_SILERO_LOCK = threading.Lock()
 _LEADING_PARTICLE_CHARS = frozenset("がをはにでのとも")
 
 
@@ -1221,18 +1317,19 @@ def _silero_speech_intervals(audio_path: str | os.PathLike[str], start_s: float,
             eval_sr = 16000
         else:
             eval_sr = read_sr
-        if _SILERO_CACHE is None:
-            _SILERO_CACHE = load_silero_vad()
-        timestamps = get_speech_timestamps(
-            torch.from_numpy(np.asarray(wav, dtype=np.float32)),
-            model=_SILERO_CACHE,
-            threshold=0.35,
-            sampling_rate=eval_sr,
-            min_speech_duration_ms=150,
-            min_silence_duration_ms=250,
-            speech_pad_ms=60,
-            return_seconds=True,
-        )
+        with _SILERO_LOCK:
+            if _SILERO_CACHE is None:
+                _SILERO_CACHE = load_silero_vad()
+            timestamps = get_speech_timestamps(
+                torch.from_numpy(np.asarray(wav, dtype=np.float32)),
+                model=_SILERO_CACHE,
+                threshold=0.35,
+                sampling_rate=eval_sr,
+                min_speech_duration_ms=150,
+                min_silence_duration_ms=250,
+                speech_pad_ms=60,
+                return_seconds=True,
+            )
         return [(win_start_s + float(item["start"]), win_start_s + float(item["end"])) for item in timestamps]
     except Exception:  # pragma: no cover - defensive audio read guard
         LOGGER.debug("VAD slice check skipped for %s [%.2f, %.2f]", path_str, start_s, end_s, exc_info=True)

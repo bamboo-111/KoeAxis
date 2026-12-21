@@ -484,7 +484,7 @@ def _repair_piece_ranges(
         while index < len(pieces) and repaired[index] is None:
             index += 1
         run_end = index - 1
-        _fill_missing_range_run(repaired, run_start, run_end, owned_start_ms, owned_end_ms)
+        _fill_missing_range_run(repaired, run_start, run_end, owned_start_ms, owned_end_ms, raw_ranges=raw_ranges)
     return _enforce_monotonic_ranges(repaired, owned_start_ms, owned_end_ms)
 
 
@@ -500,6 +500,7 @@ def _fill_missing_range_run(
     run_end: int,
     owned_start_ms: int,
     owned_end_ms: int,
+    raw_ranges: list[tuple[int, int]] | None = None,
 ) -> None:
     left = repaired[run_start - 1] if run_start > 0 else None
     right = repaired[run_end + 1] if run_end + 1 < len(repaired) else None
@@ -517,12 +518,25 @@ def _fill_missing_range_run(
                 repaired[index] = (cursor, max(cursor + 1, end_ms))
                 cursor = repaired[index][1]
             return
-    cursor = left[1] if left else owned_start_ms
+    base_cursor = left[1] if left else owned_start_ms
     limit = right[0] if right else owned_end_ms
     duration = min(ALIGN_ZERO_TOKEN_MAX_DURATION_MS, max(1, ALIGN_ZERO_TOKEN_DEFAULT_DURATION_MS))
+    cursor = base_cursor
+    if raw_ranges is not None:
+        raw_start = raw_ranges[run_start][0]
+        if base_cursor <= raw_start <= limit - count:
+            cursor = raw_start
+        elif right is not None and raw_start >= limit - count:
+            # Collapsed token(s) pinned against the next positive token: back off locally
+            # instead of snapping all the way back to owned_start_ms or left[1].
+            cursor = max(base_cursor, min(limit - count, limit - count * duration))
     for index in range(run_start, run_end + 1):
         remaining = run_end - index
         latest_end = max(cursor + 1, limit - remaining)
+        if raw_ranges is not None and index > run_start:
+            raw_i = raw_ranges[index][0]
+            if cursor < raw_i <= latest_end - 1:
+                cursor = raw_i
         end_ms = min(cursor + duration, latest_end)
         if right and end_ms > right[0] - remaining:
             end_ms = right[0] - remaining
